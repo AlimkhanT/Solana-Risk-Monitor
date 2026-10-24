@@ -234,3 +234,13 @@ Every single signature was retrieved via RPC `getTransaction` and verified indiv
 3. **No Extrapolation**: Forbidden to extrapolate the 66.7% proportion onto future pools or different market regimes.
 4. **No Trading Execution**: Automatic trading signals, entry thresholds, or execution tasks (Tasks 6–7) are not implemented and forbidden.
 5. **Next Step**: Accumulation of a new independent live cohort via WebSocket on a different calendar day, repeating identical closed-funnel metrics and verification protocols.
+
+## 10. PROJECT_STATUS
+
+- Cohort 2 baseline frozen: 20/30 WITHDRAW_BY_CREATOR;
+- Cohort 3 remains QUARANTINE;
+- No trading signals implemented;
+- Next authorized step: new independent live WebSocket cohort
+  on a different calendar day;
+- All future cohorts must use the same closed-funnel,
+  snapshot, provenance and verification protocol.

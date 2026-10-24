@@ -1866,6 +1866,16 @@ def format_analysis_report(
     lines.append("4. **No Trading Execution**: Automatic trading signals, entry thresholds, or execution tasks (Tasks 6–7) are not implemented and forbidden.")
     lines.append("5. **Next Step**: Accumulation of a new independent live cohort via WebSocket on a different calendar day, repeating identical closed-funnel metrics and verification protocols.")
     lines.append("")
+    lines.append("## 10. PROJECT_STATUS")
+    lines.append("")
+    lines.append("- Cohort 2 baseline frozen: 20/30 WITHDRAW_BY_CREATOR;")
+    lines.append("- Cohort 3 remains QUARANTINE;")
+    lines.append("- No trading signals implemented;")
+    lines.append("- Next authorized step: new independent live WebSocket cohort")
+    lines.append("  on a different calendar day;")
+    lines.append("- All future cohorts must use the same closed-funnel,")
+    lines.append("  snapshot, provenance and verification protocol.")
+    lines.append("")
 
     return "\n".join(lines)
 
