@@ -89,7 +89,7 @@ In these 5 pools, physical reserves dropped by $\ge 99.89\%$, yet Jupiter return
 | 24 | Cohort 2 (New) | `J5GAqh...Qfsn` | 21.700000 | 43.5 | - | - | - | - | 98.9987% | 21.482728 | 0 | `SURVIVOR` |
 | 25 | Cohort 2 (New) | `FpNisj...jYoD` | 1.109159 | 14.7 | 1 | 1.2 | 1 | 1.2 | 0.0148% | 0.000164 | 60 | `DRAIN_WITH_ROUTE_LOSS` |
 | 26 | Cohort 2 (New) | `6kRqEb...Mpiz` | 1.035500 | 27.5 | - | - | 1 | 1.5 | 0.0054% | 0.000056 | 0 | `DRAIN_MICRO_ROUTE_ONLY` |
-| 27 | Cohort 2 (New) | `7ppRdt...qLUJ` | 0.300000 | 21.4 | 1 | 1.4 | 18 | 18.4 | 0.0023% | 0.000007 | 60 | `UNRESOLVED_ROUTE_LOSS` |
+| 27 | Cohort 2 (New) | `7ppRdt...qLUJ` | 0.300000 | 21.4 | 1 | 1.4 | 18 | 18.4 | 0.0023% | 0.000007 | 60 | `DRAIN_WITH_ROUTE_LOSS` |
 | 28 | Cohort 2 (New) | `zE7jqE...nSV8` | 1.025600 | 29.6 | - | - | - | - | 98.0388% | 1.005486 | 0 | `SURVIVOR` |
 | 29 | Cohort 2 (New) | `JBYbzN...naq6` | 0.340755 | 30.9 | - | - | - | - | 96.8087% | 0.329880 | 0 | `SURVIVOR` |
 | 30 | Cohort 2 (New) | `2g7zNm...BmCv` | 3.039863 | 27.0 | - | - | 45 | 45.5 | 0.0076% | 0.000230 | 0 | `DRAIN_MICRO_ROUTE_ONLY` |

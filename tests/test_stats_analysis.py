@@ -183,11 +183,14 @@ def test_pool_age_minutes():
     assert row_35["initial_wsol_sol"] == 0.14
     assert row_35["baseline_wsol_sol"] == 0.15051
 
-    # Task 0.2: Pool #27 q_suspect must be True and classified as UNRESOLVED_ROUTE_LOSS
-    row_27 = rows[26] # 27th pool
+    # Section 4: Pool #27 quote quality is INVALID_BASELINE_Q and q_suspect is True,
+    # while its physical outcome remains DRAIN_WITH_ROUTE_LOSS and reserve_outcome is RESERVE_DROP_90
+    row_27 = rows[26]  # 27th pool
     assert row_27["pool_address"] == "7ppRdtqzkmfSipycfiRLRqm1FyQksHoK9Wjay9X1qLUJ"
     assert row_27["q_suspect"] is True
-    assert row_27["classification"] == "UNRESOLVED_ROUTE_LOSS"
+    assert row_27["quote_quality_status"] == "INVALID_BASELINE_Q"
+    assert row_27["reserve_outcome"] == "RESERVE_DROP_90"
+    assert row_27["classification"] == "DRAIN_WITH_ROUTE_LOSS"
 
 
 def test_dropped_before_admission():
