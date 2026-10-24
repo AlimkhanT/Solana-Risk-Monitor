@@ -31,6 +31,8 @@ import sys
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 if str(ROOT_DIR / "src") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "src"))
 
@@ -246,14 +248,17 @@ def evaluate_quote_integrity(
     effective_target: int | None,
     trade_fee_rate: int | None,
     in_amount_lamports: int = 10_000_000,
+    baseline_match_status: str = "MATCHED",
 ) -> dict[str, Any]:
     """Pure rule-based quote integrity evaluation.
 
     NO hardcoded indices, observation IDs, or final pool classifications.
     Returns:
-        q_route_mismatch: bool | None
+        q_route_mismatch: bool | str (True | False | "UNKNOWN")
         q_divergence_bps: float | None
-        q_verification_status: str ("VERIFIED" | "UNVERIFIABLE" | "MISSING_BASELINE" | "AMBIGUOUS_BASELINE")
+        q_verification_status: str
+        q_route_verification_status: str
+        q_divergence_verification_status: str
         q_suspect: bool | str (True | False | "UNKNOWN")
         quote_quality_status: str ("VALID_BASELINE_Q" | "INVALID_BASELINE_Q" | "UNVERIFIABLE_Q")
         amm_keys: list[str]
@@ -262,11 +267,18 @@ def evaluate_quote_integrity(
         token_has_other_pool: bool | str (True | "UNKNOWN")
         token_has_other_pool_status: str ("OTHER_AMM_IN_ROUTE" | "UNCHECKED_OUTSIDE_ROUTE")
     """
-    if baseline_buy_quote is None:
+    if baseline_match_status in ("MISSING_BASELINE", "AMBIGUOUS_BASELINE") or baseline_buy_quote is None:
+        status_code = (
+            baseline_match_status
+            if baseline_match_status in ("MISSING_BASELINE", "AMBIGUOUS_BASELINE")
+            else "MISSING_BASELINE"
+        )
         return {
-            "q_route_mismatch": None,
+            "q_route_mismatch": "UNKNOWN",
             "q_divergence_bps": None,
-            "q_verification_status": "MISSING_BASELINE",
+            "q_verification_status": status_code,
+            "q_route_verification_status": status_code,
+            "q_divergence_verification_status": status_code,
             "q_suspect": "UNKNOWN",
             "quote_quality_status": "UNVERIFIABLE_Q",
             "amm_keys": [],
@@ -276,30 +288,63 @@ def evaluate_quote_integrity(
             "token_has_other_pool_status": "UNCHECKED_OUTSIDE_ROUTE",
         }
 
-    route_plan = baseline_buy_quote.get("routePlan") or []
-    amm_keys = [
-        leg.get("swapInfo", {}).get("ammKey")
-        for leg in route_plan
-        if leg.get("swapInfo", {}).get("ammKey")
-    ]
-    q_route_mismatch = any(k != pool_address for k in amm_keys) if amm_keys else False
-    other_amm_keys = [k for k in amm_keys if k != pool_address]
-    other_amm_labels = [
-        leg.get("swapInfo", {}).get("label")
-        for leg in route_plan
-        if leg.get("swapInfo", {}).get("ammKey") != pool_address
-    ]
+    route_plan = baseline_buy_quote.get("routePlan")
+    route_plan_valid = (
+        isinstance(route_plan, list)
+        and len(route_plan) > 0
+        and all(
+            isinstance(leg, dict)
+            and isinstance(leg.get("swapInfo"), dict)
+            and isinstance(leg["swapInfo"].get("ammKey"), str)
+            and bool(leg["swapInfo"].get("ammKey").strip())
+            for leg in route_plan
+        )
+    )
 
-    token_has_other_pool = True if q_route_mismatch else "UNKNOWN"
-    token_has_other_pool_status = "OTHER_AMM_IN_ROUTE" if q_route_mismatch else "UNCHECKED_OUTSIDE_ROUTE"
+    if route_plan_valid:
+        amm_keys = [leg["swapInfo"]["ammKey"] for leg in route_plan]
+        q_route_mismatch: bool | str = any(k != pool_address for k in amm_keys)
+        other_amm_keys = [k for k in amm_keys if k != pool_address]
+        other_amm_labels = [
+            leg["swapInfo"].get("label")
+            for leg in route_plan
+            if leg["swapInfo"]["ammKey"] != pool_address
+        ]
+        q_route_verification_status = (
+            "ROUTE_MISMATCH_VERIFIED" if q_route_mismatch else "ROUTE_MATCH_VERIFIED"
+        )
+        token_has_other_pool: bool | str = True if q_route_mismatch else "UNKNOWN"
+        token_has_other_pool_status = (
+            "OTHER_AMM_IN_ROUTE" if q_route_mismatch else "UNCHECKED_OUTSIDE_ROUTE"
+        )
+    else:
+        amm_keys = []
+        other_amm_keys = []
+        other_amm_labels = []
+        q_route_mismatch = "UNKNOWN"
+        q_route_verification_status = "ROUTE_UNVERIFIABLE"
+        token_has_other_pool = "UNKNOWN"
+        token_has_other_pool_status = "UNCHECKED_OUTSIDE_ROUTE"
 
     # CPMM calculation
-    if effective_wsol is None or effective_target is None or trade_fee_rate is None or effective_wsol <= 0 or effective_target <= 0:
-        if q_route_mismatch:
+    can_calc_divergence = (
+        effective_wsol is not None
+        and effective_target is not None
+        and trade_fee_rate is not None
+        and effective_wsol > 0
+        and effective_target > 0
+    )
+
+    if not can_calc_divergence:
+        q_divergence_bps = None
+        q_divergence_verification_status = "DIVERGENCE_UNVERIFIABLE"
+        if q_route_mismatch is True:
             return {
                 "q_route_mismatch": True,
                 "q_divergence_bps": None,
-                "q_verification_status": "VERIFIED",
+                "q_verification_status": "ROUTE_MISMATCH_VERIFIED;DIVERGENCE_UNVERIFIABLE",
+                "q_route_verification_status": q_route_verification_status,
+                "q_divergence_verification_status": q_divergence_verification_status,
                 "q_suspect": True,
                 "quote_quality_status": "INVALID_BASELINE_Q",
                 "amm_keys": amm_keys,
@@ -308,19 +353,20 @@ def evaluate_quote_integrity(
                 "token_has_other_pool": token_has_other_pool,
                 "token_has_other_pool_status": token_has_other_pool_status,
             }
-        else:
-            return {
-                "q_route_mismatch": False,
-                "q_divergence_bps": None,
-                "q_verification_status": "UNVERIFIABLE",
-                "q_suspect": "UNKNOWN",
-                "quote_quality_status": "UNVERIFIABLE_Q",
-                "amm_keys": amm_keys,
-                "other_amm_keys": other_amm_keys,
-                "other_amm_labels": other_amm_labels,
-                "token_has_other_pool": token_has_other_pool,
-                "token_has_other_pool_status": token_has_other_pool_status,
-            }
+        return {
+            "q_route_mismatch": q_route_mismatch,
+            "q_divergence_bps": None,
+            "q_verification_status": "UNVERIFIABLE",
+            "q_route_verification_status": q_route_verification_status,
+            "q_divergence_verification_status": q_divergence_verification_status,
+            "q_suspect": "UNKNOWN",
+            "quote_quality_status": "UNVERIFIABLE_Q",
+            "amm_keys": amm_keys,
+            "other_amm_keys": other_amm_keys,
+            "other_amm_labels": other_amm_labels,
+            "token_has_other_pool": token_has_other_pool,
+            "token_has_other_pool_status": token_has_other_pool_status,
+        }
 
     dx = in_amount_lamports
     fee = ceil_fee(dx, trade_fee_rate)
@@ -331,18 +377,41 @@ def evaluate_quote_integrity(
 
     if local_expected > 0:
         q_divergence_bps = round(abs(jup_out - local_expected) * 10_000 / local_expected, 1)
+        q_divergence_verification_status = "DIVERGENCE_VERIFIED"
     else:
         q_divergence_bps = None
+        q_divergence_verification_status = "DIVERGENCE_UNVERIFIABLE"
 
-    q_verification_status = "VERIFIED"
-    is_suspect = (q_route_mismatch is True) or (q_divergence_bps is not None and q_divergence_bps > 1000)
-    q_suspect = True if is_suspect else False
-    quote_quality_status = "INVALID_BASELINE_Q" if is_suspect else "VALID_BASELINE_Q"
+    if q_route_mismatch == "UNKNOWN":
+        if q_divergence_bps is not None and q_divergence_bps > 1000:
+            q_verification_status = "DIVERGENCE_VERIFIED;ROUTE_UNVERIFIABLE"
+            q_suspect: bool | str = True
+            quote_quality_status = "INVALID_BASELINE_Q"
+        else:
+            q_verification_status = "UNVERIFIABLE"
+            q_suspect = "UNKNOWN"
+            quote_quality_status = "UNVERIFIABLE_Q"
+    elif q_divergence_bps is None:
+        if q_route_mismatch is True:
+            q_verification_status = "ROUTE_MISMATCH_VERIFIED;DIVERGENCE_UNVERIFIABLE"
+            q_suspect = True
+            quote_quality_status = "INVALID_BASELINE_Q"
+        else:
+            q_verification_status = "UNVERIFIABLE"
+            q_suspect = "UNKNOWN"
+            quote_quality_status = "UNVERIFIABLE_Q"
+    else:
+        q_verification_status = "VERIFIED"
+        is_suspect = (q_route_mismatch is True) or (q_divergence_bps > 1000)
+        q_suspect = True if is_suspect else False
+        quote_quality_status = "INVALID_BASELINE_Q" if is_suspect else "VALID_BASELINE_Q"
 
     return {
         "q_route_mismatch": q_route_mismatch,
         "q_divergence_bps": q_divergence_bps,
         "q_verification_status": q_verification_status,
+        "q_route_verification_status": q_route_verification_status,
+        "q_divergence_verification_status": q_divergence_verification_status,
         "q_suspect": q_suspect,
         "quote_quality_status": quote_quality_status,
         "amm_keys": amm_keys,
@@ -351,6 +420,100 @@ def evaluate_quote_integrity(
         "token_has_other_pool": token_has_other_pool,
         "token_has_other_pool_status": token_has_other_pool_status,
     }
+
+
+def load_raw_baselines(raw_glob: str = "data/raw/*/observation.jsonl") -> list[dict[str, Any]]:
+    """Load baseline records from raw observation JSONL files with exact byte offsets and line numbers."""
+    raw_baselines: list[dict[str, Any]] = []
+    for path in sorted(glob.glob(raw_glob)):
+        norm_path = Path(path).as_posix()
+        rel_file = norm_path.removeprefix("data/raw/")
+        with open(path, "rb") as f:
+            idx = 0
+            while True:
+                byte_offset = f.tell()
+                raw_line = f.readline()
+                if not raw_line:
+                    break
+                idx += 1
+                d = json.loads(raw_line.decode("utf-8"))
+                p = json.loads(d["payload"])
+                if p.get("stage") == "baseline":
+                    bq = json.loads(p.get("buy_quote_raw", "{}")) if p.get("buy_quote_raw") else {}
+                    raw_baselines.append({
+                        "file": norm_path,
+                        "rel_file": rel_file,
+                        "line": idx,
+                        "byte_offset": byte_offset,
+                        "raw_ref_offset": f"{rel_file}#{byte_offset}",
+                        "raw_ref_line": f"{norm_path}#{idx}",
+                        "at": d.get("at"),
+                        "observation_id": p.get("observation_id"),
+                        "pool_address": p.get("pool_address") or p.get("pool"),
+                        "q_amount": p.get("q_amount"),
+                        "wsol_reserve": p.get("wsol_reserve"),
+                        "target_reserve": p.get("target_reserve"),
+                        "effective_wsol": p.get("effective_wsol"),
+                        "effective_target": p.get("effective_target"),
+                        "mint": bq.get("outputMint"),
+                        "buy_quote": bq,
+                    })
+    return raw_baselines
+
+
+def match_baseline_record(
+    raw_baselines: list[dict[str, Any]],
+    observation_id: int | None = None,
+    pool_address: str | None = None,
+    baseline_raw_ref: str | None = None,
+    mint: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Match an observation to its baseline raw record using primary keys ONLY:
+    observation_id, pool_address, or raw_ref.
+    Never uses mint + q_amount + wsol_reserve as a primary key.
+    """
+    if not raw_baselines:
+        return None, "MISSING_BASELINE"
+
+    if baseline_raw_ref:
+        norm_ref = baseline_raw_ref.removeprefix("data/raw/")
+        ref_matches = [
+            r for r in raw_baselines
+            if r.get("raw_ref_offset") == norm_ref
+            or r.get("raw_ref_line") == baseline_raw_ref
+            or r.get("raw_ref_line") == f"data/raw/{norm_ref}"
+        ]
+        if len(ref_matches) == 1:
+            return ref_matches[0], "MATCHED"
+        if len(ref_matches) > 1:
+            return None, "AMBIGUOUS_BASELINE"
+        return None, "MISSING_BASELINE"
+
+    if observation_id is not None:
+        id_matches = [
+            r for r in raw_baselines
+            if r.get("observation_id") is not None and int(r["observation_id"]) == int(observation_id)
+        ]
+        if len(id_matches) == 1:
+            return id_matches[0], "MATCHED"
+        if len(id_matches) > 1:
+            return None, "AMBIGUOUS_BASELINE"
+
+    if pool_address:
+        pool_matches = [
+            r for r in raw_baselines
+            if r.get("pool_address") is not None and r["pool_address"] == pool_address
+        ]
+        if len(pool_matches) == 1:
+            return pool_matches[0], "MATCHED"
+        if len(pool_matches) > 1:
+            return None, "AMBIGUOUS_BASELINE"
+
+    if mint:
+        mint_candidates = [r for r in raw_baselines if r.get("mint") == mint]
+        if len(mint_candidates) > 0:
+            return None, "AMBIGUOUS_BASELINE"
+    return None, "MISSING_BASELINE"
 
 
 @dataclass
@@ -375,6 +538,7 @@ class ObservationData:
     target_vault: str | None = None
     trade_fee_rate: int | None = None
     baseline_raw_ref: str | None = None
+    baseline_match_status: str = "MISSING_BASELINE"
     baseline_buy_quote: dict[str, Any] | None = None
     effective_wsol: int | None = None
     effective_target: int | None = None
@@ -414,27 +578,7 @@ def load_cohort_data(
                             if parsed.status == "OK" and parsed.pool_creator:
                                 pool_creators[a] = parsed.pool_creator
 
-    # Preload raw baselines
-    raw_baselines: list[dict[str, Any]] = []
-    for path in sorted(glob.glob("data/raw/*/observation.jsonl")):
-        with open(path, "r", encoding="utf-8") as f:
-            for idx, line in enumerate(f):
-                d = json.loads(line)
-                p = json.loads(d["payload"])
-                if p.get("stage") == "baseline":
-                    bq = json.loads(p.get("buy_quote_raw", "{}")) if p.get("buy_quote_raw") else {}
-                    raw_baselines.append({
-                        "file": path,
-                        "line": idx + 1,
-                        "at": d.get("at"),
-                        "q_amount": p.get("q_amount"),
-                        "wsol_reserve": p.get("wsol_reserve"),
-                        "target_reserve": p.get("target_reserve"),
-                        "effective_wsol": p.get("effective_wsol"),
-                        "effective_target": p.get("effective_target"),
-                        "mint": bq.get("outputMint"),
-                        "buy_quote": bq,
-                    })
+    raw_baselines = load_raw_baselines()
 
     obs_rows = cur.execute(
         """
@@ -483,20 +627,18 @@ def load_cohort_data(
         else:
             unobs_s = max(0.0, started_at - ev_time) if ev_time else None
 
-        # 1-to-1 match baseline record
-        q_amt = int(obs_dict["q_amount"]) if obs_dict.get("q_amount") else None
-        base_res = int(obs_dict["baseline_raw"]) if obs_dict.get("baseline_raw") else None
-        candidates = [
-            r for r in raw_baselines
-            if r["mint"] == mint_addr and (q_amt is None or r["q_amount"] == q_amt) and (base_res is None or r["wsol_reserve"] == base_res)
-        ]
-        if len(candidates) == 1:
-            base_rec = candidates[0]
-        elif len(candidates) > 1:
-            time_matches = [r for r in candidates if abs(r["at"] - started_at) < 1.0]
-            base_rec = time_matches[0] if len(time_matches) == 1 else None
-        else:
-            base_rec = None
+        # Primary key baseline match via snapshot raw_ref (at due_at == started_at), observation_id, or pool_address
+        snap0_raw_ref = None
+        if snaps and abs(snaps[0]["due_at"] - started_at) < 1e-6:
+            snap0_raw_ref = snaps[0].get("raw_ref")
+
+        base_rec, match_status = match_baseline_record(
+            raw_baselines=raw_baselines,
+            observation_id=oid,
+            pool_address=obs["pool"],
+            baseline_raw_ref=snap0_raw_ref,
+            mint=mint_addr,
+        )
 
         raw_ref = f"{base_rec['file']}#{base_rec['line']}" if base_rec else None
         bq_val = base_rec["buy_quote"] if base_rec else None
@@ -526,6 +668,7 @@ def load_cohort_data(
                 target_vault=obs_dict.get("target_vault"),
                 trade_fee_rate=obs_dict.get("trade_fee_rate"),
                 baseline_raw_ref=raw_ref,
+                baseline_match_status=match_status,
                 baseline_buy_quote=bq_val,
                 effective_wsol=eff_w,
                 effective_target=eff_t,
@@ -1023,8 +1166,17 @@ def evaluate_horizon_reduction(
 
 def generate_cohort_summary_rows(
     cohort: list[ObservationData],
+    tx_audit_index_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Compile comprehensive per-pool summary metrics across all observations."""
+    from scripts.verify_tx_audit import (
+        get_audited_early_delta_pools,
+        get_confirmed_liquidity_removal_pools,
+    )
+
+    confirmed_withdraw_pools = get_confirmed_liquidity_removal_pools(tx_audit_index_path)
+    audited_early_deltas = get_audited_early_delta_pools(tx_audit_index_path)
+
     rows: list[dict[str, Any]] = []
 
     for obs in cohort:
@@ -1096,6 +1248,7 @@ def generate_cohort_summary_rows(
             effective_wsol=obs.effective_wsol,
             effective_target=obs.effective_target,
             trade_fee_rate=obs.trade_fee_rate,
+            baseline_match_status=getattr(obs, "baseline_match_status", "MATCHED"),
         )
         q_suspect = q_eval["q_suspect"]
         q_route_mismatch = q_eval["q_route_mismatch"]
@@ -1115,8 +1268,8 @@ def generate_cohort_summary_rows(
         else:
             reserve_outcome = "RESERVE_PRESERVED"
 
-        # Confirmed liquidity event status from on-chain transaction audit:
-        if oid in (23, 30, 35, 38):
+        # Confirmed liquidity event status from machine-readable tx_audit_index.csv (no OID list)
+        if obs.pool in confirmed_withdraw_pools:
             liquidity_event_status = "CONFIRMED_LIQUIDITY_REMOVAL"
         elif first_drop_min is not None:
             liquidity_event_status = "UNKNOWN"
@@ -1131,7 +1284,6 @@ def generate_cohort_summary_rows(
         ]
 
         # Post-drain routing under route_effective_v1
-        # route_effective_v1 = quote_status == FOUND and round_trip_loss_bps <= 1000 and price_impact_bps <= 1000
         post_drain_routing = "N/A"
         route_rule_version = "v1"
         has_effective_route_post = False
@@ -1165,7 +1317,6 @@ def generate_cohort_summary_rows(
                         post_drain_routing = "MICRO_ROUTE_ONLY"
 
         # Classification (Physical Outcome Enum):
-        # DRAIN_WITH_ROUTE_LOSS / DRAIN_MICRO_ROUTE_ONLY / DUST_STRUCTURAL / SURVIVOR / DRAIN_ROUTE_KEPT
         if base_sol < 0.001:
             fate = "DUST_STRUCTURAL"
         elif first_drop_min is not None:
@@ -1182,6 +1333,16 @@ def generate_cohort_summary_rows(
         init_wsol_sol_val = float(init_wsol_raw_val) / 1e9 if init_wsol_raw_val else base_sol
         delta_wsol_raw_val = int(obs.baseline_wsol_raw) - int(init_wsol_raw_val) if obs.baseline_wsol_raw and init_wsol_raw_val else 0
 
+        if delta_wsol_raw_val == 0:
+            tx_audit_status = "NOT_AUDITED"
+            explanation_status = "NO_DELTA"
+        elif obs.pool in audited_early_deltas:
+            tx_audit_status = audited_early_deltas[obs.pool]["transaction_audit_status"]
+            explanation_status = audited_early_deltas[obs.pool]["explanation_status"]
+        else:
+            tx_audit_status = "NOT_AUDITED"
+            explanation_status = "UNEXPLAINED_DELTA"
+
         rows.append(
             {
                 "discovery_order": len(rows) + 1,
@@ -1196,6 +1357,8 @@ def generate_cohort_summary_rows(
                 "baseline_wsol_raw": str(obs.baseline_wsol_raw) if obs.baseline_wsol_raw else None,
                 "baseline_wsol_sol": base_sol,
                 "delta_wsol_raw": str(delta_wsol_raw_val),
+                "transaction_audit_status": tx_audit_status,
+                "explanation_status": explanation_status,
                 "base_wsol_sol": base_sol,
                 "q_amount": obs.q_amount,
                 "q_route_mismatch": q_route_mismatch,
@@ -1243,6 +1406,8 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
         "baseline_wsol_raw",
         "baseline_wsol_sol",
         "delta_wsol_raw",
+        "transaction_audit_status",
+        "explanation_status",
         "base_wsol_sol",
         "q_amount",
         "q_route_mismatch",

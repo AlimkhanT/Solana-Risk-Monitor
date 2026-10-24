@@ -3,127 +3,68 @@
 Strictly automated: 0 manual typing, 0 hardcoded indices or IDs.
 Every value has a verifiable source: DB_TABLE.COLUMN, raw_file#line, rpc_response_file#record, or NOT_AVAILABLE.
 """
+from __future__ import annotations
 
+import base64
+import csv
 from decimal import Decimal
 import glob
 import json
 from pathlib import Path
 import sqlite3
+import sys
 from typing import Any
-import csv
 
-from risk_monitor.cpmm_math import ceil_fee
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+if str(ROOT_DIR / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR / "src"))
+
 from risk_monitor.pool import parse_pool_state
+from scripts.stats_analysis import (
+    evaluate_quote_integrity,
+    load_raw_baselines,
+    match_baseline_record,
+)
+from scripts.verify_tx_audit import get_confirmed_liquidity_removal_pools
 
 
-def evaluate_quote_integrity(
-    pool_address: str,
-    baseline_buy_quote: dict[str, Any] | None,
-    effective_wsol: int | None,
-    effective_target: int | None,
-    trade_fee_rate: int | None,
-    in_amount_lamports: int = 10_000_000,
+def verify_discovery_funnel_authority(
+    rejected_audit_path: Path = Path("data/rejected_candidates_audit.json"),
 ) -> dict[str, Any]:
-    """Pure rule-based quote integrity evaluation.
-
-    NO hardcoded indices, observation IDs, or final pool classifications.
-    """
-    if baseline_buy_quote is None:
-        return {
-            "q_route_mismatch": None,
-            "q_divergence_bps": None,
-            "q_verification_status": "MISSING_BASELINE",
-            "q_suspect": "UNKNOWN",
-            "quote_quality_status": "UNVERIFIABLE_Q",
-            "amm_keys": [],
-            "other_amm_keys": [],
-            "other_amm_labels": [],
-            "token_has_other_pool": "UNKNOWN",
-            "token_has_other_pool_status": "UNCHECKED_OUTSIDE_ROUTE",
-        }
-
-    route_plan = baseline_buy_quote.get("routePlan") or []
-    amm_keys = [
-        leg.get("swapInfo", {}).get("ammKey")
-        for leg in route_plan
-        if leg.get("swapInfo", {}).get("ammKey")
-    ]
-    q_route_mismatch = any(k != pool_address for k in amm_keys) if amm_keys else False
-    other_amm_keys = [k for k in amm_keys if k != pool_address]
-    other_amm_labels = [
-        leg.get("swapInfo", {}).get("label")
-        for leg in route_plan
-        if leg.get("swapInfo", {}).get("ammKey") != pool_address
-    ]
-
-    # Token has other pool: True if foreign AMM in route, else UNKNOWN (absence of foreign AMM in route does not prove absence on-chain)
-    token_has_other_pool = True if q_route_mismatch else "UNKNOWN"
-    token_has_other_pool_status = "OTHER_AMM_IN_ROUTE" if q_route_mismatch else "UNCHECKED_OUTSIDE_ROUTE"
-
-    # CPMM calculation
-    if effective_wsol is None or effective_target is None or trade_fee_rate is None or effective_wsol <= 0 or effective_target <= 0:
-        if q_route_mismatch:
-            # Route mismatch is definitively verified from routePlan
-            return {
-                "q_route_mismatch": True,
-                "q_divergence_bps": None,
-                "q_verification_status": "VERIFIED",
-                "q_suspect": True,
-                "quote_quality_status": "INVALID_BASELINE_Q",
-                "amm_keys": amm_keys,
-                "other_amm_keys": other_amm_keys,
-                "other_amm_labels": other_amm_labels,
-                "token_has_other_pool": token_has_other_pool,
-                "token_has_other_pool_status": token_has_other_pool_status,
+    """Read LaunchPad migration authority directly from data/rejected_candidates_audit.json."""
+    if not rejected_audit_path.exists():
+        return {"authorities": [], "records": []}
+    with rejected_audit_path.open("r", encoding="utf-8") as f:
+        records = json.load(f)
+    rel_file = rejected_audit_path.as_posix()
+    out_records = []
+    authorities: list[str] = []
+    for idx, rec in enumerate(records, 1):
+        auth = rec.get("launchpad_authority") or "NOT_AVAILABLE"
+        if auth not in authorities:
+            authorities.append(auth)
+        out_records.append(
+            {
+                "record_ref": f"{rel_file}#{idx}",
+                "candidate": rec.get("candidate"),
+                "signature": rec.get("signature"),
+                "pool_address": rec.get("pool_address"),
+                "launchpad_authority": auth,
+                "top_program": rec.get("top_program"),
+                "top_instruction": rec.get("top_instruction"),
             }
-        else:
-            return {
-                "q_route_mismatch": False,
-                "q_divergence_bps": None,
-                "q_verification_status": "UNVERIFIABLE",
-                "q_suspect": "UNKNOWN",
-                "quote_quality_status": "UNVERIFIABLE_Q",
-                "amm_keys": amm_keys,
-                "other_amm_keys": other_amm_keys,
-                "other_amm_labels": other_amm_labels,
-                "token_has_other_pool": token_has_other_pool,
-                "token_has_other_pool_status": token_has_other_pool_status,
-            }
-
-    # Integer CPMM formula
-    dx = in_amount_lamports
-    trade_fee = ceil_fee(dx, trade_fee_rate)
-    dx_net = max(0, dx - trade_fee)
-    dy = (Decimal(effective_target) * Decimal(dx_net)) // (Decimal(effective_wsol) + Decimal(dx_net))
-    local_expected = int(dy)
-    jup_out = int(baseline_buy_quote.get("outAmount") or 0)
-
-    if local_expected > 0:
-        q_divergence_bps = round(abs(jup_out - local_exp) * 10_000 / local_exp, 1) if (local_exp := local_expected) else None
-    else:
-        q_divergence_bps = None
-
-    q_verification_status = "VERIFIED"
-    is_suspect = (q_route_mismatch is True) or (q_divergence_bps is not None and q_divergence_bps > 1000)
-    q_suspect = True if is_suspect else False
-    quote_quality_status = "INVALID_BASELINE_Q" if is_suspect else "VALID_BASELINE_Q"
-
+        )
     return {
-        "q_route_mismatch": q_route_mismatch,
-        "q_divergence_bps": q_divergence_bps,
-        "q_verification_status": q_verification_status,
-        "q_suspect": q_suspect,
-        "quote_quality_status": quote_quality_status,
-        "amm_keys": amm_keys,
-        "other_amm_keys": other_amm_keys,
-        "other_amm_labels": other_amm_labels,
-        "token_has_other_pool": token_has_other_pool,
-        "token_has_other_pool_status": token_has_other_pool_status,
+        "authorities": authorities,
+        "records": out_records,
     }
 
 
 def build_entity_integrity_records(
     db_path: Path = Path("data/monitor.sqlite3"),
+    tx_audit_index_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Build entity integrity rows for all observations strictly from files/DB."""
     conn = sqlite3.connect(str(db_path))
@@ -132,14 +73,21 @@ def build_entity_integrity_records(
     c.execute("SELECT * FROM observations ORDER BY id")
     obs_list = [dict(r) for r in c.fetchall()]
 
-    # Snapshots for reserve_outcome
-    reserve_outcomes = {}
+    confirmed_withdraw_pools = get_confirmed_liquidity_removal_pools(tx_audit_index_path)
+
+    # Snapshots for reserve_outcome and baseline snapshot raw_ref
+    reserve_outcomes: dict[int, str] = {}
+    liquidity_statuses: dict[int, str] = {}
+    snap0_refs: dict[int, str | None] = {}
+
     for obs in obs_list:
         oid = obs["id"]
+        pool_addr = obs["pool"]
+        started_at = obs["started_at"]
         base_res = Decimal(obs["baseline_raw"])
         snaps = c.execute(
             """
-            SELECT sn.reserve_raw FROM snapshots sn
+            SELECT sc.due_at, sn.reserve_raw, sn.raw_ref FROM snapshots sn
             JOIN scheduled_checks sc ON sn.check_id = sc.id
             WHERE sc.observation_id = ? AND sn.reserve_raw IS NOT NULL
             ORDER BY sc.due_at
@@ -147,13 +95,20 @@ def build_entity_integrity_records(
             (oid,),
         ).fetchall()
 
+        if snaps and abs(snaps[0]["due_at"] - started_at) < 1e-6:
+            snap0_refs[oid] = snaps[0]["raw_ref"]
+        else:
+            snap0_refs[oid] = None
+
+        has_drop_90 = False
         if float(base_res) / 1e9 < 0.001:
             outcome = "DUST_RESERVE"
         elif snaps:
-            min_res = min(Decimal(s[0]) for s in snaps)
+            min_res = min(Decimal(s["reserve_raw"]) for s in snaps)
             drop_pct = (base_res - min_res) / base_res
             if drop_pct >= Decimal("0.90"):
                 outcome = "RESERVE_DROP_90"
+                has_drop_90 = True
             elif drop_pct >= Decimal("0.50"):
                 outcome = "RESERVE_DROP_50"
             else:
@@ -161,6 +116,13 @@ def build_entity_integrity_records(
         else:
             outcome = "RESERVE_PRESERVED"
         reserve_outcomes[oid] = outcome
+
+        if pool_addr in confirmed_withdraw_pools:
+            liquidity_statuses[oid] = "CONFIRMED_LIQUIDITY_REMOVAL"
+        elif has_drop_90:
+            liquidity_statuses[oid] = "UNKNOWN"
+        else:
+            liquidity_statuses[oid] = "NO_LIQUIDITY_REMOVAL"
 
     conn.close()
 
@@ -179,74 +141,42 @@ def build_entity_integrity_records(
                 if isinstance(val, list):
                     for a, v in zip(addrs, val):
                         if v and isinstance(v, dict) and "data" in v and v["data"]:
-                            import base64
                             raw = base64.b64decode(v["data"][0])
                             parsed = parse_pool_state(raw, v.get("owner", ""), a)
                             if parsed.status == "OK" and parsed.pool_creator:
                                 pool_creators[a] = (parsed.pool_creator, f"{path}#{idx+1}")
 
-    # Raw baselines matching
-    raw_baselines: list[dict[str, Any]] = []
-    for path in sorted(glob.glob("data/raw/*/observation.jsonl")):
-        with open(path, "r", encoding="utf-8") as f:
-            for idx, line in enumerate(f):
-                d = json.loads(line)
-                p = json.loads(d["payload"])
-                if p.get("stage") == "baseline":
-                    bq = json.loads(p.get("buy_quote_raw", "{}")) if p.get("buy_quote_raw") else {}
-                    raw_baselines.append({
-                        "file": path,
-                        "line": idx + 1,
-                        "at": d.get("at"),
-                        "q_amount": p.get("q_amount"),
-                        "wsol_reserve": p.get("wsol_reserve"),
-                        "target_reserve": p.get("target_reserve"),
-                        "effective_wsol": p.get("effective_wsol"),
-                        "effective_target": p.get("effective_target"),
-                        "mint": bq.get("outputMint"),
-                        "routePlan": bq.get("routePlan", []),
-                        "contextSlot": bq.get("contextSlot"),
-                        "outAmount": bq.get("outAmount"),
-                        "buy_quote": bq,
-                    })
+    raw_baselines = load_raw_baselines()
 
     records = []
     for obs in obs_list:
         oid = obs["id"]
         pool_addr = obs["pool"]
         m = obs["mint"]
-        q = int(obs["q_amount"]) if obs["q_amount"] else None
-        base_res = int(obs["baseline_raw"]) if obs["baseline_raw"] else None
-        started_at = obs["started_at"]
 
-        candidates = [
-            r for r in raw_baselines
-            if r["mint"] == m and (q is None or r["q_amount"] == q) and (base_res is None or r["wsol_reserve"] == base_res)
-        ]
-        if len(candidates) == 1:
-            base = candidates[0]
-        elif len(candidates) > 1:
-            # Match by started_at timestamp
-            time_matches = [r for r in candidates if abs(r["at"] - started_at) < 1.0]
-            if len(time_matches) == 1:
-                base = time_matches[0]
-            else:
-                base = None
-        else:
-            base = None
+        base, match_status = match_baseline_record(
+            raw_baselines=raw_baselines,
+            observation_id=oid,
+            pool_address=pool_addr,
+            baseline_raw_ref=snap0_refs.get(oid),
+            mint=m,
+        )
 
-        if base:
+        if base and match_status == "MATCHED":
             source_file = base["file"]
             source_line = str(base["line"])
             raw_ref = f"{source_file}#{source_line}"
-            ctx_slot = base.get("contextSlot")
-            quote_sig = f"contextSlot={ctx_slot}" if ctx_slot is not None else "NOT_AVAILABLE"
+            bq = base["buy_quote"]
+            # Rule 7.4: Only use an actual quote signature if present; never substitute contextSlot
+            explicit_sig = bq.get("signature") or bq.get("txSignature") if isinstance(bq, dict) else None
+            quote_sig = str(explicit_sig) if explicit_sig else "NOT_AVAILABLE"
             eval_res = evaluate_quote_integrity(
                 pool_address=pool_addr,
-                baseline_buy_quote=base["buy_quote"],
+                baseline_buy_quote=bq,
                 effective_wsol=base.get("effective_wsol"),
                 effective_target=base.get("effective_target"),
                 trade_fee_rate=obs.get("trade_fee_rate"),
+                baseline_match_status=match_status,
             )
             route_amm_keys = ";".join(eval_res["amm_keys"]) if eval_res["amm_keys"] else "NOT_AVAILABLE"
         else:
@@ -261,6 +191,7 @@ def build_entity_integrity_records(
                 effective_wsol=None,
                 effective_target=None,
                 trade_fee_rate=None,
+                baseline_match_status=match_status,
             )
 
         creator_info = pool_creators.get(pool_addr)
@@ -282,6 +213,7 @@ def build_entity_integrity_records(
             "source_line": source_line,
             "pool_creator_from_poolstate": creator_val,
             "reserve_outcome": reserve_outcomes[oid],
+            "liquidity_event_status": liquidity_statuses[oid],
             "q_route_mismatch": eval_res["q_route_mismatch"],
             "q_divergence_bps": eval_res["q_divergence_bps"] if eval_res["q_divergence_bps"] is not None else "NULL",
             "q_verification_status": eval_res["q_verification_status"],
@@ -312,6 +244,7 @@ def export_entity_integrity_csv(records: list[dict[str, Any]], out_path: Path = 
         "source_line",
         "pool_creator_from_poolstate",
         "reserve_outcome",
+        "liquidity_event_status",
         "q_route_mismatch",
         "q_divergence_bps",
         "q_verification_status",
@@ -323,7 +256,7 @@ def export_entity_integrity_csv(records: list[dict[str, Any]], out_path: Path = 
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for r in records:
-            writer.writerow(r)
+            writer.writerow({k: r[k] for k in fieldnames})
 
 
 if __name__ == "__main__":
