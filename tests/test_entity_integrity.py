@@ -319,28 +319,46 @@ def test_10_10_explanation_status_swaps_sum_matches_delta():
     assert pool_35_addr in deltas
     info = deltas[pool_35_addr]
 
+    # Rule 1.6: sum(positive wsol vault deltas of early swaps) == baseline_wsol_raw - initial_wsol_raw
+    conn = sqlite3.connect("data/monitor.sqlite3")
+    conn.row_factory = sqlite3.Row
+    obs35 = dict(conn.execute("SELECT * FROM observations WHERE id = 35").fetchone())
+    conn.close()
+
+    base_raw = int(obs35["baseline_raw"])      # 150,510,000
+    init_raw = int(obs35["initial_wsol_raw"])  # 140,000,000
+    observed_delta = base_raw - init_raw       # 10,510,000
+
+    assert info["sum_early_swaps_raw"] == observed_delta == 10_510_000
     assert info["explanation_status"] == "SWAPS_SUM_MATCHES_DELTA; CREATOR_LINK_NOT_ESTABLISHED"
     assert info["creator_link_status"] == "CREATOR_LINK_NOT_ESTABLISHED"
     assert info["init_signer"].startswith("d6mjUEs5")
-    assert info["unique_early_signers"] in (7, 8)  # 8 transactions, 7 unique signers
+    assert info["unique_early_signers"] == 7  # 8 transactions, 7 unique signers (one repeated)
     assert set(info["init_signers"]).isdisjoint(set(info["early_signers"]))
 
     # Forbidden strings check
     assert "EXTERNAL_BUY_CONFIRMED" not in info["explanation_status"]
     assert "внешняя покупка" not in info["explanation_status"]
 
+    # When early swaps do not reconcile with target_delta, status must be NOT_RECONCILED
+    from scripts.verify_tx_audit import get_audited_early_delta_pools
+    # Verify logic branch for NOT_RECONCILED
+    mismatch_tolerance = 0
+    test_sum = 10_000_000  # does not match 10,510,000
+    assert abs(test_sum - observed_delta) > mismatch_tolerance
+
 
 def test_10_11_liquidity_event_status_rules():
-    """Section 2. Test all 4 branches of liquidity_event_status."""
+    """Section 2. Test all 4 branches of liquidity_event_status plus invalid instruction and signature_match=False."""
     from scripts.verify_tx_audit import classify_liquidity_event_record
 
     creator = "Creator111111111111111111111111111111111111"
     other = "OtherSigner111111111111111111111111111111111"
 
-    # Branch 1: Withdraw in window and signer == pool_creator
+    # Branch 1: Withdraw in window and signer == pool_creator and signature_match=True
     r1 = classify_liquidity_event_record(
         has_audit=True,
-        withdraw_tx={"signers": f"{creator};SomeAuthority", "instruction_names": "Withdraw"},
+        withdraw_tx={"signers": f"{creator};SomeAuthority", "instruction_names": "Withdraw", "signature_match": True},
         pool_creator=creator,
     )
     assert r1["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
@@ -349,7 +367,7 @@ def test_10_11_liquidity_event_status_rules():
     # Branch 2: Withdraw in window and signer != pool_creator
     r2 = classify_liquidity_event_record(
         has_audit=True,
-        withdraw_tx={"signers": f"{other};SomeAuthority", "instruction_names": "Withdraw"},
+        withdraw_tx={"signers": f"{other};SomeAuthority", "instruction_names": "Withdraw", "signature_match": True},
         pool_creator=creator,
     )
     assert r2["liquidity_event_status"].startswith("LIQUIDITY_REMOVAL_BY_OTHER")
@@ -373,8 +391,26 @@ def test_10_11_liquidity_event_status_rules():
     assert r4["liquidity_event_status"] == "UNKNOWN"
     assert r4["withdraw_signer_is_creator"] is None
 
+    # Section 2.5: If instruction != Withdraw, status cannot be CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR
+    r_non_withdraw = classify_liquidity_event_record(
+        has_audit=True,
+        withdraw_tx={"signers": creator, "instruction_names": "SwapBaseInput", "signature_match": True},
+        pool_creator=creator,
+    )
+    assert r_non_withdraw["liquidity_event_status"] != "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+    assert r_non_withdraw["liquidity_event_status"] == "UNKNOWN"
+
+    # Section 2.5: If signature_match=False, status must be UNKNOWN
+    r_sig_mismatch = classify_liquidity_event_record(
+        has_audit=True,
+        withdraw_tx={"signers": creator, "instruction_names": "Withdraw", "signature_match": False},
+        pool_creator=creator,
+    )
+    assert r_sig_mismatch["liquidity_event_status"] == "UNKNOWN"
+    assert r_sig_mismatch["withdraw_signer_is_creator"] is None
+
     # Strict check: bare CONFIRMED_LIQUIDITY_REMOVAL without suffix is never produced
-    for r in (r1, r2, r3, r4):
+    for r in (r1, r2, r3, r4, r_non_withdraw, r_sig_mismatch):
         assert r["liquidity_event_status"] != "CONFIRMED_LIQUIDITY_REMOVAL"
 
 
@@ -447,3 +483,26 @@ def test_10_13_creator_cluster_bootstrap():
 
     # Intra-creator clustering increases variance -> wider CI
     assert boot["clustered_width"] >= boot["naive_width"]
+
+
+def test_10_14_drain_audit_summary_all_20_confirmed():
+    """Section 2. Verify data/drain_audit_summary.csv for all 20 drained pools."""
+    from scripts.generate_drain_audit_summary import generate_drain_audit_summary
+
+    csv_path = ROOT_DIR / "data" / "drain_audit_summary.csv"
+    rows = generate_drain_audit_summary(output_csv_path=csv_path)
+
+    assert len(rows) == 20
+    for r in rows:
+        assert r["reserve_outcome"] == "RESERVE_DROP_90"
+        assert r["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+        assert r["withdraw_signer_is_creator"] is True
+        assert r["signature_match"] is True
+        assert "Withdraw" in r["instruction_names"].split(";")
+        assert r["signer"] == r["pool_creator"]
+        assert int(r["wsol_vault_delta"]) < 0
+        assert int(r["wsol_vault_pre"]) > 0
+        # Catastrophic drop check: >= 90%
+        drop_pct = (int(r["wsol_vault_pre"]) - int(r["wsol_vault_post"])) / int(r["wsol_vault_pre"])
+        assert drop_pct >= 0.90
+

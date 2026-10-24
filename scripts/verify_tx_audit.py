@@ -64,6 +64,11 @@ def load_pool_metadata(
                             if parsed.status == "OK" and parsed.pool_creator:
                                 pool_creators[a] = parsed.pool_creator
 
+    for p_addr, c in list(pool_creators.items()):
+        if p_addr in pool_info:
+            oid = pool_info[p_addr]["id"]
+            pool_creators[f"pool_{oid}"] = c
+
     return pool_info, vault_to_pool, pool_creators
 
 
@@ -98,6 +103,7 @@ def extract_tx_audit_record(
             "meta.err": "INVALID_JSON",
             "instruction_names": "",
             "signers": "",
+            "pool_creator": "UNKNOWN",
             "withdraw_signer_is_creator": "N/A",
             "pool_address_if_identifiable": "UNKNOWN",
             "relevant_vault_addresses": "",
@@ -182,12 +188,19 @@ def extract_tx_audit_record(
 
     pool_addr_str = ";".join(identifiable_pools) if identifiable_pools else "UNKNOWN"
 
+    creator = "UNKNOWN"
+    for p in identifiable_pools:
+        if p in pool_creators:
+            creator = pool_creators[p]
+            break
+    if creator == "UNKNOWN" and pool_tag in pool_creators:
+        creator = pool_creators[pool_tag]
+
     is_withdraw = "Withdraw" in ix_names
     withdraw_signer_is_creator = "N/A"
     if is_withdraw:
         primary_signer = signers[0] if signers else ""
-        creator = pool_creators.get(identifiable_pools[0]) if (identifiable_pools and identifiable_pools[0] != "UNKNOWN") else None
-        if creator and primary_signer:
+        if creator != "UNKNOWN" and primary_signer:
             withdraw_signer_is_creator = str(primary_signer == creator)
         elif primary_signer:
             withdraw_signer_is_creator = "UNKNOWN"
@@ -206,6 +219,7 @@ def extract_tx_audit_record(
         "meta.err": err_str,
         "instruction_names": ";".join(ix_names),
         "signers": ";".join(signers),
+        "pool_creator": creator,
         "withdraw_signer_is_creator": withdraw_signer_is_creator,
         "pool_address_if_identifiable": pool_addr_str,
         "relevant_vault_addresses": ";".join(rel_vaults),
@@ -245,6 +259,7 @@ def generate_tx_audit_index(
         "meta.err",
         "instruction_names",
         "signers",
+        "pool_creator",
         "withdraw_signer_is_creator",
         "pool_address_if_identifiable",
         "relevant_vault_addresses",
@@ -270,13 +285,13 @@ def classify_liquidity_event_record(
     """Pure rule-based classification of pool drain mechanism according to Section 2 rules.
 
     Four branches:
-    1. Withdraw present and signer == pool_creator:
+    1. Withdraw present, signature_match is True, and signer == pool_creator:
        CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR, withdraw_signer_is_creator=True
-    2. Withdraw present and signer != pool_creator:
+    2. Withdraw present, signature_match is True, and signer != pool_creator:
        LIQUIDITY_REMOVAL_BY_OTHER (with signer), withdraw_signer_is_creator=False
     3. No Withdraw, but large SwapBaseInput:
        RESERVE_DROP_VIA_SWAP, withdraw_signer_is_creator=None
-    4. No audit conducted:
+    4. No audit conducted, or signature_match is False, or instruction != Withdraw:
        UNKNOWN, withdraw_signer_is_creator=None
     """
     if not has_audit:
@@ -288,6 +303,23 @@ def classify_liquidity_event_record(
         }
 
     if withdraw_tx is not None:
+        if not withdraw_tx.get("signature_match", True):
+            return {
+                "liquidity_event_status": "UNKNOWN",
+                "withdraw_signer_is_creator": None,
+                "withdraw_signer": "N/A",
+                "pool_creator": pool_creator or "N/A",
+            }
+
+        ixs = [i.strip() for i in str(withdraw_tx.get("instruction_names", "")).split(";") if i.strip()]
+        if "Withdraw" not in ixs:
+            return {
+                "liquidity_event_status": "UNKNOWN",
+                "withdraw_signer_is_creator": None,
+                "withdraw_signer": "N/A",
+                "pool_creator": pool_creator or "N/A",
+            }
+
         signers = [s for s in str(withdraw_tx.get("signers", "")).split(";") if s]
         primary_signer = signers[0] if signers else ""
         signer_is_creator = bool(pool_creator and primary_signer and primary_signer == pool_creator)
@@ -436,6 +468,7 @@ def get_audited_early_delta_pools(
 
         tolerance = 0
         swaps_sum_matches_delta = abs(sum_wsol_in - target_delta) <= tolerance
+        init_s = sorted(init_signers)[0] if init_signers else ""
         if swaps_sum_matches_delta:
             creator_link_status = (
                 "CREATOR_BUNDLE_CONFIRMED"
@@ -443,11 +476,21 @@ def get_audited_early_delta_pools(
                 else "CREATOR_LINK_NOT_ESTABLISHED"
             )
             explanation_status = f"SWAPS_SUM_MATCHES_DELTA; {creator_link_status}"
-            init_s = sorted(init_signers)[0] if init_signers else ""
             result[p_addr] = {
                 "transaction_audit_status": "AUDITED",
                 "explanation_status": explanation_status,
                 "creator_link_status": creator_link_status,
+                "unique_early_signers": len(early_signers),
+                "init_signer": init_s,
+                "sum_early_swaps_raw": sum_wsol_in,
+                "init_signers": sorted(init_signers),
+                "early_signers": sorted(early_signers),
+            }
+        else:
+            result[p_addr] = {
+                "transaction_audit_status": "AUDITED",
+                "explanation_status": "NOT_RECONCILED",
+                "creator_link_status": "NOT_ESTABLISHED",
                 "unique_early_signers": len(early_signers),
                 "init_signer": init_s,
                 "sum_early_swaps_raw": sum_wsol_in,
