@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS fee_account_events(
  signature TEXT NOT NULL UNIQUE,
  slot INTEGER,
  block_time REAL,
- detected_at REAL NOT NULL,
+ detected_at REAL,
  payer TEXT,
  pool_creator TEXT,
  pool_address TEXT,
@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS fee_account_events(
  event_source_type TEXT NOT NULL DEFAULT 'LIVE_RAW_EVENT',
  recovered_from TEXT,
  original_raw_event TEXT DEFAULT 'AVAILABLE',
- raw_ref TEXT
+ raw_ref TEXT,
+ received_at_unknown INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -139,10 +140,16 @@ CREATE TABLE IF NOT EXISTS observations(
  is_migration INTEGER NOT NULL DEFAULT 0,
  pool_creator TEXT,
  payer TEXT,
+ collection_mode TEXT,
+ pool_age_at_first_snapshot_minutes REAL,
+ exclude_from_early_rug INTEGER NOT NULL DEFAULT 0,
+ exclude_from_blind_window INTEGER NOT NULL DEFAULT 0,
+ exclude_from_horizon_stats INTEGER NOT NULL DEFAULT 0,
+ cohort_label TEXT,
  UNIQUE(mint,pool,started_at));
 CREATE TABLE IF NOT EXISTS scheduled_checks(
  id INTEGER PRIMARY KEY,observation_id INTEGER NOT NULL REFERENCES observations(id),
- due_at REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING', UNIQUE(observation_id,due_at));
+ due_at REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING', cancel_reason TEXT, UNIQUE(observation_id,due_at));
 CREATE TABLE IF NOT EXISTS snapshots(
  check_id INTEGER PRIMARY KEY REFERENCES scheduled_checks(id), taken_at REAL NOT NULL,
  reserve_raw TEXT,quote_status TEXT,raw_ref TEXT,
@@ -235,6 +242,12 @@ def migrate(c):
         ('is_migration', 'INTEGER NOT NULL DEFAULT 0'),
         ('pool_creator', 'TEXT'),
         ('payer', 'TEXT'),
+        ('collection_mode', 'TEXT'),
+        ('pool_age_at_first_snapshot_minutes', 'REAL'),
+        ('exclude_from_early_rug', 'INTEGER NOT NULL DEFAULT 0'),
+        ('exclude_from_blind_window', 'INTEGER NOT NULL DEFAULT 0'),
+        ('exclude_from_horizon_stats', 'INTEGER NOT NULL DEFAULT 0'),
+        ('cohort_label', 'TEXT'),
     ):
         if obs_cols and col_name not in obs_cols:
             c.execute(f'ALTER TABLE observations ADD COLUMN {col_name} {col_type}')
@@ -325,9 +338,25 @@ def migrate(c):
         ('event_source_type', "TEXT NOT NULL DEFAULT 'LIVE_RAW_EVENT'"),
         ('recovered_from', 'TEXT'),
         ('original_raw_event', "TEXT DEFAULT 'AVAILABLE'"),
+        ('received_at_unknown', "INTEGER NOT NULL DEFAULT 0"),
     ):
         if fae_cols and col_name not in fae_cols:
             c.execute(f'ALTER TABLE fee_account_events ADD COLUMN {col_name} {col_type}')
+
+    sc_cols = _cols('scheduled_checks')
+    if 'cancel_reason' not in sc_cols and sc_cols:
+        c.execute('ALTER TABLE scheduled_checks ADD COLUMN cancel_reason TEXT')
+
+    det_at_notnull = any(r[1] == 'detected_at' and r[3] == 1 for r in c.execute('PRAGMA table_info(fee_account_events)').fetchall())
+    if det_at_notnull:
+        c.execute("ALTER TABLE fee_account_events RENAME TO fee_account_events_old_notnull")
+        c.execute(FEE_ACCOUNT_EVENTS_DDL)
+        old_cols = [r[1] for r in c.execute("PRAGMA table_info(fee_account_events_old_notnull)").fetchall()]
+        new_cols = [r[1] for r in c.execute("PRAGMA table_info(fee_account_events)").fetchall()]
+        common = [col for col in old_cols if col in new_cols]
+        cols_str = ",".join(common)
+        c.execute(f"INSERT INTO fee_account_events ({cols_str}) SELECT {cols_str} FROM fee_account_events_old_notnull")
+        c.execute("DROP TABLE fee_account_events_old_notnull")
 
     c.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
     c.commit()
@@ -830,7 +859,7 @@ def get_all_watch_queue(c) -> list[sqlite3.Row]:
 def record_fee_account_event(
     c,
     signature: str,
-    detected_at: float,
+    detected_at: float | None,
     instruction_name: str,
     funnel_stage: str,
     *,
@@ -853,6 +882,7 @@ def record_fee_account_event(
     recovered_from: str | None = None,
     original_raw_event: str = "AVAILABLE",
     raw_ref: str | None = None,
+    received_at_unknown: bool | int = False,
 ) -> int:
     with c:
         c.execute(
@@ -861,8 +891,9 @@ def record_fee_account_event(
                 pool_address, token_0_mint, token_1_mint, target_mint, is_wsol,
                 instruction_name, discriminator, inner_instruction_name, inner_discriminator,
                 has_initialize_with_permission, is_migration, funnel_stage,
-                exclusion_reason, event_source_type, recovered_from, original_raw_event, raw_ref
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                exclusion_reason, event_source_type, recovered_from, original_raw_event, raw_ref,
+                received_at_unknown
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 signature,
                 slot,
@@ -887,6 +918,7 @@ def record_fee_account_event(
                 recovered_from,
                 original_raw_event,
                 raw_ref,
+                1 if received_at_unknown else 0,
             ),
         )
         row = c.execute("SELECT id FROM fee_account_events WHERE signature=?", (signature,)).fetchone()

@@ -202,7 +202,7 @@ def test_dropped_before_admission():
     import sqlite3
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT pool FROM observations")
+    cursor.execute("SELECT DISTINCT pool FROM observations WHERE cohort_label != 'cohort_3_backfill_late'")
     admitted_pools = {row[0] for row in cursor.fetchall()}
     conn.close()
 
@@ -215,8 +215,87 @@ def test_dropped_before_admission():
     for pool in rejected_non_wsol_pools:
         assert pool not in admitted_pools
 
-    # Total admitted pools must be at least 40 (40 historical + active cohort 3)
-    assert len(admitted_pools) >= 40
+    # Total admitted pools for Cohorts 1-2 must be exactly 40
+    assert len(admitted_pools) == 40
+
+
+def test_quarantine_cohort_3_invariants():
+    """Verify Quarantine Cohort 3 (observations #41-55) invariant constraints."""
+    db_path = Path("data/monitor.sqlite3")
+    if not db_path.exists():
+        pytest.skip("data/monitor.sqlite3 not present")
+
+    import sqlite3
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+
+    # 1. Exactly 15 observations in quarantine cohort
+    obs_rows = c.execute(
+        "SELECT * FROM observations WHERE cohort_label = 'cohort_3_backfill_late' ORDER BY id ASC"
+    ).fetchall()
+    assert len(obs_rows) == 15
+    obs_ids = [r["id"] for r in obs_rows]
+    assert obs_ids == list(range(41, 56))
+
+    # 2. Strict exclusion flags for all 15 observations
+    for r in obs_rows:
+        assert r["cohort_label"] == "cohort_3_backfill_late"
+        assert r["collection_mode"] == "RPC_BACKFILL_LATE"
+        assert r["exclude_from_early_rug"] == 1
+        assert r["exclude_from_blind_window"] == 1
+        assert r["exclude_from_horizon_stats"] == 1
+
+    # 3. Snapshots count is strictly 0
+    snap_count = c.execute(
+        """
+        SELECT COUNT(sn.check_id)
+        FROM snapshots sn
+        JOIN scheduled_checks sc ON sn.check_id = sc.id
+        JOIN observations o ON sc.observation_id = o.id
+        WHERE o.cohort_label = 'cohort_3_backfill_late'
+        """
+    ).fetchone()[0]
+    assert snap_count == 0
+
+    # 4. Active (PENDING) scheduled_checks is strictly 0
+    active_checks = c.execute(
+        """
+        SELECT COUNT(*)
+        FROM scheduled_checks sc
+        JOIN observations o ON sc.observation_id = o.id
+        WHERE o.cohort_label = 'cohort_3_backfill_late' AND sc.status = 'PENDING'
+        """
+    ).fetchone()[0]
+    assert active_checks == 0
+
+    # 5. Cancelled scheduled_checks count is 15 * 61 = 915 with correct cancel_reason
+    cancelled_checks = c.execute(
+        """
+        SELECT COUNT(*)
+        FROM scheduled_checks sc
+        JOIN observations o ON sc.observation_id = o.id
+        WHERE o.cohort_label = 'cohort_3_backfill_late'
+          AND sc.status = 'CANCELLED'
+          AND sc.cancel_reason = 'QUARANTINED_LATE_BACKFILL_NO_VALID_OBSERVATION_WINDOW'
+        """
+    ).fetchone()[0]
+    assert cancelled_checks == 15 * 61
+
+    # 6. detected_at IS NULL for all 16 RPC_BACKFILL_EVENT rows in fee_account_events
+    backfill_events = c.execute(
+        """
+        SELECT id, event_source_type, detected_at, received_at_unknown
+        FROM fee_account_events
+        WHERE event_source_type = 'RPC_BACKFILL_EVENT'
+        """
+    ).fetchall()
+    assert len(backfill_events) == 16
+    for ev in backfill_events:
+        assert ev["detected_at"] is None
+        assert ev["received_at_unknown"] == 1
+
+    conn.close()
 
 
 def test_fee_account_counters():

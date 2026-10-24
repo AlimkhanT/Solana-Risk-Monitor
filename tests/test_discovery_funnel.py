@@ -629,26 +629,129 @@ def test_reconcile_discovery_parallel_pass_and_fail(tmp_path):
                 pass
 
 
-def test_cohort3_funnel_closed_and_in_progress_tracked():
-    """Verify that verify_funnel on main monitor database validates Cohort 3 closed funnel invariants."""
-    db_path = ROOT_DIR / "data" / "monitor.sqlite3"
-    if not db_path.exists():
-        pytest.skip("data/monitor.sqlite3 not present")
+def test_verify_funnel_closure_on_fixture(tmp_path):
+    """Verify that verify_funnel accurately validates closed funnel invariants on an isolated fixture DB."""
+    fixture_db = tmp_path / "funnel_test.sqlite3"
+    conn = db.connect(fixture_db)
 
-    res = verify_funnel(db_path)
+    # 1. LIVE CPMM wSOL event -> Admitted & completed 60m
+    pool1 = "PoolLiveWsol111111111111111111111111111111"
+    conn.execute(
+        """
+        INSERT INTO fee_account_events (
+            id, signature, slot, block_time, detected_at, instruction_name, discriminator,
+            inner_discriminator, has_initialize_with_permission, is_migration,
+            is_wsol, pool_address, funnel_stage, exclusion_reason, event_source_type,
+            original_raw_event, received_at_unknown
+        ) VALUES (
+            1, 'sig_live_1', 100, 1792700000, 1792700001.0, 'initialize', 'afaf6d1f0d989bed',
+            NULL, 0, 0, 1, ?, 'ADMITTED', NULL, 'LIVE_RAW_EVENT', 'AVAILABLE', 0
+        )
+        """,
+        (pool1,),
+    )
+    conn.execute(
+        """
+        INSERT INTO observations (
+            id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pilot, scope_version,
+            collection_mode, failed_start, cohort_label
+        ) VALUES (
+            1, 'Mint1111111111111111111111111111111111111111', ?, 1792700005.0, 3600, 60, '1000000000',
+            0, 'v1', 'LIVE_STREAM', 0, 'cohort_2_live_websocket'
+        )
+        """,
+        (pool1,),
+    )
+    conn.execute(
+        "INSERT INTO label_results (observation_id, label, outcome, coverage_ok, version) VALUES (1, 'PRICE_CRASH', 'NEGATIVE', 1, 'labels_v2')"
+    )
+
+    # 2. RECOVERED Launchpad migration event -> Rejected as migration
+    pool2 = "PoolMigration11111111111111111111111111111"
+    conn.execute(
+        """
+        INSERT INTO fee_account_events (
+            id, signature, slot, block_time, detected_at, instruction_name, discriminator,
+            inner_discriminator, has_initialize_with_permission, is_migration,
+            is_wsol, pool_address, funnel_stage, exclusion_reason, event_source_type,
+            recovered_from, original_raw_event, received_at_unknown
+        ) VALUES (
+            2, 'sig_mig_2', 101, 1792700010, NULL, 'migrate_to_cpswap', '885cc8671cda908c',
+            '3f37fe4131b25979', 1, 1, 0, ?, 'MIGRATION', 'MIGRATION_LAUNCHPAD',
+            'RECOVERED_HISTORICAL_EVENT', 'rejected_candidates_audit.json', 'NOT_AVAILABLE', 1
+        )
+        """,
+        (pool2,),
+    )
+
+    # 3. LIVE Non-wSOL CPMM event -> Rejected as non-wSOL
+    pool3 = "PoolNonWsol1111111111111111111111111111111"
+    conn.execute(
+        """
+        INSERT INTO fee_account_events (
+            id, signature, slot, block_time, detected_at, instruction_name, discriminator,
+            inner_discriminator, has_initialize_with_permission, is_migration,
+            is_wsol, pool_address, funnel_stage, exclusion_reason, event_source_type,
+            original_raw_event, received_at_unknown
+        ) VALUES (
+            3, 'sig_nonwsol_3', 102, 1792700020, 1792700021.0, 'initialize', 'afaf6d1f0d989bed',
+            NULL, 0, 0, 0, ?, 'NO_WSOL', 'NO_WSOL_QUOTE', 'LIVE_RAW_EVENT', 'AVAILABLE', 0
+        )
+        """,
+        (pool3,),
+    )
+
+    # 4. RPC_BACKFILL CPMM wSOL event -> Admitted but quarantined backfill
+    pool4 = "PoolBackfill111111111111111111111111111111"
+    conn.execute(
+        """
+        INSERT INTO fee_account_events (
+            id, signature, slot, block_time, detected_at, instruction_name, discriminator,
+            inner_discriminator, has_initialize_with_permission, is_migration,
+            is_wsol, pool_address, funnel_stage, exclusion_reason, event_source_type,
+            recovered_from, original_raw_event, received_at_unknown
+        ) VALUES (
+            4, 'sig_bf_4', 103, 1792700030, NULL, 'initialize', 'afaf6d1f0d989bed',
+            NULL, 0, 0, 1, ?, 'ADMITTED', NULL, 'RPC_BACKFILL_EVENT',
+            'getSignaturesForAddress', 'NOT_AVAILABLE', 1
+        )
+        """,
+        (pool4,),
+    )
+    conn.execute(
+        """
+        INSERT INTO observations (
+            id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pilot, scope_version,
+            collection_mode, failed_start, cohort_label, exclude_from_early_rug, exclude_from_blind_window,
+            exclude_from_horizon_stats
+        ) VALUES (
+            2, 'Mint2222222222222222222222222222222222222222', ?, 1792700035.0, 3600, 60, '500000000',
+            0, 'v1', 'RPC_BACKFILL_LATE', 0, 'cohort_3_backfill_late', 1, 1, 1
+        )
+        """,
+        (pool4,),
+    )
+
+    conn.commit()
+    conn.close()
+
+    res = verify_funnel(fixture_db)
     assert res["is_closed"] is True
-    assert res["all_fee_account_events"] == 62
-    assert res["live_raw_events"] == 49
-    assert res["recovered_historical_events"] == 13
-    assert res["migrations"] == 13
-    assert res["cpmm_initialize_candidates"] == 49
-    assert res["no_wsol"] == 4
-    assert res["admitted"] == 45
+    assert res["all_fee_account_events"] == 4
+    assert res["live_raw_events"] == 2
+    assert res["rpc_backfill_events"] == 1
+    assert res["recovered_historical_events"] == 1
+    assert res["migrations"] == 1
+    assert res["cpmm_initialize_candidates"] == 3
+    assert res["no_wsol"] == 1
+    assert res["admitted"] == 2
+    assert res["completed_60m"] == 1
+    assert res["quarantined_backfill"] == 1
     assert res["failed_start"] == 0
-    assert res["completed_60m"] == 30
-    assert res["in_progress"] == 15
-    assert len(res["in_progress_list"]) == 15
+    assert res["in_progress"] == 0
+    assert len(res["in_progress_list"]) == 0
     assert res["silent_drops"] == 0
     assert res["check_admitted_matches_obs"] is True
+
 
 

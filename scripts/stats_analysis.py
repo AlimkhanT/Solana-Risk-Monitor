@@ -543,10 +543,18 @@ class ObservationData:
     effective_wsol: int | None = None
     effective_target: int | None = None
     pool_creator: str | None = None
+    cohort_label: str | None = None
+    collection_mode: str | None = None
+    pool_age_at_first_snapshot_minutes: float | None = None
+    exclude_from_horizon_stats: int = 0
+    exclude_from_early_rug: int = 0
+    exclude_from_blind_window: int = 0
 
 
 def load_cohort_data(
-    db_path: Path, mint_cache_path: Path | None = None
+    db_path: Path,
+    mint_cache_path: Path | None = None,
+    include_quarantined: bool = False,
 ) -> list[ObservationData]:
     """Load all observations, snapshots, label results, and mint metadata from database and cache."""
     conn = sqlite3.connect(str(db_path))
@@ -580,12 +588,20 @@ def load_cohort_data(
 
     raw_baselines = load_raw_baselines()
 
+    if include_quarantined:
+        where_sql = ""
+    else:
+        where_sql = (
+            "WHERE (o.cohort_label IS NULL OR o.cohort_label != 'cohort_3_backfill_late') "
+            "AND COALESCE(o.exclude_from_horizon_stats, 0) == 0"
+        )
+
     obs_rows = cur.execute(
-        """
+        f"""
         SELECT o.*, d.event_time as discovery_event_time
         FROM observations o
         LEFT JOIN discoveries d ON o.discovery_id = d.id
-        WHERE EXISTS (SELECT 1 FROM snapshots sn JOIN scheduled_checks sc ON sn.check_id = sc.id WHERE sc.observation_id = o.id)
+        {where_sql}
         ORDER BY o.id
         """
     ).fetchall()
@@ -674,6 +690,12 @@ def load_cohort_data(
                 effective_wsol=eff_w,
                 effective_target=eff_t,
                 pool_creator=creator,
+                cohort_label=obs_dict.get("cohort_label"),
+                collection_mode=obs_dict.get("collection_mode"),
+                pool_age_at_first_snapshot_minutes=obs_dict.get("pool_age_at_first_snapshot_minutes"),
+                exclude_from_horizon_stats=int(obs_dict.get("exclude_from_horizon_stats") or 0),
+                exclude_from_early_rug=int(obs_dict.get("exclude_from_early_rug") or 0),
+                exclude_from_blind_window=int(obs_dict.get("exclude_from_blind_window") or 0),
             )
         )
 
@@ -695,6 +717,8 @@ def compute_cohort_base_rates(
         for lbl in obs.label_results:
             if lbl.get("version") == "labels_v2":
                 name = lbl["label"]
+                if name == "EARLY_RUG" and obs.exclude_from_early_rug:
+                    continue
                 if name not in db_labels:
                     db_labels[name] = {
                         "POSITIVE": 0,
@@ -703,8 +727,10 @@ def compute_cohort_base_rates(
                         "NOT_APPLICABLE": 0,
                         "NOT_ESTABLISHED": 0,
                         "coverage_ok_count": 0,
+                        "total_count": 0,
                         "reasons": {},
                     }
+                db_labels[name]["total_count"] += 1
                 out = lbl["outcome"]
                 db_labels[name][out] = db_labels[name].get(out, 0) + 1
                 if lbl.get("coverage_ok"):
@@ -720,8 +746,9 @@ def compute_cohort_base_rates(
         neg = counts["NEGATIVE"]
         cov_ok = counts["coverage_ok_count"]
         unk = counts["UNKNOWN"]
-        p_tot, low_tot, high_tot = wilson_score_interval(pos, n_total, conf)
-        cp_low, cp_high = clopper_pearson_boundary(pos, n_total, conf)
+        denom = counts.get("total_count", n_total)
+        p_tot, low_tot, high_tot = wilson_score_interval(pos, denom, conf)
+        cp_low, cp_high = clopper_pearson_boundary(pos, denom, conf)
 
         if cov_ok > 0:
             p_val, low_val, high_val = wilson_score_interval(pos, cov_ok, conf)
@@ -735,7 +762,7 @@ def compute_cohort_base_rates(
                 "negative": neg,
                 "unknown": unk,
                 "valid_count": cov_ok,
-                "total_count": n_total,
+                "total_count": denom,
                 "rate_over_valid": p_val,
                 "ci_valid_wilson": [low_val, high_val],
                 "rate_over_total": p_tot,
@@ -762,7 +789,7 @@ def compute_cohort_base_rates(
 
     for obs in sub_cohort:
         snaps = obs.snapshots
-        if not snaps:
+        if not snaps or obs.exclude_from_horizon_stats:
             continue
 
         base_res = (
@@ -845,8 +872,14 @@ def compute_label_base_rates(
     cohort: list[ObservationData], conf: float = 0.95
 ) -> dict[str, Any]:
     """Calculate base rates separately for Cohort 1 (old 10), Cohort 2 (new 30), and Combined (40)."""
-    c1 = [obs for obs in cohort if obs.id <= 10]
-    c2 = [obs for obs in cohort if obs.id > 10]
+    c1 = [
+        obs for obs in cohort
+        if obs.cohort_label == "cohort_1_manual_pilot" or (obs.cohort_label is None and obs.id <= 10)
+    ]
+    c2 = [
+        obs for obs in cohort
+        if obs.cohort_label == "cohort_2_live_websocket" or (obs.cohort_label is None and 10 < obs.id <= 40)
+    ]
 
     c1_rates = compute_cohort_base_rates(c1, conf)
     c2_rates = compute_cohort_base_rates(c2, conf)
@@ -1184,6 +1217,7 @@ def generate_cohort_summary_rows(
     for obs in cohort:
         oid = obs.id
         cohort_name = "Cohort 1 (Old)" if oid <= 10 else "Cohort 2 (New)"
+        cohort_lbl = obs.cohort_label or ("cohort_1_manual_pilot" if oid <= 10 else "cohort_2_live_websocket")
         base_res = Decimal(obs.baseline_wsol_raw) if obs.baseline_wsol_raw else Decimal("0")
         base_sol = float(base_res) / 1e9
 
@@ -1232,13 +1266,13 @@ def generate_cohort_summary_rows(
             else:
                 consec = 0
 
-        # For Cohort 1, pool age is N/A because event_time is absent
-        if oid <= 10:
+        # For Cohort 1 and pools with blind window excluded, pool age is N/A
+        if oid <= 10 or obs.exclude_from_blind_window or unobs_s is None:
             age_rl = None
             age_drop = None
         else:
-            age_rl = round((first_rl_min + unobs_s / 60.0), 1) if first_rl_min is not None and unobs_s is not None else None
-            age_drop = round((first_drop_min + unobs_s / 60.0), 1) if first_drop_min is not None and unobs_s is not None else None
+            age_rl = round((first_rl_min + unobs_s / 60.0), 1) if first_rl_min is not None else None
+            age_drop = round((first_drop_min + unobs_s / 60.0), 1) if first_drop_min is not None else None
 
         min_reserve_ratio = float(min_res / base_res) if base_res > 0 else 0.0
         remaining_wsol_sol = float(min_res) / 1e9
@@ -1373,6 +1407,7 @@ def generate_cohort_summary_rows(
                 "pool_address": obs.pool,
                 "mint": obs.mint,
                 "cohort": cohort_name,
+                "cohort_label": cohort_lbl,
                 "initial_wsol_raw": str(init_wsol_raw_val) if init_wsol_raw_val else None,
                 "initial_wsol_sol": init_wsol_sol_val,
                 "baseline_wsol_raw": str(obs.baseline_wsol_raw) if obs.baseline_wsol_raw else None,

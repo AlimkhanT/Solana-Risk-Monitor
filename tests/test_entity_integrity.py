@@ -243,12 +243,12 @@ def test_10_7_pool_address_matches_across_related_tables():
         FROM observations o
         LEFT JOIN scheduled_checks sc ON o.id = sc.observation_id
         LEFT JOIN snapshots sn ON sc.id = sn.check_id
+        WHERE o.cohort_label != 'cohort_3_backfill_late'
         GROUP BY o.id
     """)
     rows = c.fetchall()
-    completed_rows = [r for r in rows if r["snap_count"] > 0]
-    assert len(completed_rows) == 40
-    for r in completed_rows:
+    assert len(rows) == 40
+    for r in rows:
         assert r["check_count"] > 0
         assert r["snap_count"] > 0
 
