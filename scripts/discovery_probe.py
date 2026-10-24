@@ -25,10 +25,23 @@ import certifi
 import httpx
 import websockets
 
-RAYDIUM_CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
-RAYDIUM_POOL_CREATION_FEE_ACCOUNT = "DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8"
-EXPECTED_INITIALIZE_DISCRIMINATOR = "afaf6d1f0d989bed"
-WSOL_MINT = "So11111111111111111111111111111111111111112"
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR / "src"))
+
+from risk_monitor.discovery import (
+    RAYDIUM_CPMM_PROGRAM_ID,
+    RAYDIUM_LAUNCHPAD_PROGRAM_ID,
+    RAYDIUM_POOL_CREATION_FEE_ACCOUNT,
+    WSOL_MINT,
+    EXPECTED_INITIALIZE_DISCRIMINATOR,
+    EXPECTED_INITIALIZE_WITH_PERMISSION_DISCRIMINATOR,
+    EXPECTED_MIGRATE_TO_CPSWAP_DISCRIMINATOR,
+    b58decode,
+    log_raw_discovery_event,
+    parse_fee_account_transaction,
+    DiscoveryFunnelCounters,
+)
 
 
 def load_env_file():
@@ -114,6 +127,7 @@ class DiscoveryProbe:
             ts_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             self.events_file = self.output_dir / f"session_{ts_str}.jsonl"
         self.errors_file = self.output_dir / "discovery_errors.jsonl"
+        self.raw_events_file = self.output_dir / "raw_fee_account_events.jsonl"
         self.target_events = target_events
         self.max_duration_seconds = max_duration_seconds
         self.require_wsol = require_wsol
@@ -125,6 +139,12 @@ class DiscoveryProbe:
         self.logs_notifications: int = 0
         self.initialize_candidates: int = 0
         self.fee_account_non_init_events: int = 0
+        self.migrations_detected: int = 0
+        self.migrate_to_cpswap_count: int = 0
+        self.initialize_with_permission_count: int = 0
+        self.other_migrations_count: int = 0
+        self.no_wsol_count: int = 0
+        self.other_events_count: int = 0
         self.http_requests_count: int = 0
         self.ws_connections_count: int = 0
         self.ws_bytes_received: int = 0
@@ -353,43 +373,68 @@ class DiscoveryProbe:
                             logs = result_val.get("logs", [])
                             err = result_val.get("err")
 
-                            if not signature or not logs or err is not None:
+                            if not signature or not logs:
                                 continue
 
-                            # Rule 3: filter by pair "program ID + text Instruction: Initialize"
-                            has_init = False
-                            in_cpmm = False
-                            for line in logs:
-                                if f"Program {RAYDIUM_CPMM_PROGRAM_ID} invoke" in line:
-                                    in_cpmm = True
-                                elif in_cpmm:
-                                    if "Instruction: Initialize" in line:
-                                        has_init = True
-                                        break
-                                    if (
-                                        f"Program {RAYDIUM_CPMM_PROGRAM_ID} success" in line
-                                        or f"Program {RAYDIUM_CPMM_PROGRAM_ID} failed" in line
-                                    ):
-                                        in_cpmm = False
+                            # Task 8.1: Save raw discovery event BEFORE any filtering
+                            raw_record = {
+                                "received_at": time.time(),
+                                "signature": signature,
+                                "slot": params.get("result", {}).get("context", {}).get("slot"),
+                                "err": err,
+                                "logs": logs,
+                            }
+                            log_raw_discovery_event(self.raw_events_file, raw_record)
 
-                            if not has_init:
-                                if self.fee_account or any(RAYDIUM_POOL_CREATION_FEE_ACCOUNT in line for line in logs):
-                                    self.fee_account_non_init_events += 1
+                            if err is not None:
+                                if self.db_path:
+                                    try:
+                                        from risk_monitor import db
+                                        conn = db.connect(self.db_path)
+                                        db.record_fee_account_event(
+                                            conn,
+                                            signature=signature,
+                                            detected_at=time.time(),
+                                            instruction_name="failed_tx",
+                                            funnel_stage="DROPPED_ERR",
+                                            exclusion_reason="TX_FAILED_ON_CHAIN",
+                                        )
+                                        conn.close()
+                                    except Exception as ex:
+                                        self.log_error("DB_ERROR", f"Failed recording failed_tx: {ex}")
                                 continue
 
                             detected_at = time.time()
                             detected_at_iso = datetime.now(timezone.utc).isoformat()
-                            self.initialize_candidates += 1
-                            print(f"\n[Candidate #{self.initialize_candidates}] Initialize log detected! Sig: {signature}")
 
-                            # Rule 4: getTransaction only for signatures with Initialize
                             tx_info = self.fetch_transaction(http_client, signature)
                             if not tx_info:
                                 print(f"  Failed to fetch transaction for {signature}")
                                 continue
 
-                            slot = tx_info.get("slot")
-                            block_time = tx_info.get("blockTime")
+                            parsed = parse_fee_account_transaction(tx_info)
+                            if not parsed:
+                                self.fee_account_non_init_events += 1
+                                self.other_events_count += 1
+                                if self.db_path:
+                                    try:
+                                        from risk_monitor import db
+                                        conn = db.connect(self.db_path)
+                                        db.record_fee_account_event(
+                                            conn,
+                                            signature=signature,
+                                            detected_at=detected_at,
+                                            instruction_name="other",
+                                            funnel_stage="OTHER_DROPPED",
+                                            exclusion_reason="UNRECOGNIZED_INSTRUCTION",
+                                        )
+                                        conn.close()
+                                    except Exception as ex:
+                                        self.log_error("DB_ERROR", f"Failed recording other: {ex}")
+                                continue
+
+                            slot = parsed["slot"]
+                            block_time = parsed["block_time"]
                             block_time_iso = (
                                 datetime.fromtimestamp(block_time, timezone.utc).isoformat()
                                 if block_time
@@ -401,14 +446,89 @@ class DiscoveryProbe:
                                 else None
                             )
 
-                            parsed_pool = self.parse_initialize_instruction(tx_info)
-                            if not parsed_pool:
-                                print(f"  Could not parse CPMM pool state or tx failed.")
+                            # Task 5: Handle migrations (migrate_to_cpswap, initialize_with_permission)
+                            if parsed["is_migration"]:
+                                self.migrations_detected += 1
+                                if parsed["instruction_name"] == "migrate_to_cpswap":
+                                    self.migrate_to_cpswap_count += 1
+                                elif parsed["instruction_name"] == "initialize_with_permission":
+                                    self.initialize_with_permission_count += 1
+                                else:
+                                    self.other_migrations_count += 1
+
+                                print(
+                                    f"\n[MIGRATION DETECTED #{self.migrations_detected}] "
+                                    f"Type={parsed['instruction_name']} Pool={parsed['pool_address']} "
+                                    f"Sig={signature} -> Excluded from primary DRAIN cohort"
+                                )
+                                if self.db_path:
+                                    try:
+                                        from risk_monitor import db
+                                        conn = db.connect(self.db_path)
+                                        db.record_fee_account_event(
+                                            conn,
+                                            signature=signature,
+                                            slot=slot,
+                                            block_time=block_time,
+                                            detected_at=detected_at,
+                                            payer=parsed["payer"],
+                                            pool_creator=parsed["pool_creator"],
+                                            pool_address=parsed["pool_address"],
+                                            token_0_mint=parsed["token_0_mint"],
+                                            token_1_mint=parsed["token_1_mint"],
+                                            target_mint=parsed["target_mint"],
+                                            is_wsol=parsed["is_cpmm_wsol"],
+                                            instruction_name=parsed["instruction_name"],
+                                            discriminator=parsed["discriminator"],
+                                            is_migration=1,
+                                            funnel_stage=parsed["funnel_stage"],
+                                            exclusion_reason=parsed["exclusion_reason"],
+                                        )
+                                        conn.close()
+                                    except Exception as ex:
+                                        self.log_error("DB_ERROR", f"Failed recording migration: {ex}")
                                 continue
 
+                            # Task 8: Standard CPMM initialize candidate
+                            self.initialize_candidates += 1
+                            if not parsed["is_cpmm_wsol"]:
+                                self.no_wsol_count += 1
+                                print(
+                                    f"\n[NO_WSOL CANDIDATE #{self.no_wsol_count}] "
+                                    f"Pool={parsed['pool_address']} T0={parsed['token_0_mint']} "
+                                    f"T1={parsed['token_1_mint']} -> Excluded from wSOL cohort"
+                                )
+                                if self.db_path:
+                                    try:
+                                        from risk_monitor import db
+                                        conn = db.connect(self.db_path)
+                                        db.record_fee_account_event(
+                                            conn,
+                                            signature=signature,
+                                            slot=slot,
+                                            block_time=block_time,
+                                            detected_at=detected_at,
+                                            payer=parsed["payer"],
+                                            pool_creator=parsed["pool_creator"],
+                                            pool_address=parsed["pool_address"],
+                                            token_0_mint=parsed["token_0_mint"],
+                                            token_1_mint=parsed["token_1_mint"],
+                                            target_mint=parsed["target_mint"],
+                                            is_wsol=0,
+                                            instruction_name="initialize",
+                                            discriminator=parsed["discriminator"],
+                                            is_migration=0,
+                                            funnel_stage="NO_WSOL",
+                                            exclusion_reason="NO_WSOL_QUOTE",
+                                        )
+                                        conn.close()
+                                    except Exception as ex:
+                                        self.log_error("DB_ERROR", f"Failed recording non-wsol: {ex}")
+                                continue
+
+                            # Admitted wSOL CPMM pool
                             self.events_found += 1
-                            if parsed_pool["is_cpmm_wsol"]:
-                                self.wsol_events_found += 1
+                            self.wsol_events_found += 1
 
                             event_record = {
                                 "event_index": self.events_found,
@@ -419,17 +539,19 @@ class DiscoveryProbe:
                                 "detected_at": detected_at,
                                 "detected_at_iso": detected_at_iso,
                                 "delay_seconds": delay_seconds,
-                                "pool_address": parsed_pool["pool_address"],
-                                "token_0_mint": parsed_pool["token_0_mint"],
-                                "token_1_mint": parsed_pool["token_1_mint"],
-                                "target_mint": parsed_pool["target_mint"],
-                                "is_cpmm_wsol": parsed_pool["is_cpmm_wsol"],
+                                "pool_address": parsed["pool_address"],
+                                "token_0_mint": parsed["token_0_mint"],
+                                "token_1_mint": parsed["token_1_mint"],
+                                "target_mint": parsed["target_mint"],
+                                "is_cpmm_wsol": True,
+                                "payer": parsed["payer"],
+                                "pool_creator": parsed["pool_creator"],
                                 "program_id": RAYDIUM_CPMM_PROGRAM_ID,
                                 "rpc_credits_used": 1,
                             }
                             self.log_event(event_record)
 
-                            if self.db_path and parsed_pool["pool_address"] and (not self.require_wsol or parsed_pool["is_cpmm_wsol"]):
+                            if self.db_path and parsed["pool_address"]:
                                 try:
                                     from risk_monitor import db, discovery
                                     from risk_monitor.tx_parser import extract_initial_reserves_from_tx
@@ -440,27 +562,52 @@ class DiscoveryProbe:
                                     init_k = init_res.get("initial_k_raw") if init_res else None
 
                                     conn = db.connect(self.db_path)
+                                    db.record_fee_account_event(
+                                        conn,
+                                        signature=signature,
+                                        slot=slot,
+                                        block_time=block_time,
+                                        detected_at=detected_at,
+                                        payer=parsed["payer"],
+                                        pool_creator=parsed["pool_creator"],
+                                        pool_address=parsed["pool_address"],
+                                        token_0_mint=parsed["token_0_mint"],
+                                        token_1_mint=parsed["token_1_mint"],
+                                        target_mint=parsed["target_mint"],
+                                        is_wsol=1,
+                                        instruction_name="initialize",
+                                        discriminator=parsed["discriminator"],
+                                        is_migration=0,
+                                        funnel_stage="ADMITTED",
+                                        exclusion_reason=None,
+                                    )
                                     discovery.register(
                                         conn,
-                                        mint=parsed_pool["target_mint"],
-                                        pool=parsed_pool["pool_address"],
+                                        mint=parsed["target_mint"],
+                                        pool=parsed["pool_address"],
                                         detected_at=detected_at,
                                         source="discovery_fee_account" if self.fee_account else "discovery_cpmm",
                                         event_time=block_time,
                                         initial_wsol_raw=init_wsol,
                                         initial_target_raw=init_target,
                                         initial_k_raw=init_k,
+                                        is_migration=0,
+                                        pool_creator=parsed["pool_creator"],
+                                        payer=parsed["payer"],
+                                        signature=signature,
+                                        instruction_name="initialize",
+                                        funnel_stage="ADMITTED",
                                     )
-                                    db.enqueue_watch_pools(conn, [parsed_pool["pool_address"]], added_at=detected_at)
+                                    db.enqueue_watch_pools(conn, [parsed["pool_address"]], added_at=detected_at)
                                     conn.close()
-                                    print(f"  [DB] Registered discovery & enqueued to watch_queue: {parsed_pool['pool_address']}")
+                                    print(f"  [DB] Registered discovery & enqueued to watch_queue: {parsed['pool_address']}")
                                 except Exception as ex:
                                     print(f"  [DB ERROR] Failed to register discovery: {ex}")
 
                             print(
                                 f"  [SUCCESS] Confirmed Event #{self.events_found}: "
-                                f"Pool={parsed_pool['pool_address']} wSOL={parsed_pool['is_cpmm_wsol']} "
-                                f"TargetMint={parsed_pool['target_mint']} Delay={delay_seconds}s Slot={slot}"
+                                f"Pool={parsed['pool_address']} wSOL={parsed['is_cpmm_wsol']} "
+                                f"TargetMint={parsed['target_mint']} Delay={delay_seconds}s Slot={slot}"
                             )
 
                 except asyncio.CancelledError:
@@ -514,16 +661,27 @@ class DiscoveryProbe:
         total_credits = round(ws_credits_est + http_credits, 2)
 
         print("\n" + "=" * 65)
-        print("RAYDIUM CPMM DISCOVERY PROBE SUMMARY")
+        print("RAYDIUM CPMM DISCOVERY PROBE & CLOSED FUNNEL SUMMARY")
         print("=" * 65)
         print(f"Duration: {round(duration_s, 1)}s ({round(duration_s / 60, 2)} minutes)")
-        print(f"Total log notifications received: {self.logs_notifications}")
+        print(f"Total raw log notifications received: {self.logs_notifications}")
         print(f"Total WS bytes received: {self.ws_bytes_received} ({round(self.ws_bytes_received / (1024 * 1024), 3)} MB)")
-        print(f"Candidate 'Initialize' logs: {self.initialize_candidates}")
-        print(f"Fee account non-Initialize events (drift check): {self.fee_account_non_init_events}")
-        print(f"Confirmed CPMM pool events: {self.events_found}")
-        print(f"Confirmed CPMM pools with wSOL: {self.wsol_events_found}")
-        print(f"HTTP getTransaction calls (credits actual): {http_credits}")
+        print("-" * 65)
+        print("CLOSED FUNNEL STAGES:")
+        print(f"  All Fee Account Events:          {self.logs_notifications}")
+        print(f"  -> Migrations detected:          {self.migrations_detected}")
+        print(f"     - migrate_to_cpswap:          {self.migrate_to_cpswap_count}")
+        print(f"     - initialize_with_permission: {self.initialize_with_permission_count}")
+        print(f"     - other migrations:           {self.other_migrations_count}")
+        print(f"  -> CPMM initialize candidates:   {self.initialize_candidates}")
+        print(f"     - Non-wSOL pairs (excluded):  {self.no_wsol_count}")
+        print(f"     - Admitted wSOL pairs:        {self.wsol_events_found}")
+        print(f"  -> Other non-init fee events:    {self.other_events_count}")
+        funnel_sum = self.migrations_detected + self.no_wsol_count + self.wsol_events_found + self.other_events_count
+        is_closed = (funnel_sum == self.logs_notifications)
+        print(f"  Funnel Reconciliation Check: sum({funnel_sum}) == raw({self.logs_notifications}) -> {is_closed}")
+        print("-" * 65)
+        print(f"HTTP getTransaction calls: {http_credits}")
         print(f"WebSocket connections: {self.ws_connections_count}")
         print(f"WebSocket credits (estimated): {ws_credits_est}")
         print(f"Total credits used (estimated): {total_credits}")

@@ -1,7 +1,7 @@
 from pathlib import Path
 import sqlite3
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 PILOT_QUOTES_DDL = """
 CREATE TABLE IF NOT EXISTS pilot_quotes(
@@ -55,12 +55,38 @@ CREATE TABLE IF NOT EXISTS watch_queue(
  added_at REAL NOT NULL,processed_at REAL,window_start INTEGER,rejection_reason TEXT);
 """
 
+FEE_ACCOUNT_EVENTS_DDL = """
+CREATE TABLE IF NOT EXISTS fee_account_events(
+ id INTEGER PRIMARY KEY,
+ signature TEXT NOT NULL UNIQUE,
+ slot INTEGER,
+ block_time REAL,
+ detected_at REAL NOT NULL,
+ payer TEXT,
+ pool_creator TEXT,
+ pool_address TEXT,
+ token_0_mint TEXT,
+ token_1_mint TEXT,
+ target_mint TEXT,
+ is_wsol INTEGER,
+ instruction_name TEXT NOT NULL,
+ discriminator TEXT,
+ is_migration INTEGER NOT NULL DEFAULT 0,
+ funnel_stage TEXT NOT NULL,
+ exclusion_reason TEXT,
+ raw_ref TEXT
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discoveries(
  id INTEGER PRIMARY KEY, mint TEXT NOT NULL, pool TEXT NOT NULL,
  detected_at REAL NOT NULL, event_time REAL, source TEXT NOT NULL,
  dex TEXT NOT NULL DEFAULT 'raydium_cpmm',
  initial_wsol_raw TEXT, initial_target_raw TEXT, initial_k_raw TEXT,
+ is_migration INTEGER NOT NULL DEFAULT 0,
+ pool_creator TEXT, payer TEXT, signature TEXT, instruction_name TEXT,
+ funnel_stage TEXT, exclusion_reason TEXT,
  UNIQUE(mint,pool));
 CREATE TABLE IF NOT EXISTS admissions(
  id INTEGER PRIMARY KEY, discovery_id INTEGER UNIQUE REFERENCES discoveries(id),
@@ -102,6 +128,9 @@ CREATE TABLE IF NOT EXISTS observations(
  failed_start INTEGER NOT NULL DEFAULT 0,
  unobserved_delay_s REAL,
  route_first_seen_minute INTEGER,
+ is_migration INTEGER NOT NULL DEFAULT 0,
+ pool_creator TEXT,
+ payer TEXT,
  UNIQUE(mint,pool,started_at));
 CREATE TABLE IF NOT EXISTS scheduled_checks(
  id INTEGER PRIMARY KEY,observation_id INTEGER NOT NULL REFERENCES observations(id),
@@ -137,7 +166,7 @@ CREATE TABLE IF NOT EXISTS label_results(
 CREATE TABLE IF NOT EXISTS source_gaps(id INTEGER PRIMARY KEY,source TEXT,start REAL,end REAL,reason TEXT);
 CREATE TABLE IF NOT EXISTS usage_counters(day TEXT,provider TEXT,requests INTEGER,
  PRIMARY KEY(day,provider));
-""" + PILOT_QUOTES_DDL + SIMULATIONS_DDL + WATCH_QUEUE_DDL
+""" + PILOT_QUOTES_DDL + SIMULATIONS_DDL + WATCH_QUEUE_DDL + FEE_ACCOUNT_EVENTS_DDL
 
 
 def migrate(c):
@@ -153,6 +182,13 @@ def migrate(c):
         ('initial_wsol_raw', 'TEXT'),
         ('initial_target_raw', 'TEXT'),
         ('initial_k_raw', 'TEXT'),
+        ('is_migration', 'INTEGER NOT NULL DEFAULT 0'),
+        ('pool_creator', 'TEXT'),
+        ('payer', 'TEXT'),
+        ('signature', 'TEXT'),
+        ('instruction_name', 'TEXT'),
+        ('funnel_stage', 'TEXT'),
+        ('exclusion_reason', 'TEXT'),
     ):
         if disc_cols and col_name not in disc_cols:
             c.execute(f'ALTER TABLE discoveries ADD COLUMN {col_name} {col_type}')
@@ -188,6 +224,9 @@ def migrate(c):
         ('failed_start', 'INTEGER NOT NULL DEFAULT 0'),
         ('unobserved_delay_s', 'REAL'),
         ('route_first_seen_minute', 'INTEGER'),
+        ('is_migration', 'INTEGER NOT NULL DEFAULT 0'),
+        ('pool_creator', 'TEXT'),
+        ('payer', 'TEXT'),
     ):
         if obs_cols and col_name not in obs_cols:
             c.execute(f'ALTER TABLE observations ADD COLUMN {col_name} {col_type}')
@@ -269,6 +308,7 @@ def migrate(c):
             c.execute(f'ALTER TABLE simulations ADD COLUMN {col_name} {col_type}')
 
     c.executescript(WATCH_QUEUE_DDL)
+    c.executescript(FEE_ACCOUNT_EVENTS_DDL)
     c.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
     c.commit()
 
@@ -323,6 +363,9 @@ def create_observation(
     initial_k_raw=None,
     failed_start=0,
     unobserved_delay_s=None,
+    is_migration=0,
+    pool_creator=None,
+    payer=None,
 ):
     if interval <= 0 or horizon < 0 or (horizon > 0 and horizon % interval):
         raise ValueError("horizon must be a nonnegative multiple of interval")
@@ -337,8 +380,9 @@ def create_observation(
                 creator_fee_on,enable_creator_fee,mint_decimals,transfer_fee_bps,transfer_fee_max,
                 baseline_target_raw,baseline_k_raw,baseline_supply_raw,
                 baseline_mint_authority,baseline_freeze_authority,extensions_status,permanent_delegate,
-                initial_wsol_raw,initial_target_raw,initial_k_raw,failed_start,unobserved_delay_s
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                initial_wsol_raw,initial_target_raw,initial_k_raw,failed_start,unobserved_delay_s,
+                is_migration,pool_creator,payer
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 mint,
                 pool,
@@ -376,6 +420,9 @@ def create_observation(
                 str(initial_k_raw) if initial_k_raw is not None else None,
                 int(failed_start),
                 float(unobserved_delay_s) if unobserved_delay_s is not None else None,
+                int(is_migration),
+                str(pool_creator) if pool_creator is not None else None,
+                str(payer) if payer is not None else None,
             ),
         )
         row = c.execute("SELECT * FROM observations WHERE mint=? AND pool=? AND started_at=?",(mint,pool,start)).fetchone()
@@ -758,5 +805,111 @@ def get_watch_queue_item(c, pool: str) -> sqlite3.Row | None:
 
 def get_all_watch_queue(c) -> list[sqlite3.Row]:
     return c.execute("SELECT * FROM watch_queue ORDER BY id ASC").fetchall()
+
+
+def record_fee_account_event(
+    c,
+    signature: str,
+    detected_at: float,
+    instruction_name: str,
+    funnel_stage: str,
+    *,
+    slot: int | None = None,
+    block_time: float | None = None,
+    payer: str | None = None,
+    pool_creator: str | None = None,
+    pool_address: str | None = None,
+    token_0_mint: str | None = None,
+    token_1_mint: str | None = None,
+    target_mint: str | None = None,
+    is_wsol: bool | int | None = None,
+    discriminator: str | None = None,
+    is_migration: bool | int = False,
+    exclusion_reason: str | None = None,
+    raw_ref: str | None = None,
+) -> int:
+    with c:
+        c.execute(
+            """INSERT OR IGNORE INTO fee_account_events(
+                signature, slot, block_time, detected_at, payer, pool_creator,
+                pool_address, token_0_mint, token_1_mint, target_mint, is_wsol,
+                instruction_name, discriminator, is_migration, funnel_stage,
+                exclusion_reason, raw_ref
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                signature,
+                slot,
+                block_time,
+                detected_at,
+                payer,
+                pool_creator,
+                pool_address,
+                token_0_mint,
+                token_1_mint,
+                target_mint,
+                1 if is_wsol else (0 if is_wsol is not None else None),
+                instruction_name,
+                discriminator,
+                1 if is_migration else 0,
+                funnel_stage,
+                exclusion_reason,
+                raw_ref,
+            ),
+        )
+        row = c.execute("SELECT id FROM fee_account_events WHERE signature=?", (signature,)).fetchone()
+        return row[0] if row else 0
+
+
+def get_funnel_summary(c) -> dict:
+    """Computes closed funnel summary counts from fee_account_events and observations."""
+    total_raw = c.execute("SELECT count(*) FROM fee_account_events").fetchone()[0]
+    migrations = c.execute("SELECT count(*) FROM fee_account_events WHERE is_migration=1").fetchone()[0]
+    migrate_to_cpswap = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE instruction_name='migrate_to_cpswap'"
+    ).fetchone()[0]
+    initialize_with_permission = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE instruction_name='initialize_with_permission'"
+    ).fetchone()[0]
+    other_migrations = migrations - (migrate_to_cpswap + initialize_with_permission)
+
+    cpmm_init_candidates = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE is_migration=0 AND instruction_name='initialize'"
+    ).fetchone()[0]
+    no_wsol = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE is_migration=0 AND is_wsol=0"
+    ).fetchone()[0]
+    admitted = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE is_migration=0 AND is_wsol=1"
+    ).fetchone()[0]
+
+    # Observations queue counts
+    failed_start = c.execute(
+        "SELECT count(*) FROM observations WHERE failed_start=1"
+    ).fetchone()[0]
+    completed_60m = c.execute(
+        "SELECT count(*) FROM observations WHERE failed_start=0 AND horizon_s >= 3600"
+    ).fetchone()[0]
+
+    other_unclassified = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE is_migration=0 AND instruction_name != 'initialize'"
+    ).fetchone()[0]
+
+    is_closed = (total_raw == (migrations + no_wsol + admitted + other_unclassified))
+
+    return {
+        "all_fee_account_events": total_raw,
+        "migrations_detected": migrations,
+        "migrate_to_cpswap": migrate_to_cpswap,
+        "initialize_with_permission": initialize_with_permission,
+        "other_migrations": other_migrations,
+        "cpmm_initialize_candidates": cpmm_init_candidates,
+        "no_wsol": no_wsol,
+        "admitted": admitted,
+        "failed_start": failed_start,
+        "completed_60m": completed_60m,
+        "other_unclassified": other_unclassified,
+        "is_closed": is_closed,
+    }
+
 
 

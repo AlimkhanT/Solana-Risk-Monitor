@@ -483,7 +483,7 @@ def test_old_v08_database_is_migrated_to_v9(tmp_path):
     raw.close()
 
     c = db.connect(path)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     obs_cols = {r['name'] for r in c.execute("PRAGMA table_info(observations)")}
     snap_cols = {r['name'] for r in c.execute("PRAGMA table_info(snapshots)")}
     assert 'route_first_seen_minute' in obs_cols
@@ -502,6 +502,110 @@ def test_old_v08_database_is_migrated_to_v9(tmp_path):
     db.record_snapshot(c, 4, 280.0, 5000000, 'FOUND')
     snap4 = c.execute("SELECT route_first_seen_minute FROM snapshots WHERE check_id=4").fetchone()
     assert snap4['route_first_seen_minute'] == 2
+    c.close()
+
+
+OLD_V9_SCHEMA = """
+PRAGMA user_version=9;
+CREATE TABLE discoveries(
+ id INTEGER PRIMARY KEY, mint TEXT NOT NULL, pool TEXT NOT NULL,
+ detected_at REAL NOT NULL, event_time REAL, source TEXT NOT NULL,
+ dex TEXT NOT NULL DEFAULT 'raydium_cpmm',
+ initial_wsol_raw TEXT, initial_target_raw TEXT, initial_k_raw TEXT,
+ UNIQUE(mint,pool));
+CREATE TABLE admissions(
+ id INTEGER PRIMARY KEY, discovery_id INTEGER UNIQUE REFERENCES discoveries(id),
+ decision TEXT, reason TEXT, window_start REAL, sampling_version TEXT);
+CREATE TABLE sampling_windows(
+ window_start REAL PRIMARY KEY, decided_at REAL NOT NULL,
+ candidate_count INTEGER NOT NULL, free_slots INTEGER NOT NULL, sampling_version TEXT NOT NULL);
+CREATE TABLE observations(
+ id INTEGER PRIMARY KEY, discovery_id INTEGER REFERENCES discoveries(id),
+ mint TEXT NOT NULL,pool TEXT NOT NULL,started_at REAL NOT NULL,
+ horizon_s INTEGER NOT NULL,interval_s INTEGER NOT NULL,baseline_raw TEXT NOT NULL,pilot INTEGER NOT NULL DEFAULT 1,
+ scope_version TEXT NOT NULL DEFAULT 'scope_v1',
+ q_amount TEXT, wsol_vault TEXT, source TEXT DEFAULT 'manual', dex TEXT NOT NULL DEFAULT 'raydium_cpmm',
+ target_vault TEXT, amm_config TEXT, wsol_is_token_0 INTEGER, trade_fee_rate INTEGER, protocol_fee_rate INTEGER,
+ fund_fee_rate INTEGER, creator_fee_rate INTEGER, creator_fee_on INTEGER, enable_creator_fee INTEGER,
+ mint_decimals INTEGER, transfer_fee_bps INTEGER, transfer_fee_max TEXT,
+ baseline_target_raw TEXT, baseline_k_raw TEXT, baseline_supply_raw TEXT,
+ baseline_mint_authority TEXT, baseline_freeze_authority TEXT, extensions_status TEXT, permanent_delegate TEXT,
+ initial_wsol_raw TEXT, initial_target_raw TEXT, initial_k_raw TEXT, failed_start INTEGER NOT NULL DEFAULT 0,
+ unobserved_delay_s REAL, route_first_seen_minute INTEGER,
+ UNIQUE(mint,pool,started_at));
+CREATE TABLE scheduled_checks(
+ id INTEGER PRIMARY KEY,observation_id INTEGER NOT NULL REFERENCES observations(id),
+ due_at REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING', UNIQUE(observation_id,due_at));
+CREATE TABLE snapshots(
+ check_id INTEGER PRIMARY KEY REFERENCES scheduled_checks(id), taken_at REAL NOT NULL,
+ reserve_raw TEXT,quote_status TEXT,raw_ref TEXT,
+ target_reserve_raw TEXT, effective_wsol_raw TEXT, effective_target_raw TEXT, k_raw TEXT,
+ jup_out_amount TEXT, jup_route_labels TEXT, local_sell_out_raw TEXT, quote_divergence_bps REAL,
+ rt_001_bps INTEGER, rt_01_bps INTEGER, rt_1_bps INTEGER, rt_5_bps INTEGER,
+ pi_001_bps INTEGER, pi_01_bps INTEGER, pi_1_bps INTEGER, pi_5_bps INTEGER,
+ mint_supply_raw TEXT, mint_authority TEXT, freeze_authority TEXT, permanent_delegate TEXT,
+ route_first_seen_minute INTEGER);
+CREATE TABLE label_results(
+ observation_id INTEGER REFERENCES observations(id),label TEXT,version TEXT,
+ outcome TEXT,reason TEXT,coverage_ok INTEGER,
+ PRIMARY KEY(observation_id,label,version));
+CREATE TABLE source_gaps(id INTEGER PRIMARY KEY,source TEXT,start REAL,end REAL,reason TEXT);
+CREATE TABLE usage_counters(day TEXT,provider TEXT,requests INTEGER, PRIMARY KEY(day,provider));
+"""
+
+
+def test_old_v09_database_is_migrated_to_v10(tmp_path):
+    path = tmp_path / 'old_v9.sqlite3'
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_V9_SCHEMA)
+    raw.execute("INSERT INTO discoveries(id, mint, pool, detected_at, source) VALUES(1, 'm1', 'p1', 100.0, 'test')")
+    raw.execute("INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw) VALUES(1, 'm1', 'p1', 100.0, 3600, 60, '5000000')")
+    raw.commit()
+    raw.close()
+
+    c = db.connect(path)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+
+    # 1. Discoveries migration columns
+    disc_cols = {r['name'] for r in c.execute("PRAGMA table_info(discoveries)")}
+    for col in ('is_migration', 'pool_creator', 'payer', 'signature', 'instruction_name', 'funnel_stage', 'exclusion_reason'):
+        assert col in disc_cols
+
+    # 2. Observations migration columns
+    obs_cols = {r['name'] for r in c.execute("PRAGMA table_info(observations)")}
+    for col in ('is_migration', 'pool_creator', 'payer'):
+        assert col in obs_cols
+
+    # 3. fee_account_events table exists
+    tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert 'fee_account_events' in tables
+
+    # 4. Record fee account event and test funnel summary
+    db.record_fee_account_event(
+        c,
+        signature="sig_mig_1",
+        detected_at=105.0,
+        instruction_name="migrate_to_cpswap",
+        funnel_stage="MIGRATION",
+        is_migration=1,
+        exclusion_reason="MIGRATION_LAUNCHPAD",
+    )
+    db.record_fee_account_event(
+        c,
+        signature="sig_init_1",
+        detected_at=110.0,
+        instruction_name="initialize",
+        funnel_stage="ADMITTED",
+        is_migration=0,
+        is_wsol=1,
+    )
+
+    summary = db.get_funnel_summary(c)
+    assert summary["all_fee_account_events"] == 2
+    assert summary["migrations_detected"] == 1
+    assert summary["migrate_to_cpswap"] == 1
+    assert summary["admitted"] == 1
+    assert summary["is_closed"] is True
     c.close()
 
 
