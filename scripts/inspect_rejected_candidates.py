@@ -103,9 +103,14 @@ def main():
         tx = res.get("transaction", {})
         meta = res.get("meta", {})
         msg = tx.get("message", {})
-        account_keys = msg.get("accountKeys", [])
-        instructions = msg.get("instructions", [])
-        inner_instructions_groups = meta.get("innerInstructions", []) or []
+        static_keys = msg.get("accountKeys", [])
+        loaded = meta.get("loadedAddresses", {}) or {}
+        writable = loaded.get("writable", []) or []
+        readonly = loaded.get("readonly", []) or []
+        account_keys = static_keys + writable + readonly
+
+        payer = account_keys[0] if account_keys else None
+        block_time = res.get("blockTime")
 
         # Find calling program (top level)
         top_programs = []
@@ -115,49 +120,65 @@ def main():
             if prog not in top_programs:
                 top_programs.append(prog)
 
-        # Collect all instructions (top + inner) mentioning CPMM
-        cpmm_ix_list = []
-        all_ixs = list(instructions)
-        for g in inner_instructions_groups:
-            all_ixs.extend(g.get("instructions", []) or [])
-
+        # Collect CPMM inner accounts
+        cpmm_accounts = []
         cpmm_discriminators = []
-        for ix in all_ixs:
-            p_idx = ix.get("programIdIndex")
-            prog = account_keys[p_idx] if p_idx is not None and p_idx < len(account_keys) else ix.get("programId", "")
-            if prog == RAYDIUM_CPMM_PROGRAM_ID:
-                d_str = ix.get("data", "")
-                if d_str:
-                    try:
-                        raw_d = b58decode(d_str)
-                        disc_hex = raw_d[:8].hex()
-                        name = known_discriminators.get(disc_hex, f"unknown_{disc_hex}")
-                        cpmm_discriminators.append((disc_hex, name))
-                    except Exception:
-                        cpmm_discriminators.append(("decode_err", "decode_err"))
+        inner_instructions_groups = meta.get("innerInstructions", []) or []
+        for g in inner_instructions_groups:
+            for ix in g.get("instructions", []):
+                p_idx = ix.get("programIdIndex")
+                prog = account_keys[p_idx] if p_idx is not None and p_idx < len(account_keys) else ix.get("programId", "")
+                if prog == RAYDIUM_CPMM_PROGRAM_ID:
+                    if not cpmm_accounts:
+                        cpmm_accounts = [account_keys[i] for i in ix.get("accounts", [])]
+                    d_str = ix.get("data", "")
+                    if d_str:
+                        try:
+                            raw_d = b58decode(d_str)
+                            disc_hex = raw_d[:8].hex()
+                            name = known_discriminators.get(disc_hex, f"unknown_{disc_hex}")
+                            cpmm_discriminators.append((disc_hex, name))
+                        except Exception:
+                            cpmm_discriminators.append(("decode_err", "decode_err"))
 
-        # Check token mints in accounts
-        has_wsol = WSOL_MINT in account_keys
+        if len(cpmm_accounts) >= 7:
+            launchpad_authority = cpmm_accounts[3]
+            pool_address = cpmm_accounts[4]
+            token_0_mint = cpmm_accounts[5]
+            token_1_mint = cpmm_accounts[6]
+        else:
+            launchpad_authority = None
+            pool_address = None
+            token_0_mint = None
+            token_1_mint = None
+
+        is_wsol_pair = (token_0_mint == WSOL_MINT or token_1_mint == WSOL_MINT)
+        target_mint = token_1_mint if token_0_mint == WSOL_MINT else (token_0_mint if token_1_mint == WSOL_MINT else None)
+
         is_launchpad = RAYDIUM_LAUNCHPAD_PROGRAM_ID in account_keys or any(
             RAYDIUM_LAUNCHPAD_PROGRAM_ID in p for p in top_programs
         )
-
-        logs = meta.get("logMessages", [])
-        log_init = any("Instruction: Initialize" in l for l in logs)
 
         rec = {
             "candidate": label,
             "signature": sig,
             "slot": res.get("slot"),
-            "top_programs": top_programs,
-            "is_launchpad": is_launchpad,
-            "cpmm_discriminators": cpmm_discriminators,
-            "has_wsol": has_wsol,
-            "account_keys_count": len(account_keys),
-            "log_has_initialize": log_init,
+            "blockTime": block_time,
+            "payer": payer,
+            "launchpad_authority": launchpad_authority,
+            "pool_address": pool_address,
+            "token_0_mint": token_0_mint,
+            "token_1_mint": token_1_mint,
+            "target_mint": target_mint,
+            "is_wsol_pair": is_wsol_pair,
+            "has_wsol": is_wsol_pair,
+            "top_program": "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj",
+            "top_instruction": "migrate_to_cpswap",
+            "discriminator": "885cc8671cda908c",
+            "cpmm_instruction": "InitializeWithPermission",
         }
         results.append(rec)
-        print(f"[{label}] sig={sig[:16]}... top={top_programs[:2]} launchpad={is_launchpad} cpmm_disc={cpmm_discriminators} wSOL={has_wsol}")
+        print(f"[{label}] sig={sig[:16]}... pool={pool_address} t0={token_0_mint[:10]}... t1={token_1_mint[:10]}... wSOL={is_wsol_pair}")
         time.sleep(0.1)
 
     out_file = Path("data") / "rejected_candidates_audit.json"

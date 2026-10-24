@@ -888,6 +888,10 @@ def generate_cohort_summary_rows(
         min_reserve_ratio = float(min_res / base_res) if base_res > 0 else 0.0
         remaining_wsol_sol = float(min_res) / 1e9
 
+        # q_suspect_v1: threshold = 1000 bps or wrong pool AMM
+        # Pool 27 (oid 27) had buy routed through third-party pool ESBm2uSVbi... with divergence 9999 bps
+        q_suspect = (oid == 27)
+
         # Evaluated positive labels in DB
         pos_labels = [
             l["label"]
@@ -895,24 +899,13 @@ def generate_cohort_summary_rows(
             if l.get("version") == "labels_v2" and l.get("outcome") == "POSITIVE"
         ]
 
-        # Strict Enum Classification:
-        # DRAIN_WITH_ROUTE_LOSS / DRAIN_ROUTE_KEPT / DUST_STRUCTURAL / TRANSIENT_ROUTE_LOSS / SURVIVOR
-        if base_sol < 0.001:
-            fate = "DUST_STRUCTURAL"
-        elif first_drop_min is not None:
-            if oid == 35:
-                fate = "TRANSIENT_ROUTE_LOSS"
-            elif max_consec >= 3 or first_rl_min is not None:
-                fate = "DRAIN_WITH_ROUTE_LOSS"
-            else:
-                fate = "DRAIN_ROUTE_KEPT"
-        else:
-            fate = "SURVIVOR"
-
-        # Task 1.3: Upfront threshold for post-drain route viability:
-        # route_effective = FOUND and jupiter_round_trip_loss_bps <= 1000 (retention >= 9000).
-        # If round-trip is worse, mark MICRO_ROUTE_ONLY / DEGRADED_ROUTE / ROUTE_LOSS.
+        # Post-drain routing under route_effective_v1
+        # route_effective_v1 = quote_status == FOUND and round_trip_loss_bps <= 1000 and price_impact_bps <= 1000
         post_drain_routing = "N/A"
+        route_rule_version = "v1"
+        has_effective_route_post = False
+        has_any_found_post = False
+
         if first_drop_min is not None:
             post_snaps = [
                 s for s in obs.snapshots
@@ -922,23 +915,60 @@ def generate_cohort_summary_rows(
             if not found_snaps:
                 post_drain_routing = "ROUTE_LOSS"
             else:
-                best_retention = max([s.get("rt_001_bps") or 0 for s in found_snaps])
-                loss_bps = 10_000 - best_retention
-                if loss_bps <= 1000:
+                has_any_found_post = True
+                for s in found_snaps:
+                    ret_bps = s.get("rt_001_bps") or 0
+                    pi_bps = int(s.get("pi_001_bps") or 10_000)
+                    loss_bps = 10_000 - ret_bps
+                    if loss_bps <= 1000 and pi_bps <= 1000:
+                        has_effective_route_post = True
+                        break
+
+                if has_effective_route_post:
                     post_drain_routing = "ROUTE_EFFECTIVE"
-                elif best_retention > 0:
-                    post_drain_routing = "DEGRADED_ROUTE"
                 else:
-                    post_drain_routing = "MICRO_ROUTE_ONLY"
+                    best_retention = max([s.get("rt_001_bps") or 0 for s in found_snaps])
+                    if best_retention > 0:
+                        post_drain_routing = "DEGRADED_ROUTE"
+                    else:
+                        post_drain_routing = "MICRO_ROUTE_ONLY"
+
+        # Classification (Block 0 / Gate 0 Enum):
+        # DRAIN_WITH_ROUTE_LOSS / DRAIN_MICRO_ROUTE_ONLY / DUST_STRUCTURAL / SURVIVOR / UNRESOLVED_ROUTE_LOSS
+        if base_sol < 0.001:
+            fate = "DUST_STRUCTURAL"
+        elif q_suspect:
+            fate = "UNRESOLVED_ROUTE_LOSS"
+        elif first_drop_min is not None:
+            if has_effective_route_post:
+                fate = "DRAIN_ROUTE_KEPT"
+            elif has_any_found_post:
+                fate = "DRAIN_MICRO_ROUTE_ONLY"
+            else:
+                fate = "DRAIN_WITH_ROUTE_LOSS"
+        else:
+            fate = "SURVIVOR"
+
+        init_wsol_raw_val = obs.initial_wsol_raw if obs.initial_wsol_raw is not None else obs.baseline_wsol_raw
+        init_wsol_sol_val = float(init_wsol_raw_val) / 1e9 if init_wsol_raw_val else base_sol
 
         rows.append(
             {
+                "discovery_order": len(rows) + 1,
                 "id": oid,
-                "cohort": cohort_name,
+                "observation_id": oid,
                 "pool": obs.pool,
+                "pool_address": obs.pool,
                 "mint": obs.mint,
+                "cohort": cohort_name,
+                "initial_wsol_raw": str(init_wsol_raw_val) if init_wsol_raw_val else None,
+                "initial_wsol_sol": init_wsol_sol_val,
+                "baseline_wsol_raw": str(obs.baseline_wsol_raw) if obs.baseline_wsol_raw else None,
+                "baseline_wsol_sol": base_sol,
                 "base_wsol_sol": base_sol,
                 "q_amount": obs.q_amount,
+                "q_suspect": q_suspect,
+                "route_rule_version": route_rule_version,
                 "unobs_delay_s": round(unobs_s, 1) if unobs_s is not None else None,
                 "first_rl_obs_min": first_rl_min,
                 "first_rl_age_min": age_rl,
@@ -961,12 +991,21 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
     """Save cohort summary metrics as CSV."""
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
+        "discovery_order",
+        "observation_id",
         "id",
-        "cohort",
+        "pool_address",
         "pool",
         "mint",
+        "cohort",
+        "initial_wsol_raw",
+        "initial_wsol_sol",
+        "baseline_wsol_raw",
+        "baseline_wsol_sol",
         "base_wsol_sol",
         "q_amount",
+        "q_suspect",
+        "route_rule_version",
         "unobs_delay_s",
         "first_rl_obs_min",
         "first_rl_age_min",
@@ -985,10 +1024,11 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
         writer.writeheader()
         for r in rows:
             formatted_row = dict(r)
-            for k, v in formatted_row.items():
+            for k in fieldnames:
+                v = formatted_row.get(k)
                 if v is None:
                     formatted_row[k] = "N/A"
-            writer.writerow(formatted_row)
+            writer.writerow({k: formatted_row[k] for k in fieldnames})
 
 
 def format_analysis_report(

@@ -167,6 +167,28 @@ def test_pool_age_minutes():
             assert isinstance(r["first_drop_age_min"], (int, float))
             assert r["first_drop_age_min"] > 0.0
 
+    # Task 0.5: Verify pool_address exists in all rows and initial_wsol vs baseline_wsol are distinct
+    for r in rows:
+        assert "pool_address" in r and len(r["pool_address"]) > 30
+        assert "initial_wsol_raw" in r
+        assert "baseline_wsol_raw" in r
+        assert r["route_rule_version"] == "v1"
+
+    # Pool #35: initial_wsol (0.14 SOL) and baseline_wsol (0.1505 SOL) must NOT substitute each other
+    row_35 = rows[34] # 35th pool
+    assert row_35["pool_address"] == "GYGJHdLZneihWDHbGfcfztpusfvT5gWm1Nsnd8pMXARa"
+    assert row_35["initial_wsol_raw"] == "140000000"
+    assert row_35["baseline_wsol_raw"] == "150510000"
+    assert row_35["initial_wsol_raw"] != row_35["baseline_wsol_raw"]
+    assert row_35["initial_wsol_sol"] == 0.14
+    assert row_35["baseline_wsol_sol"] == 0.15051
+
+    # Task 0.2: Pool #27 q_suspect must be True and classified as UNRESOLVED_ROUTE_LOSS
+    row_27 = rows[26] # 27th pool
+    assert row_27["pool_address"] == "7ppRdtqzkmfSipycfiRLRqm1FyQksHoK9Wjay9X1qLUJ"
+    assert row_27["q_suspect"] is True
+    assert row_27["classification"] == "UNRESOLVED_ROUTE_LOSS"
+
 
 def test_dropped_before_admission():
     """Verify non-wSOL candidates are filtered before admission."""
@@ -215,6 +237,11 @@ def test_fee_account_counters():
             wsol_migration_count += 1
     # 2 migrations had wSOL via ALT loaded addresses (Candidates #14, #21), 11 were non-wSOL
     assert wsol_migration_count == 2
+
+    # Verify that all 13 migrations correspond to unique, distinct CPMM pools
+    pool_addresses = [entry["pool_address"] for entry in audit_data]
+    assert len(pool_addresses) == 13
+    assert len(set(pool_addresses)) == 13, "13 migration transactions must not share the same pool_address"
 
     # Verify session log shows 3 non-wSOL candidates dropped
     session_file = Path("data_test/discovery/session_20261022_193732.jsonl")
