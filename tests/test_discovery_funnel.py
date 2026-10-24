@@ -536,3 +536,119 @@ def test_migrations_with_initialize_with_permission_invariant():
     counters.migrations_with_initialize_with_permission = 5
     assert counters.is_closed is False
 
+
+def test_reconcile_discovery_parallel_pass_and_fail(tmp_path):
+    """Verify that independent parallel discovery reconciler matches valid records and catches discrepancies."""
+    from scripts.reconcile_discovery_parallel import reconcile_discovery
+
+    db_path = tmp_path / "test_reconcile.sqlite3"
+    conn = db.connect(db_path)
+
+    # Record 1 admitted pool
+    sig = "sig_valid_test_1"
+    pool = "pool_valid_test_1"
+    creator = "creator_valid_test_1"
+    db.record_fee_account_event(
+        conn,
+        signature=sig,
+        detected_at=100.0,
+        instruction_name="initialize",
+        discriminator="afaf6d1f0d989bed",
+        funnel_stage="ADMITTED",
+        is_migration=0,
+        is_wsol=1,
+        pool_address=pool,
+        pool_creator=creator,
+        payer=creator,
+        event_source_type="LIVE_RAW_EVENT",
+        original_raw_event="AVAILABLE",
+    )
+    conn.close()
+
+    # Save mock tx JSON to discovery_tx cache directory
+    cache_dir = ROOT_DIR / "data" / "discovery_tx" / "test_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tx_file = cache_dir / f"{sig}.json"
+    mock_tx = {
+        "transaction": {
+            "signatures": [sig],
+            "message": {
+                "accountKeys": [creator, "cfg", "auth", pool, WSOL_MINT, "target_mint"],
+                "instructions": [
+                    {
+                        "programId": RAYDIUM_CPMM_PROGRAM_ID,
+                        "data": "4tZk6kLhP88",  # dummy data decoded to initialize disc
+                        "accounts": [0, 1, 2, 3, 4, 5],
+                    }
+                ],
+            },
+        },
+        "meta": {"err": None, "innerInstructions": []},
+    }
+    def _b58encode(b: bytes) -> str:
+        alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        num = int.from_bytes(b, "big")
+        res = ""
+        while num > 0:
+            num, rem = divmod(num, 58)
+            res = alphabet[rem] + res
+        pad = len(b) - len(b.lstrip(b"\x00"))
+        return "1" * pad + (res or ("1" if pad else ""))
+
+    disc_bytes = bytes.fromhex(EXPECTED_INITIALIZE_DISCRIMINATOR)
+    mock_tx["transaction"]["message"]["instructions"][0]["data"] = _b58encode(disc_bytes + b"\x00" * 20)
+    with tx_file.open("w", encoding="utf-8") as f:
+        json.dump(mock_tx, f)
+
+    try:
+        # Reconciler should pass
+        res = reconcile_discovery(db_path)
+        assert res["total"] == 1
+        assert res["passed"] is True
+        assert len(res["discrepancies"]) == 0
+
+        # Now inject a discrepancy into DB: change pool_address
+        conn = db.connect(db_path)
+        conn.execute("UPDATE fee_account_events SET pool_address = 'tampered_pool_addr' WHERE signature = ?", (sig,))
+        conn.commit()
+        conn.close()
+
+        res_tampered = reconcile_discovery(db_path)
+        assert res_tampered["passed"] is False
+        assert len(res_tampered["discrepancies"]) == 1
+        assert res_tampered["discrepancies"][0]["field"] == "pool_address"
+        assert res_tampered["discrepancies"][0]["expected"] == pool
+        assert res_tampered["discrepancies"][0]["actual"] == "tampered_pool_addr"
+    finally:
+        if tx_file.exists():
+            tx_file.unlink()
+        if cache_dir.exists():
+            try:
+                cache_dir.rmdir()
+            except Exception:
+                pass
+
+
+def test_cohort3_funnel_closed_and_in_progress_tracked():
+    """Verify that verify_funnel on main monitor database validates Cohort 3 closed funnel invariants."""
+    db_path = ROOT_DIR / "data" / "monitor.sqlite3"
+    if not db_path.exists():
+        pytest.skip("data/monitor.sqlite3 not present")
+
+    res = verify_funnel(db_path)
+    assert res["is_closed"] is True
+    assert res["all_fee_account_events"] == 62
+    assert res["live_raw_events"] == 49
+    assert res["recovered_historical_events"] == 13
+    assert res["migrations"] == 13
+    assert res["cpmm_initialize_candidates"] == 49
+    assert res["no_wsol"] == 4
+    assert res["admitted"] == 45
+    assert res["failed_start"] == 0
+    assert res["completed_60m"] == 30
+    assert res["in_progress"] == 15
+    assert len(res["in_progress_list"]) == 15
+    assert res["silent_drops"] == 0
+    assert res["check_admitted_matches_obs"] is True
+
+

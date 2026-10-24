@@ -585,6 +585,7 @@ def load_cohort_data(
         SELECT o.*, d.event_time as discovery_event_time
         FROM observations o
         LEFT JOIN discoveries d ON o.discovery_id = d.id
+        WHERE EXISTS (SELECT 1 FROM snapshots sn JOIN scheduled_checks sc ON sn.check_id = sc.id WHERE sc.observation_id = o.id)
         ORDER BY o.id
         """
     ).fetchall()

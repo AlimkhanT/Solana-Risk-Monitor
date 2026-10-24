@@ -30,6 +30,7 @@ import argparse
 from pathlib import Path
 import sqlite3
 import sys
+import time
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -129,6 +130,8 @@ def verify_funnel(db_path: Path | str) -> dict:
     completed_60m = 0
     in_progress = 0
 
+    now_ts = time.time()
+    in_progress_list: list[dict] = []
     if admitted_pool_addresses:
         placeholders = ",".join("?" for _ in admitted_pool_addresses)
         failed_start = conn.execute(
@@ -136,10 +139,32 @@ def verify_funnel(db_path: Path | str) -> dict:
             list(admitted_pool_addresses),
         ).fetchone()[0]
         completed_60m = conn.execute(
-            f"SELECT count(*) FROM observations WHERE failed_start = 0 AND horizon_s >= 3600 AND pool IN ({placeholders})",
+            f"""SELECT count(*) FROM observations o
+                WHERE o.failed_start = 0 AND o.pool IN ({placeholders})
+                  AND (EXISTS (SELECT 1 FROM label_results lr WHERE lr.observation_id = o.id)
+                       OR ({now_ts} - o.started_at) >= o.horizon_s)""",
             list(admitted_pool_addresses),
         ).fetchone()[0]
         in_progress = len(admitted_pool_addresses) - (failed_start + completed_60m)
+
+        in_progress_list = [
+            {
+                "id": r["id"],
+                "pool": r["pool"],
+                "mint": r["mint"],
+                "started_at": r["started_at"],
+                "elapsed_s": round(now_ts - r["started_at"], 1),
+            }
+            for r in conn.execute(
+                f"""SELECT o.id, o.pool, o.mint, o.started_at
+                    FROM observations o
+                    WHERE o.failed_start = 0 AND o.pool IN ({placeholders})
+                      AND NOT EXISTS (SELECT 1 FROM label_results lr WHERE lr.observation_id = o.id)
+                      AND ({now_ts} - o.started_at) < o.horizon_s
+                    ORDER BY o.id ASC""",
+                list(admitted_pool_addresses),
+            ).fetchall()
+        ]
 
     # Other fee events (neither migration nor initialize)
     other_events = conn.execute(
@@ -192,6 +217,7 @@ def verify_funnel(db_path: Path | str) -> dict:
         "failed_start": failed_start,
         "completed_60m": completed_60m,
         "in_progress": in_progress,
+        "in_progress_list": in_progress_list,
         "admitted_count": admitted_count,
         "observations_count": observations_count,
         "intersection_count": intersection_count,
@@ -220,7 +246,7 @@ def print_funnel_report(res: dict) -> None:
     print("=" * 80)
     print("RAYDIUM CPMM DISCOVERY FUNNEL INTEGRITY VERIFICATION (TASKS 5 & 8)")
     print("=" * 80)
-    print(f"Total events: 46 known/recovered fee-account events")
+    print(f"Total events: {res['all_fee_account_events']} known/recovered fee-account events")
     print(f"  ├── LIVE_RAW_EVENTS (from WebSocket session):     {res['live_raw_events']} (original_raw_event=AVAILABLE)")
     print(f"  └── RECOVERED_HISTORICAL_EVENTS (from audit JSON): {res['recovered_historical_events']} (original_raw_event=NOT_AVAILABLE)")
     print("-" * 80)
@@ -253,7 +279,7 @@ def print_funnel_report(res: dict) -> None:
     print(f"  Invariant admitted == observations:                {res['check_admitted_matches_obs']} (STRICT EQUALITY)")
     print(f"  Difference vs Total DB Observations (N={res['all_observations_count']}):")
     print(f"    - Pre-Discovery Pilot Cohort (obs #1-#10):       {res['pilot_cohort_count']} pools (source='manual')")
-    print(f"    - Discovery Cohort (obs #11-#40):                {res['observations_count']} pools (matches admitted 100%)")
+    print(f"    - Discovery Cohort (obs #{res['pilot_cohort_count'] + 1}+):               {res['observations_count']} pools (matches admitted 100%)")
     print("-" * 80)
     print("MATHEMATICAL CLOSURE INVARIANTS:")
     print(f"  [1] Provenance: total == live_raw + recovered:     {res['check_provenance']} ({res['all_fee_account_events']} == {res['live_raw_events']} + {res['recovered_historical_events']})")
@@ -263,6 +289,12 @@ def print_funnel_report(res: dict) -> None:
     print(f"  [5] Admitted: total == failed + completed + in_prog:{res['check_admitted']} ({res['admitted']} == {res['failed_start']} + {res['completed_60m']} + {res['in_progress']})")
     print(f"  [6] Sets match: admitted == observations:          {res['check_admitted_matches_obs']} (admitted_minus_obs=0, obs_minus_admitted=0)")
     print(f"  [7] Silent drops without machine-readable reason:  {res['silent_drops']} (MUST BE 0)")
+    if res.get("in_progress_list"):
+        print("-" * 80)
+        print(f"ACTIVE IN-PROGRESS OBSERVATIONS (N={len(res['in_progress_list'])}):")
+        print(f"  {'#':<3} {'Obs ID':<8} {'Pool Address':<46} {'Target Mint':<46}")
+        for idx, row in enumerate(res["in_progress_list"], 1):
+            print(f"  {idx:<3} #{row['id']:<7} {row['pool']:<46} {row['mint']:<46}")
     print("-" * 80)
     status_str = "PASSED (FUNNEL IS STRICTLY CLOSED & VERIFIABLE)" if res["is_closed"] else "FAILED (DISCREPANCY DETECTED)"
     print(f"VERDICT: {status_str}")
