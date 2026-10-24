@@ -73,7 +73,11 @@ def build_entity_integrity_records(
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
-    c.execute("SELECT * FROM observations ORDER BY id")
+    c.execute("""
+        SELECT * FROM observations 
+        WHERE cohort_label IN ('cohort_1_manual_pilot', 'cohort_2_live_websocket')
+        ORDER BY id
+    """)
     obs_list = [dict(r) for r in c.fetchall()]
 
     liquidity_events = classify_liquidity_events(tx_audit_index_path, db_path)
@@ -217,7 +221,7 @@ def build_entity_integrity_records(
             "pool_creator_from_poolstate": creator_val,
             "reserve_outcome": reserve_outcomes[oid],
             "liquidity_event_status": liquidity_statuses[oid],
-            "pre_withdraw_interval_status": "UNAUDITED_INTERVAL" if liquidity_statuses[oid].startswith("CONFIRMED_LIQUIDITY_REMOVAL") or liquidity_statuses[oid].startswith("LIQUIDITY_REMOVAL") else "N/A",
+            "pre_withdraw_interval_status": "UNAUDITED_INTERVAL" if liquidity_statuses[oid].startswith("WITHDRAW_BY_CREATOR") or liquidity_statuses[oid].startswith("CONFIRMED_LIQUIDITY_REMOVAL") or liquidity_statuses[oid].startswith("LIQUIDITY_REMOVAL") else "N/A",
             "q_route_mismatch": eval_res["q_route_mismatch"],
             "q_divergence_bps": eval_res["q_divergence_bps"] if eval_res["q_divergence_bps"] is not None else "NULL",
             "q_verification_status": eval_res["q_verification_status"],

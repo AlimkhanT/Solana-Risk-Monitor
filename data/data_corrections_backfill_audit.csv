@@ -1,0 +1,208 @@
+old_row_id,table,column,old_value,new_value,reason,present_in_current,classification
+1,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+2,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+3,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+4,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+5,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+6,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+7,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+8,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+9,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+10,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+11,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+12,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+13,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+14,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+15,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+16,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+17,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+18,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+19,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,True,REPLACED_BY_CANONICAL_RECORD
+20,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+21,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+22,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+23,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+24,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+25,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+26,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+27,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+28,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+29,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+30,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+31,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+32,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+33,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+34,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+35,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+36,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+37,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+38,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+39,observations,collection_mode,None,PILOT_HISTORICAL,Historical cohort 1 initialization,False,INVALID_COHORT_LABEL
+40,observations,cohort_label,None,1,Assign cohort 1 label,False,INVALID_COHORT_LABEL
+41,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+42,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+43,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+44,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+45,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+46,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+47,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+48,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+49,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+50,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+51,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+52,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+53,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+54,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+55,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+56,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+57,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+58,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+59,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+60,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+61,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+62,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+63,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+64,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+65,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+66,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+67,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+68,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+69,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+70,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+71,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+72,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+73,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+74,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+75,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+76,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+77,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+78,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+79,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+80,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+81,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+82,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+83,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+84,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+85,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+86,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+87,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+88,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+89,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+90,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+91,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+92,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+93,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+94,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+95,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+96,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+97,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+98,observations,collection_mode,None,LIVE_STREAM,Live WebSocket intake cohort 2,True,REPLACED_BY_CANONICAL_RECORD
+99,observations,cohort_label,None,2,Assign cohort 2 label,False,INVALID_COHORT_LABEL
+100,observations,pool_age_at_first_snapshot_minutes,None,CALCULATED,Calculate pool age at first snapshot from block_time,True,REPLACED_BY_CANONICAL_RECORD
+101,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+102,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+103,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+104,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+105,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+106,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+107,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+108,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+109,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+110,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+111,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+112,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+113,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+114,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+115,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+116,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+117,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+118,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+119,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+120,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+121,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+122,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+123,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+124,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+125,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+126,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+127,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+128,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+129,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+130,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+131,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+132,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+133,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+134,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+135,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+136,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+137,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+138,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+139,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+140,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+141,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+142,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+143,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+144,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+145,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+146,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+147,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+148,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+149,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+150,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+151,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+152,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+153,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+154,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+155,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+156,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+157,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+158,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+159,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+160,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+161,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+162,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+163,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+164,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+165,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+166,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+167,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+168,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+169,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+170,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+171,observations,collection_mode,None,RPC_BACKFILL_LATE,Cohort 3 quarantine: late RPC backfill intake,True,REPLACED_BY_CANONICAL_RECORD
+172,observations,cohort_label,None,3_BACKFILL_LATE,Cohort 3 quarantine label,False,INVALID_COHORT_LABEL
+173,observations,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,False,LOST_WITHOUT_REASON
+174,observations,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,False,LOST_WITHOUT_REASON
+175,observations,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,False,LOST_WITHOUT_REASON
+176,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+177,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+178,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+179,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+180,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+181,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+182,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+183,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+184,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+185,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+186,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+187,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+188,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+189,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+190,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+191,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+192,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+193,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+194,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+195,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+196,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+197,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+198,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+199,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+200,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+201,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+202,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+203,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+204,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+205,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD
+206,fee_account_events,event_source_type,None,RPC_BACKFILL_EVENT,"Correct provenance: intake was via getSignaturesForAddress RPC, not live WS",True,REPLACED_BY_CANONICAL_RECORD
+207,fee_account_events,original_raw_event,None,NOT_AVAILABLE,Correct provenance: original live WebSocket raw event not available for RPC backfill,True,REPLACED_BY_CANONICAL_RECORD

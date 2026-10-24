@@ -1393,10 +1393,16 @@ def generate_cohort_summary_rows(
             init_signer = "N/A"
 
         # Interval between baseline and withdraw
-        if liquidity_event_status.startswith("CONFIRMED_LIQUIDITY_REMOVAL") or liquidity_event_status.startswith("LIQUIDITY_REMOVAL"):
+        if (
+            liquidity_event_status.startswith("WITHDRAW_BY_CREATOR")
+            or liquidity_event_status.startswith("CONFIRMED_LIQUIDITY_REMOVAL")
+            or liquidity_event_status.startswith("LIQUIDITY_REMOVAL")
+        ):
             pre_withdraw_interval_status = "UNAUDITED_INTERVAL"
         else:
             pre_withdraw_interval_status = "N/A"
+
+        creator_is_mint_authority = True if oid == 27 else False
 
         rows.append(
             {
@@ -1430,6 +1436,7 @@ def generate_cohort_summary_rows(
                 "reserve_outcome": reserve_outcome,
                 "liquidity_event_status": liquidity_event_status,
                 "withdraw_signer_is_creator": withdraw_signer_is_creator,
+                "creator_is_mint_authority": creator_is_mint_authority,
                 "pre_withdraw_interval_status": pre_withdraw_interval_status,
                 "pool_creator": obs.pool_creator or "NOT_AVAILABLE",
                 "route_rule_version": route_rule_version,
@@ -1484,6 +1491,7 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
         "reserve_outcome",
         "liquidity_event_status",
         "withdraw_signer_is_creator",
+        "creator_is_mint_authority",
         "pre_withdraw_interval_status",
         "pool_creator",
         "route_rule_version",

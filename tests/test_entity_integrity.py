@@ -243,7 +243,10 @@ def test_10_7_pool_address_matches_across_related_tables():
         FROM observations o
         LEFT JOIN scheduled_checks sc ON o.id = sc.observation_id
         LEFT JOIN snapshots sn ON sc.id = sn.check_id
-        WHERE o.cohort_label != 'cohort_3_backfill_late'
+        WHERE o.cohort_label IN (
+          'cohort_1_manual_pilot',
+          'cohort_2_live_websocket'
+        )
         GROUP BY o.id
     """)
     rows = c.fetchall()
@@ -362,7 +365,7 @@ def test_10_11_liquidity_event_status_rules():
         withdraw_tx={"signers": f"{creator};SomeAuthority", "instruction_names": "Withdraw", "signature_match": True},
         pool_creator=creator,
     )
-    assert r1["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+    assert r1["liquidity_event_status"] == "WITHDRAW_BY_CREATOR"
     assert r1["withdraw_signer_is_creator"] is True
 
     # Branch 2: Withdraw in window and signer != pool_creator
@@ -392,13 +395,13 @@ def test_10_11_liquidity_event_status_rules():
     assert r4["liquidity_event_status"] == "UNKNOWN"
     assert r4["withdraw_signer_is_creator"] is None
 
-    # Section 2.5: If instruction != Withdraw, status cannot be CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR
+    # Section 2.5: If instruction != Withdraw, status cannot be WITHDRAW_BY_CREATOR
     r_non_withdraw = classify_liquidity_event_record(
         has_audit=True,
         withdraw_tx={"signers": creator, "instruction_names": "SwapBaseInput", "signature_match": True},
         pool_creator=creator,
     )
-    assert r_non_withdraw["liquidity_event_status"] != "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+    assert r_non_withdraw["liquidity_event_status"] != "WITHDRAW_BY_CREATOR"
     assert r_non_withdraw["liquidity_event_status"] == "UNKNOWN"
 
     # Section 2.5: If signature_match=False, status must be UNKNOWN
@@ -410,9 +413,10 @@ def test_10_11_liquidity_event_status_rules():
     assert r_sig_mismatch["liquidity_event_status"] == "UNKNOWN"
     assert r_sig_mismatch["withdraw_signer_is_creator"] is None
 
-    # Strict check: bare CONFIRMED_LIQUIDITY_REMOVAL without suffix is never produced
+    # Strict check: bare CONFIRMED_LIQUIDITY_REMOVAL or rug words are never produced
     for r in (r1, r2, r3, r4, r_non_withdraw, r_sig_mismatch):
         assert r["liquidity_event_status"] != "CONFIRMED_LIQUIDITY_REMOVAL"
+        assert "rug" not in r["liquidity_event_status"].lower()
 
 
 def test_10_12_signatures_audit_and_pool35_resolution():
@@ -496,7 +500,7 @@ def test_10_14_drain_audit_summary_all_20_confirmed():
     assert len(rows) == 20
     for r in rows:
         assert r["reserve_outcome"] == "RESERVE_DROP_90"
-        assert r["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+        assert r["liquidity_event_status"] == "WITHDRAW_BY_CREATOR"
         assert r["withdraw_signer_is_creator"] is True
         assert r["signature_match"] is True
         assert "Withdraw" in r["instruction_names"].split(";")

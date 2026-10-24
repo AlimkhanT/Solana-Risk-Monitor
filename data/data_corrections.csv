@@ -166,3 +166,49 @@ timestamp,table,row_id,column,old_value,new_value,reason,authorized_by
 2026-10-24T16:31:32.562423+00:00,scheduled_checks,53,status,PENDING,CANCELLED,QUARANTINED_LATE_BACKFILL_NO_VALID_OBSERVATION_WINDOW,user
 2026-10-24T16:31:32.562423+00:00,scheduled_checks,54,status,PENDING,CANCELLED,QUARANTINED_LATE_BACKFILL_NO_VALID_OBSERVATION_WINDOW,user
 2026-10-24T16:31:32.562423+00:00,scheduled_checks,55,status,PENDING,CANCELLED,QUARANTINED_LATE_BACKFILL_NO_VALID_OBSERVATION_WINDOW,user
+2026-10-24T16:17:20+00:00,observations,41,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,41,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,41,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,42,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,42,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,42,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,43,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,43,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,43,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,44,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,44,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,44,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,45,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,45,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,45,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,46,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,46,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,46,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,47,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,47,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,47,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,48,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,48,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,48,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,49,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,49,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,49,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,50,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,50,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,50,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,51,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,51,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,51,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,52,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,52,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,52,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,53,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,53,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,53,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,54,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,54,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,54,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T16:17:20+00:00,observations,55,exclude_from_early_rug,0,1,Exclude quarantined pool from early rug,user
+2026-10-24T16:17:20+00:00,observations,55,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
+2026-10-24T16:17:20+00:00,observations,55,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
+2026-10-24T17:16:14.840431+00:00,observations,0,exclude_flags,LOST_WITHOUT_REASON,RESTORED_45_RECORDS,restored historical correction lost during schema migration,user

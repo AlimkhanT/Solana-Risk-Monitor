@@ -240,7 +240,7 @@ def generate_tx_audit_index(
 
     pool_info, vault_to_pool, pool_creators = load_pool_metadata(db_path)
 
-    json_files = sorted(tx_audit_dir.glob("**/*.json"))
+    json_files = sorted([jf for jf in tx_audit_dir.glob("**/*.json") if not jf.name.startswith("verify_")])
     rows: list[dict[str, Any]] = []
     for jf in json_files:
         rows.append(extract_tx_audit_record(jf, pool_info, vault_to_pool, pool_creators))
@@ -324,7 +324,7 @@ def classify_liquidity_event_record(
         primary_signer = signers[0] if signers else ""
         signer_is_creator = bool(pool_creator and primary_signer and primary_signer == pool_creator)
         status = (
-            "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+            "WITHDRAW_BY_CREATOR"
             if signer_is_creator
             else (f"LIQUIDITY_REMOVAL_BY_OTHER ({primary_signer})" if primary_signer else "LIQUIDITY_REMOVAL_BY_OTHER")
         )
@@ -411,7 +411,7 @@ def get_confirmed_liquidity_removal_pools(index_csv_path: Path | None = None) ->
     classifications = classify_liquidity_events(index_csv_path)
     return {
         p for p, c in classifications.items()
-        if c["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+        if c["liquidity_event_status"] in ("WITHDRAW_BY_CREATOR", "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR")
     }
 
 

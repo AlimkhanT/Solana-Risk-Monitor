@@ -252,7 +252,7 @@ def main():
         if drain_tx_record:
             if drain_tx_record["is_withdraw"]:
                 if drain_tx_record["signer_is_creator"]:
-                    status = "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+                    status = "WITHDRAW_BY_CREATOR"
                 else:
                     status = "LIQUIDITY_REMOVAL_BY_OTHER"
             elif drain_tx_record["is_swap"]:
