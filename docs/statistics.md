@@ -196,3 +196,41 @@ Every single signature was retrieved via RPC `getTransaction` and verified indiv
 2. **100% LaunchPad Migrations**: All 13 rejected discriminator transactions represent Raydium LaunchLab migrations calling `migrate_to_cpswap` (`sha256('global:migrate_to_cpswap')[:8] = 885cc8671cda908c`).
 3. **Presence of wSOL**: 2 of the 13 migrations (Candidates #14 and #21) were paired with wSOL (loaded via Address Lookup Tables in versioned transactions), while 11 were non-wSOL pairs.
 4. **Filter Robustness**: The discriminator check `afaf6d1f0d989bed` (`global:initialize`) successfully filtered 100% of these migrations, preventing mature graduated bonding curve tokens from polluting the early liquidity risk monitoring queue.
+
+## 9. COHORT_2_RESULT: Freeze of Cohort 2 Withdraw-by-Creator Baseline
+
+> **Official Baseline Formulation**:
+> «В Когорте 2 20 из 30 пулов завершились Withdraw, подписанным pool_creator. Во всех 20 случаях создатель был доминирующим LP-держателем и сжёг свой LP-баланс. Медианное время от initialize до Withdraw — 10.3 минуты.»
+
+### Key Parameters & Empirical Metrics
+
+- **Sample Size**: N = 30 admitted pools (Observations #11–40, live WebSocket intake).
+- **Outcomes**:
+  - `WITHDRAW_BY_CREATOR`: **20 pools** (66.7%).
+  - `NON_DRAINED`: **10 pools** (33.3%, reserves preserved throughout 60-minute window).
+- **Creator Diversity**:
+  - Unique creators among drained pools: **15 unique creators**.
+  - Unique creators across all 30 Cohort 2 pools: **22 unique creators**.
+  - Creator overlap between outcome groups: **3 creators** (`6Zmz8eTH...`, `B3eaTaaq...`, `9vfT3AsT...`) launched pools in both groups (one or more drained via Withdraw, and one preserved).
+- **Timing Distribution (`time_to_withdraw`)**:
+  - Minimum: **0.57 minutes** (34.2 seconds, Pool #25).
+  - Median: **10.30 minutes**.
+  - Maximum: **44.73 minutes** (Pool #30).
+- **Statistical Uncertainty (Exploratory Only)**:
+  - Cluster bootstrap 95% confidence interval (unit: `pool_creator`, 10,000 iterations, seed 42): **`[50.0%, 81.8%]`**.
+  - Naive Clopper-Pearson 95% CI: `[47.2%, 82.7%]`.
+- **LP Ownership Verification**:
+  - Dominant LP ownership confirmed in **20 of 20 pools** (`creator_was_dominant_lp = True`).
+  - Pre-withdraw creator LP share (`creator_lp_share_pre`): **99.73% to 99.9999%** of pool invariant sqrt(wsol_pre * target_pre).
+  - In all 20 cases, the creator burned 100% of their LP tokens to zero in the Withdraw instruction.
+- **Data Window & Generalizability Scope**:
+  - Data window: **single evening observation window** (2026-10-22 to 2026-10-23 UTC).
+  - **Not out-of-sample**: This baseline reflects a specific time window and is strictly exploratory.
+
+### Strict Methodological Boundaries
+
+1. **Terminology**: Forbidden to classify this mechanism as a generic "rug"; status is strictly defined as `WITHDRAW_BY_CREATOR`.
+2. **LP Holdings**: Forbidden to claim the creator held "100% of liquidity" without caveat; minimal locked LP tokens remained per CPMM constant product invariant constraints.
+3. **No Extrapolation**: Forbidden to extrapolate the 66.7% proportion onto future pools or different market regimes.
+4. **No Trading Execution**: Automatic trading signals, entry thresholds, or execution tasks (Tasks 6–7) are not implemented and forbidden.
+5. **Next Step**: Accumulation of a new independent live cohort via WebSocket on a different calendar day, repeating identical closed-funnel metrics and verification protocols.
