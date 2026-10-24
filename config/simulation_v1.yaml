@@ -1,0 +1,9 @@
+version: simulation_v1
+simulation:
+  enabled: false
+  trigger: promotion
+  run_both_variants: true
+  primary_variant: atomic_buy_sell
+  buy_lamports: 10000000
+  holder_sell_fraction: 0.10
+  max_simulations_per_minute: 2

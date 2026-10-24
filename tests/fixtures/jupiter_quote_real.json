@@ -1,0 +1,67 @@
+{
+  "endpoint": "https://api.jup.ag/swap/v1/quote",
+  "params": {
+    "inputMint": "So11111111111111111111111111111111111111112",
+    "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "amount": "10000000"
+  },
+  "utc_time": "2026-10-19T18:11:33.085785+00:00",
+  "status": "FOUND",
+  "http_latency_seconds": 0.417,
+  "response": {
+    "inputMint": "So11111111111111111111111111111111111111112",
+    "inAmount": "10000000",
+    "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "outAmount": "1041746",
+    "otherAmountThreshold": "1036538",
+    "swapMode": "ExactIn",
+    "slippageBps": 50,
+    "platformFee": null,
+    "priceImpactPct": "0",
+    "routePlan": [
+      {
+        "swapInfo": {
+          "ammKey": "EbvHdZkL8n5R9qQipCzPzYybWXQZATMnyfSkqJHXw9gU",
+          "label": "Whirlpool",
+          "inputMint": "So11111111111111111111111111111111111111112",
+          "outputMint": "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr",
+          "inAmount": "10000000",
+          "outAmount": "928697",
+          "updateContextSlot": "458928091"
+        },
+        "percent": 100,
+        "bps": null
+      },
+      {
+        "swapInfo": {
+          "ammKey": "GPah53U8YNAMmvfUrZ7gECCfc1mEkJ8PphxhNb7hjeSg",
+          "label": "DefiTuna",
+          "inputMint": "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr",
+          "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "inAmount": "928697",
+          "outAmount": "1041746",
+          "updateContextSlot": "458928161"
+        },
+        "percent": 100,
+        "bps": null
+      }
+    ],
+    "contextSlot": 458928176,
+    "timeTaken": 0.001326696,
+    "swapUsdValue": "1.041314171285611",
+    "mostReliableAmmsQuoteReport": {
+      "info": {
+        "BZtgQEyS6eXUXicYPHecYQ7PybqodXQMvkjUbP4R8mUU": "1041239",
+        "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE": "1041367",
+        "ArisQNcbjXPJD7RgPRvysatX3xcfHPTbcTkfD8kDoZ9i": "1041691"
+      }
+    },
+    "longtailMarketQuoteReport": null,
+    "useIncurredSlippageForQuoting": null,
+    "useRewards": null,
+    "otherRoutePlans": null,
+    "loadedLongtailToken": false,
+    "instructionVersion": null,
+    "transactionVersion": 0
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "test_timestamp": "2026-10-23T20:12:00.167822+00:00",
+  "elapsed_seconds": 10.01256799697876,
+  "program_messages": 0,
+  "program_bytes": 0,
+  "program_inits_count": 0,
+  "fee_messages": 0,
+  "fee_bytes": 0,
+  "fee_inits_count": 0,
+  "traffic_reduction_pct": 0.0,
+  "overlap_count": 0,
+  "missed_by_fee_count": 0,
+  "fee_only_count": 0,
+  "empirical_recall": 1.0,
+  "program_signatures": [],
+  "fee_signatures": [],
+  "missed_signatures": []
+}

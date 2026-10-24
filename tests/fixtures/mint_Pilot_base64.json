@@ -1,0 +1,17 @@
+{
+  "context": {
+    "slot": 459350395,
+    "apiVersion": "4.3.0-alpha.2"
+  },
+  "value": {
+    "lamports": 1066800,
+    "data": [
+      "AAAAAJuqz4vIur6THHgXY1nZYTLPCJ4zI84/SHUKM/2UvShrAIDGpH6NAwAGAQAAAACbqs+LyLq+kxx4F2NZ2WEyzwieMyPOP0h1CjP9lL0oaw==",
+      "base64"
+    ],
+    "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "executable": false,
+    "rentEpoch": 18446744073709551615,
+    "space": 82
+  }
+}

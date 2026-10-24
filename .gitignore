@@ -1,0 +1,35 @@
+# Environments and secrets
+.env
+*.env
+*.key
+*.pem
+*id.json
+
+# Python and virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# System files
+.DS_Store
+
+# Temporary files and scratch
+scratch/
+tmp/
+*.tmp
+output/
+
+# Live SQLite databases and backups (keep reports and fixtures versioned)
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*backup*
+data/raw/
+data/raw_backup*
+

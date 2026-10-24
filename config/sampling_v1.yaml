@@ -1,0 +1,5 @@
+version: sampling_v1
+window_seconds: 60
+max_admissions_per_window: 2
+seed: risk-monitor-v1
+algorithm: sha256

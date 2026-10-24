@@ -1,0 +1,82 @@
+{
+  "35zU2EtU5UZTvetdKhHY1crUaGkzyjSt2MemLnR566BJ": {
+    "decimals": 6,
+    "supply": "1000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "7UQwg9GVrpXJYQsWVitCLM4aA17pjcBUnWovV6GHWSzh": {
+    "decimals": 6,
+    "supply": "1000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "52xb3uqoM5ADar2Nreqp7F4oBttSHc5qd3bkZmbcptsT": {
+    "decimals": 6,
+    "supply": "1000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "8kVjd2TH76Ju9voHwN1rgmhM36oJFXemcr6aFne7dUb6": {
+    "decimals": 7,
+    "supply": "7641715807989187",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "6V9iZmVKLwYKyvwBLXXcUs3afceMvv39yraSEMYtyrc8": {
+    "decimals": 9,
+    "supply": "1000000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "Fb3HH8PcaHEKTK4EwWKUtbNnHaM4tJk3FUvpen9gCQVM": {
+    "decimals": 6,
+    "supply": "1000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "BL1BaKtRT2ZLVUnfp4PwLbHTedqym6MRJYnYhwSoF9nd": {
+    "decimals": 9,
+    "supply": "1000000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "vT5GGa1s8VtQKAr19Lgmf4SvQ1L83CUWg6rJ3a2pump": {
+    "decimals": 9,
+    "supply": "1000000000000000000",
+    "mint_authority": null,
+    "freeze_authority": "ActiveFreezeAuthority",
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "4jpXvWw5EDWAaaySjcpKkAoepxJRdidkPGeGbXE7kNtT": {
+    "decimals": 9,
+    "supply": "1000000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  },
+  "6hiwwxWkBFDSh2kEdSZvhuSGiTRDngYUpraEqhVuixMw": {
+    "decimals": 6,
+    "supply": "70000000000000000",
+    "mint_authority": null,
+    "freeze_authority": null,
+    "extensions_status": "NONE",
+    "permanent_delegate": null
+  }
+}

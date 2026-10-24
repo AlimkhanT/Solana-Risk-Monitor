@@ -1,0 +1,6 @@
+Validation of v0.3.1 (rebuilt reduced scaffold)
+pytest: 36 passed (9 test files), real pytest
+Offline demo run twice on a fresh data dir: PASS (idempotent)
+Migration from a v0.2-style database: tested
+Source lines in src/: 426
+Real network calls: NOT RUN. Live collector: NOT IMPLEMENTED. Provider formats and limits: NOT VERIFIED.

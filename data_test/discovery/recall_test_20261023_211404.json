@@ -1,0 +1,30 @@
+{
+  "test_timestamp": "2026-10-23T21:14:04.804245+00:00",
+  "elapsed_seconds": 3600.8936970233917,
+  "program_messages": 22527,
+  "program_bytes": 68800441,
+  "program_inits_count": 5,
+  "fee_messages": 5,
+  "fee_bytes": 31211,
+  "fee_inits_count": 5,
+  "traffic_reduction_pct": 99.9546354652,
+  "overlap_count": 5,
+  "missed_by_fee_count": 0,
+  "fee_only_count": 0,
+  "empirical_recall": 1.0,
+  "program_signatures": [
+    "2gof7LbgtTwTKLNFC9xexYhtxhd3fixUsYwymnPzog84HYTP5oXYA2RgJS1gRsvUrQQQECJAGEZKLex1xc9vnxpL",
+    "2yzwbHZ4oocCj4ZknVSj9R9KNZCupBSoMTk8GADABRRq2RSJAyDSxx2W6cbbbagEFGBUvJTvpHv8w9jJGQjKT63p",
+    "45znhUeqTTjsdPd9pXDvcEwokNNsGLgt1iYYHSebqHGopD3h58fDhqxVNZ1BVvLG7Uas2hss19ie812LMFQkwHyR",
+    "5iSmiFgsKpZuQJhSoHq56Jdr55dpm8tW3PHAmgTM2mZRTkNXfubFTFF8W7khQk55e2K8tSHhU8pynoRG3VVyyY9V",
+    "ujoPf2j1uuFZkQw7kqRr9N3BbvsEgmmheDmKejrsR1izUJ64Xz9AF7A2gPE7inJ1wSWrR4uiSEkTjcu2vx6XiYU"
+  ],
+  "fee_signatures": [
+    "2gof7LbgtTwTKLNFC9xexYhtxhd3fixUsYwymnPzog84HYTP5oXYA2RgJS1gRsvUrQQQECJAGEZKLex1xc9vnxpL",
+    "2yzwbHZ4oocCj4ZknVSj9R9KNZCupBSoMTk8GADABRRq2RSJAyDSxx2W6cbbbagEFGBUvJTvpHv8w9jJGQjKT63p",
+    "45znhUeqTTjsdPd9pXDvcEwokNNsGLgt1iYYHSebqHGopD3h58fDhqxVNZ1BVvLG7Uas2hss19ie812LMFQkwHyR",
+    "5iSmiFgsKpZuQJhSoHq56Jdr55dpm8tW3PHAmgTM2mZRTkNXfubFTFF8W7khQk55e2K8tSHhU8pynoRG3VVyyY9V",
+    "ujoPf2j1uuFZkQw7kqRr9N3BbvsEgmmheDmKejrsR1izUJ64Xz9AF7A2gPE7inJ1wSWrR4uiSEkTjcu2vx6XiYU"
+  ],
+  "missed_signatures": []
+}

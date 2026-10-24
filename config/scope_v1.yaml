@@ -1,0 +1,16 @@
+version: scope_v1
+market:
+  dex: raydium
+  pool_type: cpmm
+  quote_asset: wSOL
+observation:
+  horizon_seconds: 3600
+  interval_seconds: 60
+  active_limit: 10
+  maximum_active_limit: 20
+  maximum_initial_snapshot_delay_seconds: 120
+  final_tolerance_seconds: 30
+  initial_buy_lamports: 10000000  # 0.01 SOL base purchase
+limits:
+  jupiter_requests_per_minute: 30
+  helius_daily_credit_target: 25000

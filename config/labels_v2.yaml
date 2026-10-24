@@ -1,0 +1,20 @@
+version: labels_v2
+reserve_thresholds: [0.80, 0.50, 0.90]
+route_runs: [3, 5]
+k_drop_thresholds: [0.75, 0.90]
+pool_dead_token_alive: true
+price_crash:
+  wsol_drop_threshold: 0.80
+  target_growth_threshold: 0.0
+  k_max_drop: 0.20
+mint_dump_suspect:
+  wsol_drop_threshold: 0.80
+  target_growth_threshold: 0.0
+  k_max_drop: 0.20
+coverage:
+  minimum_valid_fraction: 0.90
+  maximum_consecutive_missing_checks: 2
+  final_tolerance_seconds: 30
+early_rug:
+  stricter_threshold: 0.90
+

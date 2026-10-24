@@ -1,0 +1,24 @@
+{
+  "test_timestamp": "2026-10-23T20:12:30.744422+00:00",
+  "elapsed_seconds": 10.166084289550781,
+  "program_messages": 36,
+  "program_bytes": 83208,
+  "program_inits_count": 2,
+  "fee_messages": 0,
+  "fee_bytes": 0,
+  "fee_inits_count": 0,
+  "traffic_reduction_pct": 100.0,
+  "overlap_count": 0,
+  "missed_by_fee_count": 2,
+  "fee_only_count": 0,
+  "empirical_recall": 0.0,
+  "program_signatures": [
+    "39CYNk6aAqFkePtDLtokYA74Pe7uTpPw2n8bpfLkJUFeCsrvMwYLqoXPAb4yGWztoQexQbM8vLzWPuKFLw3wa25s",
+    "5hKjF1kS5T1BEVdgqUEgZfg6Zk5BrX4ZatCjKTqmLHFeBnxz2JW13TXkZMWxB6sdqnS6b93QkuSMdYm7Q9xj6W3z"
+  ],
+  "fee_signatures": [],
+  "missed_signatures": [
+    "39CYNk6aAqFkePtDLtokYA74Pe7uTpPw2n8bpfLkJUFeCsrvMwYLqoXPAb4yGWztoQexQbM8vLzWPuKFLw3wa25s",
+    "5hKjF1kS5T1BEVdgqUEgZfg6Zk5BrX4ZatCjKTqmLHFeBnxz2JW13TXkZMWxB6sdqnS6b93QkuSMdYm7Q9xj6W3z"
+  ]
+}

@@ -1,0 +1,7 @@
+version: labels_v1
+reserve_thresholds: [0.80, 0.50, 0.90]
+route_runs: [3, 5]
+coverage:
+  minimum_valid_fraction: 0.90
+  maximum_consecutive_missing_checks: 2
+  final_tolerance_seconds: 30
