@@ -179,3 +179,19 @@ Every admitted pool experiencing a $\ge 90\%$ reserve drop must undergo the exac
    - Creator pre-withdraw LP share $\ge 90\%$, and post-withdraw creator LP balance is $0$.
 3. **Audit Artifact**:
    - All verified results exported to `data/cohort4_drain_verification.csv`.
+
+---
+
+## PRE_REGISTRATION_STATUS
+
+- Protocol frozen before data collection.
+- Cohort 4 collection not started.
+- Cohort 2 remains frozen baseline.
+- Cohort 3 remains QUARANTINE.
+- Any RPC backfill event triggers immediate cohort quarantine.
+- Primary endpoint: proportion of RESERVE_DROP_90 pools
+  explained by Withdraw signed by creator-dominant LP.
+- Primary replication bounds: [45%, 85%].
+- mint_authority and freeze_authority are orthogonal risk flags.
+- time_to_withdraw is descriptive only.
+- No trading signals, entry thresholds, or execution tasks.
