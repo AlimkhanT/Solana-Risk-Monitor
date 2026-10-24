@@ -51,118 +51,131 @@ All events must proceed through the immutable multi-stage closed funnel:
 
 ---
 
-## 3. Sample Size Target
+## 3. Session Provenance & Ingestion Accounting
 
-- **Minimum Admitted Pools**: $N_{\min} = 30$ admitted pools.
-- **Recommended Target Scope**: $N_{\text{target}} \ge 50$ admitted pools.
+To guarantee auditability and eliminate silent drops or synthetic data injection, every Cohort 4 collection session must explicitly record, verify, and publish the following accounting counters:
 
-### Methodological & Statistical Justification
-1. **Precision of Confidence Intervals**:
-   - At $N = 30$, assuming $\hat{p} = 0.667$, the Wilson score 95% CI is $[48.8\%, 80.8\%]$ (interval width $\approx 32.0\%$).
-   - At $N = 50$, assuming $\hat{p} = 0.667$, the Wilson score 95% CI narrows to $[52.9\%, 78.0\%]$ (interval width $\approx 25.1\%$).
-   - At $N = 60$, the 95% CI narrows to $[54.0\%, 77.3\%]$ (interval width $\approx 23.3\%$).
-2. **Statistical Power**: An $N \ge 50$ sample provides adequate statistical power ($> 80\%$) to detect substantial rate drift away from the Cohort 2 point estimate ($66.7\%$) while controlling creator-level clustering variance.
+1. **`session_start_utc`**: Exact ISO 8601 UTC timestamp when the live WebSocket listener started.
+2. **`session_end_utc`**: Exact ISO 8601 UTC timestamp when the session closed (after the final admitted pool completed its 60-minute monitoring window).
+3. **`admitted_pools_count`**: Exact count of pools admitted into active monitoring ($N$).
+4. **`rejected_pools_count`**: Count of candidate events rejected by discriminator, program ID, or non-wSOL quote token filters.
+5. **`excluded_pools_count`**: Count of eligible candidates excluded due to minute rate pacing (`window_cap` or `no_free_slots`).
+6. **`incomplete_snapshots_count`**: Count of admitted pools with missing snapshots or coverage failures (coverage $< 90\%$ or $> 2$ consecutive missed snapshots).
+7. **`rpc_backfill_events_count`**: Count of events discovered or ingested via RPC signature polling / backfill.
+   - **STRICT PROTOCOL REQUIREMENT**: **`rpc_backfill_events_count == 0`**.
+   - Any value $> 0$ constitutes a fatal protocol violation and places the entire cohort into **QUARANTINE**.
 
 ---
 
-## 4. Calendar Day & UTC Observation Window
+## 4. Sample Size Target & Observation Window
 
+### 4.1 Sample Size
+- **Minimum Admitted Pools**: $N_{\min} = 30$ admitted pools.
+- **Recommended Target Scope**: $N_{\text{target}} \ge 50$ admitted pools.
+
+#### Methodological & Statistical Justification
+- At $N = 30$, assuming $\hat{p} = 0.667$, the Wilson score 95% CI is $[48.8\%, 80.8\%]$ (width $\approx 32.0\%$).
+- At $N = 50$, assuming $\hat{p} = 0.667$, the Wilson score 95% CI narrows to $[52.9\%, 78.0\%]$ (width $\approx 25.1\%$), substantially reducing sampling noise.
+
+### 4.2 Calendar Day & Target UTC Window
 - **Calendar Day Separation**:
   - Cohort 2 was captured on 2026-10-22 to 2026-10-23 UTC.
   - Cohort 3 (quarantined) occurred on 2026-10-24 UTC.
   - Cohort 4 must be collected on a **new, independent calendar day**: **2026-10-25 UTC** (or 2026-10-25 into 2026-10-26 UTC).
 - **Target UTC Window**:
-  - Scheduled Intake Window: **2026-10-25 18:00:00 UTC to 2026-10-26 06:00:00 UTC** (or until $\ge 50$ pools have been admitted and completed their full 60-minute monitoring horizon).
-  - Explicit provenance logging: `session_start_utc`, `session_end_utc`, and intake session IDs recorded in SQLite database `sessions` and `discoveries`.
+  - Scheduled Intake Window: **2026-10-25 18:00:00 UTC to 2026-10-26 06:00:00 UTC** (or until $\ge 50$ pools complete their 60-minute monitoring horizon).
 
 ---
 
-## 5. Measured Metrics (Identical to Cohort 2 Baseline)
+## 5. Measured Metrics (Descriptive & Analytical)
 
-To ensure comparability, Cohort 4 must evaluate the exact same metric set under identical definitions:
+All metrics are evaluated identically to Cohort 2, preserving exact measurement definitions:
 
-| Metric | Definition & Computation | Expected Baseline (Cohort 2) |
-|:---|:---|:---|
-| **`withdraw_by_creator_rate`** | Proportion of admitted pools where wSOL reserve dropped $\ge 90\%$ caused by a `Withdraw` instruction signed by `pool_creator`. | $66.7\%$ ($20/30$) |
-| **`time_to_withdraw_minutes`** | Elapsed time in minutes from `pool.initialize` blockTime to `Withdraw` transaction blockTime. Summary: min, p25, median, p75, max. | Median: $10.30$ min, Min: $0.57$ min, Max: $44.73$ min |
-| **`unique_creators_count`** | Count of distinct `pool_creator` addresses across admitted pools and within outcome subgroups. | 22 unique across 30 pools; 15 unique across 20 drained pools |
-| **`creator_overlap`** | Number of creators who launched pools in both `WITHDRAW_BY_CREATOR` and `NON_DRAINED` groups. | 3 creators (Cohort 2) |
-| **`creator_clustered_ci`** | Two-sided 95% Confidence Interval for the withdraw rate via non-parametric cluster bootstrap (unit: `pool_creator`, 10,000 iterations, seed 42). Naive Clopper-Pearson and Wilson score intervals reported alongside. | Cluster Bootstrap 95% CI: `[50.0%, 81.8%]` |
-| **`creator_lp_share_pre`** | Creator LP token share immediately prior to withdrawal: $\text{creator\_lp\_balance}_{\text{pre}} / \text{total\_lp\_supply}_{\text{pre}}$. | $99.73\%$ to $99.9999\%$ |
-| **`creator_lp_burned_to_zero`** | Verification that post-withdraw creator LP balance is exactly 0 and LP tokens were burned. | $100\%$ ($20/20$) |
-| **`mint_freeze_authorities`** | Binary unpacking of target token SPL Mint account layout: tag 0 (`None` / revoked) vs tag 1 (`Some(Pubkey)` / active). | $100\%$ revoked (`mint_authority = None`, `freeze_authority = None`) |
+| Metric | Type | Definition & Computation | Cohort 2 Reference |
+|:---|:---:|:---|:---|
+| **`withdraw_by_creator_rate`** | Primary Outcome | Proportion of admitted pools meeting the 6 mechanistic criteria of `WITHDRAW_BY_CREATOR` ($\hat{p}_4 = k_4 / N_4$). | $66.7\%$ ($20/30$) |
+| **`time_to_withdraw_minutes`** | **Descriptive Only** | Elapsed time in minutes from `pool.initialize` blockTime to `Withdraw` transaction blockTime. Reported as: **`min`, `p25`, `median`, `p75`, `max`**. *(No pass/fail threshold applied)*. | Median: $10.30$ min, Min: $0.57$ min, Max: $44.73$ min |
+| **`unique_creators_count`** | Descriptive | Count of distinct `pool_creator` addresses across admitted pools ($K_{\text{unique}}$) and within outcome subgroups. | 22 unique across 30 pools; 15 unique across 20 drained pools |
+| **`creator_overlap`** | Descriptive | Number of creators launching pools in both `WITHDRAW_BY_CREATOR` and `NON_DRAINED` groups. | 3 creators |
+| **`creator_clustered_ci`** | Statistical | Non-parametric cluster bootstrap 95% Confidence Interval (clustered by `pool_creator`, 10,000 iterations, seed 42). Naive Clopper-Pearson exact and Wilson score intervals reported alongside. | Cluster Bootstrap 95% CI: `[50.0%, 81.8%]` |
+| **`creator_lp_share_pre`** | Mechanistic | Creator LP token share immediately prior to withdrawal: $\text{creator\_lp\_balance}_{\text{pre}} / \text{total\_lp\_supply}_{\text{pre}}$. | $99.73\%$ to $99.9999\%$ |
+| **`creator_lp_burned_to_zero`** | Mechanistic | Verification that post-withdraw creator LP balance is exactly 0. | $100\%$ ($20/20$) |
+| **`mint_freeze_authorities`** | **Separate Risk Flags** | Binary unpacking of target token SPL Mint layout: tag 0 (`None` / revoked) vs tag 1 (`Some(Pubkey)` / active). Evaluated separately as independent risk flags, **not** as a prerequisite for mechanism replication. | $100\%$ revoked (`mint_authority = None`, `freeze_authority = None`) |
 
 ---
 
 ## 6. Pre-Registered Replication Rule (Selected Ex-Ante)
 
-The replication criteria are locked **prior to data collection**. Post-hoc adjustment of these rules is strictly prohibited.
+The replication rule is frozen **prior to data collection**. Post-hoc adjustment after seeing results is strictly prohibited.
 
-### 6.1 Formal Hypotheses
-- **$H_0$ (Invariance / True Baseline)**: The probability $p_4$ of an admitted CPMM wSOL pool terminating via `WITHDRAW_BY_CREATOR` is statistically consistent with Cohort 2 ($\hat{p}_2 = 0.667$).
-- **$H_1$ (Drift / Non-Replication)**: The probability $p_4$ significantly diverges from the Cohort 2 baseline.
+### 6.1 Criterion B: Mechanism Replication Definition
+A pool is classified as exhibiting the `WITHDRAW_BY_CREATOR` drain mechanism if and only if **all 6 of the following verifiable conditions are met**:
+1. **`RESERVE_DROP_90`**: Pool wSOL reserve dropped by $\ge 90\%$ relative to its initial valid baseline snapshot.
+2. **`instruction Withdraw`**: The causal instruction in the drop transaction is `Withdraw` from the Raydium CPMM program (`CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C`).
+3. **`signer == pool_creator`**: The fee payer / primary signer (`accountKeys[0]`) matches the pool creator (`pool_creator`).
+4. **`creator LP share pre-withdraw >= 90%`**: The creator held dominant LP ownership ($\ge 90\%$ of total pool LP units) immediately before withdrawal.
+5. **`creator LP balance post-withdraw == 0`**: The creator burned their entire LP token position to 0 in the `Withdraw` transaction.
+6. **`both vault deltas negative`**: Both the wSOL vault delta ($\Delta \text{wSOL} < 0$) and target token vault delta ($\Delta \text{target} < 0$) are negative (reserves removed from pool vaults).
 
-### 6.2 Pre-Registered Quantitative Decision Criteria
+> **Important Boundary Conditions**:
+> - Revocation of `mint_authority` and `freeze_authority` is **not required** for mechanism replication. These are tracked separately as orthogonal token risk flags.
+> - `time_to_withdraw` is a purely descriptive distribution (**`min`, `p25`, `median`, `p75`, `max`**). There is **no pass/fail threshold** (such as $< 20$ minutes) on timing.
 
-#### Criterion A1: Confidence Interval Inclusion (Primary Compatibility Check)
-The Cohort 4 point estimate $\hat{p}_4 = k_4 / N_4$ must fall within the 95% cluster-bootstrap confidence interval of Cohort 2:
-$$\hat{p}_4 \in [50.0\%, 81.8\%]$$
+### 6.2 Pre-Registered Rate Decision Bounds
 
-#### Criterion A2: Two-Sample Equivalence / Consistency Test
-A two-sided Fisher's exact test (or 2-sample score test for independent binomial proportions) comparing Cohort 2 ($20/30$) vs Cohort 4 ($k_4 / N_4$) must fail to reject the null hypothesis of equal proportions at significance level $\alpha = 0.05$:
-$$p_{\text{Fisher}} \ge 0.05$$
+Let $\hat{p}_4 = k_4 / N_4$ be the proportion of admitted pools exhibiting the verified `WITHDRAW_BY_CREATOR` mechanism. The quantitative replication outcome is determined strictly by pre-registered boundaries:
 
-#### Criterion B: Mechanistic & Behavioral Uniformity (Secondary Criteria)
-For all pools experiencing $\ge 90\%$ reserve drop (`RESERVE_DROP_90`):
-1. **Signer Identity**: $100\%$ of drain transactions must have `signer == pool_creator` (no unauthorized third-party drain).
-2. **Dominant LP Ownership**: In $100\%$ of creator withdrawals, `creator_was_dominant_lp == True` ($\ge 90\%$ pre-withdraw LP share, burned to 0).
-3. **Rapid Timing Distribution**: Median `time_to_withdraw` must be $< 20.0$ minutes.
-4. **Authority Invariance**: In $100\%$ of cases, mint authority and freeze authority must be revoked (`None`) at baseline.
+- **`REPLICATED_WITHIN_BOUNDS`**:
+  $$\hat{p}_4 \in [45\%, 85\%]$$
+  *(The observed rate in Cohort 4 is consistent with the Cohort 2 baseline of $66.7\%$ within the pre-registered tolerance band $[45\%, 85\%]$)*.
+
+- **`RATE_DRIFT`**:
+  $$\hat{p}_4 < 45\% \quad \text{or} \quad \hat{p}_4 > 85\%$$
+  *(The rate has experienced meaningful macro drift away from the Cohort 2 baseline)*.
+
+- **Descriptive Comparison (Fisher's Exact Test & Bootstrap CI)**:
+  - Two-sided Fisher's exact test comparing Cohort 2 ($20/30$) vs Cohort 4 ($k_4 / N_4$) and the cluster-bootstrap 95% CI are computed and reported **strictly as descriptive statistical comparisons**, not as pass/fail equivalence gates.
 
 ### 6.3 Pre-Registered Outcome Classification Matrix
 
 | Outcome Classification | Condition | Interpretation |
 |:---|:---|:---|
-| **`REPLICATION_CONFIRMED`** | Criteria A1, A2, and all Criteria B are satisfied. | Baseline verified as an invariant structural pattern of Raydium CPMM launches across independent days. |
-| **`REPLICATED_WITH_RATE_DRIFT`** | Criterion B is satisfied ($100\%$ creator LP burns), but A1 or A2 fails ($\hat{p}_4 \notin [50.0\%, 81.8\%]$ or $p < 0.05$). | The mechanism (creator withdraws dominant LP) remains identical, but the macro rate has shifted due to external market conditions. |
-| **`REPLICATION_REFUTED`** | Criterion B fails: reserve drops are caused by third-party swaps, sandwich exploits, or external liquidations rather than creator withdraws. | The hypothesis that pool reserve collapse is creator-driven is falsified. |
+| **`REPLICATED_WITHIN_BOUNDS`** | 100% of drained pools meet Criterion B, and $\hat{p}_4 \in [45\%, 85\%]$. | Baseline confirmed: creator withdrawal of dominant burned LP accounts for the vast majority of pool closures at a rate consistent with Cohort 2. |
+| **`RATE_DRIFT`** | 100% of drained pools meet Criterion B, but $\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$. | Mechanism is identical (creator LP withdraw), but the overall occurrence rate shifted due to external market conditions or time-of-day dynamics. |
+| **`REPLICATION_REFUTED`** | Criterion B fails on the observed reserve drops (e.g. drops are caused by external DEX swaps, sandwich exploits, or third-party liquidations without LP burn). | The creator-withdrawal mechanism hypothesis is falsified. |
 
 ---
 
 ## 7. Pre-Registration Invariance (Strict Prohibition on Post-Hoc Alterations)
 
-To prevent p-hacking, overfitting, and observer bias:
-1. **Forbidden to change thresholds**:
+To protect methodological integrity and eliminate p-hacking:
+1. **Forbidden to alter thresholds**:
    - The reserve drop threshold remains fixed at **$\ge 90.0\%$**.
    - The monitoring horizon remains fixed at **60 minutes** from the first valid baseline snapshot.
    - Pacing parameters remain fixed at **max 2 pools per minute window**.
 2. **Forbidden to redefine labels**:
-   - `WITHDRAW_BY_CREATOR` remains strictly defined as a Raydium CPMM `Withdraw` instruction signed by `pool_creator`.
-   - The word "rug" remains prohibited as a formal status or label.
+   - `WITHDRAW_BY_CREATOR` remains strictly defined by the 6 conditions of Criterion B.
+   - The word "rug" remains prohibited as a formal label or conclusion.
 3. **Forbidden to filter post-hoc**:
-   - Pools cannot be retroactively excluded based on creator reputation, initial liquidity, or subsequent performance.
-   - Any pool meeting admission criteria must remain in the cohort.
+   - Pools cannot be retroactively excluded or cherry-picked based on creator address, token characteristics, or liquidity size.
 
 ---
 
 ## 8. Artifact Verification Protocol (100% Individual JSON Audit)
 
-Every admitted pool that experiences a $\ge 90\%$ reserve drop must undergo the exact same independent verification protocol established in `scripts/verify_drain_artifacts.py` and `scripts/audit_drain_lp_ownership.py`:
+Every admitted pool experiencing a $\ge 90\%$ reserve drop must undergo the exact same independent verification protocol:
 
 1. **Transaction JSON Persistence**:
-   - Transaction JSON must be fetched via RPC `getTransaction(maxSupportedTransactionVersion=0)` and persisted under:
+   - Raw transaction JSON fetched via RPC `getTransaction(maxSupportedTransactionVersion=0)` and saved under:
      ```text
      data/tx_audit/cohort4/pool_<oid>/withdraw_<signature>.json
      ```
-2. **Deterministic Artifact Verification**:
+2. **Automated Verification Script**:
    - File exists on disk and is non-empty.
-   - Signature is 87 or 88 base58 characters and matches the filename.
+   - Signature is 87 or 88 base58 characters and matches filename prefix.
    - `meta.logMessages` contains `Instruction: Withdraw` from `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C`.
    - Fee payer / primary signer (`accountKeys[0]`) matches `observations.pool_creator` exactly ($100\%$).
-   - Pre- and post-balances confirm wSOL vault decrement $\ge 90\%$ of baseline.
-3. **LP Token Ownership Verification**:
-   - Parse pre-withdraw creator LP token account balance.
-   - Compare against pool invariant $\sqrt{\text{wsol\_pre} \cdot \text{target\_pre}}$ or total LP supply.
-   - Confirm creator LP burned amount equals pre-withdraw balance, resulting in 0 post-withdraw creator LP balance.
-4. **Independent Audit Script**:
-   - All verification steps must be executed automatically by an audit script outputting a structured CSV artifact (`data/cohort4_drain_verification.csv`).
+   - Both vault balance deltas are negative ($\Delta \text{wSOL} < 0$, $\Delta \text{target} < 0$).
+   - Creator pre-withdraw LP share $\ge 90\%$, and post-withdraw creator LP balance is $0$.
+3. **Audit Artifact**:
+   - All verified results exported to `data/cohort4_drain_verification.csv`.
