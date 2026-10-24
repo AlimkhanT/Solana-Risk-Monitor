@@ -506,3 +506,20 @@ def test_10_14_drain_audit_summary_all_20_confirmed():
         drop_pct = (int(r["wsol_vault_pre"]) - int(r["wsol_vault_post"])) / int(r["wsol_vault_pre"])
         assert drop_pct >= 0.90
 
+
+def test_10_15_pre_withdraw_interval_status():
+    """Verify pre_withdraw_interval_status in cohort_summary and entity_integrity."""
+    import csv
+
+    for path in (ROOT_DIR / "data" / "cohort_summary.csv", ROOT_DIR / "data" / "entity_integrity.csv"):
+        with path.open("r", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        
+        row35 = [r for r in rows if r["observation_id"] == "35"][0]
+        assert row35["pre_withdraw_interval_status"] == "UNAUDITED_INTERVAL"
+
+        drained_rows = [r for r in rows if r["reserve_outcome"] == "RESERVE_DROP_90"]
+        for dr in drained_rows:
+            assert dr["pre_withdraw_interval_status"] == "UNAUDITED_INTERVAL"
+
+

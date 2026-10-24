@@ -1357,6 +1357,12 @@ def generate_cohort_summary_rows(
             unique_early_signers = "N/A"
             init_signer = "N/A"
 
+        # Interval between baseline and withdraw
+        if liquidity_event_status.startswith("CONFIRMED_LIQUIDITY_REMOVAL") or liquidity_event_status.startswith("LIQUIDITY_REMOVAL"):
+            pre_withdraw_interval_status = "UNAUDITED_INTERVAL"
+        else:
+            pre_withdraw_interval_status = "N/A"
+
         rows.append(
             {
                 "discovery_order": len(rows) + 1,
@@ -1388,6 +1394,7 @@ def generate_cohort_summary_rows(
                 "reserve_outcome": reserve_outcome,
                 "liquidity_event_status": liquidity_event_status,
                 "withdraw_signer_is_creator": withdraw_signer_is_creator,
+                "pre_withdraw_interval_status": pre_withdraw_interval_status,
                 "pool_creator": obs.pool_creator or "NOT_AVAILABLE",
                 "route_rule_version": route_rule_version,
                 "unobs_delay_s": round(unobs_s, 1) if unobs_s is not None else None,
@@ -1441,6 +1448,7 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
         "reserve_outcome",
         "liquidity_event_status",
         "withdraw_signer_is_creator",
+        "pre_withdraw_interval_status",
         "pool_creator",
         "route_rule_version",
         "unobs_delay_s",
