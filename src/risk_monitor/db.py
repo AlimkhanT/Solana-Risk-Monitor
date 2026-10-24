@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from pathlib import Path
 import sqlite3
 
@@ -71,9 +73,15 @@ CREATE TABLE IF NOT EXISTS fee_account_events(
  is_wsol INTEGER,
  instruction_name TEXT NOT NULL,
  discriminator TEXT,
+ inner_instruction_name TEXT,
+ inner_discriminator TEXT,
+ has_initialize_with_permission INTEGER NOT NULL DEFAULT 0,
  is_migration INTEGER NOT NULL DEFAULT 0,
  funnel_stage TEXT NOT NULL,
  exclusion_reason TEXT,
+ event_source_type TEXT NOT NULL DEFAULT 'LIVE_RAW_EVENT',
+ recovered_from TEXT,
+ original_raw_event TEXT DEFAULT 'AVAILABLE',
  raw_ref TEXT
 );
 """
@@ -309,6 +317,18 @@ def migrate(c):
 
     c.executescript(WATCH_QUEUE_DDL)
     c.executescript(FEE_ACCOUNT_EVENTS_DDL)
+    fae_cols = _cols('fee_account_events')
+    for col_name, col_type in (
+        ('inner_instruction_name', 'TEXT'),
+        ('inner_discriminator', 'TEXT'),
+        ('has_initialize_with_permission', 'INTEGER NOT NULL DEFAULT 0'),
+        ('event_source_type', "TEXT NOT NULL DEFAULT 'LIVE_RAW_EVENT'"),
+        ('recovered_from', 'TEXT'),
+        ('original_raw_event', "TEXT DEFAULT 'AVAILABLE'"),
+    ):
+        if fae_cols and col_name not in fae_cols:
+            c.execute(f'ALTER TABLE fee_account_events ADD COLUMN {col_name} {col_type}')
+
     c.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
     c.commit()
 
@@ -824,8 +844,14 @@ def record_fee_account_event(
     target_mint: str | None = None,
     is_wsol: bool | int | None = None,
     discriminator: str | None = None,
+    inner_instruction_name: str | None = None,
+    inner_discriminator: str | None = None,
+    has_initialize_with_permission: bool | int = False,
     is_migration: bool | int = False,
     exclusion_reason: str | None = None,
+    event_source_type: str = "LIVE_RAW_EVENT",
+    recovered_from: str | None = None,
+    original_raw_event: str = "AVAILABLE",
     raw_ref: str | None = None,
 ) -> int:
     with c:
@@ -833,9 +859,10 @@ def record_fee_account_event(
             """INSERT OR IGNORE INTO fee_account_events(
                 signature, slot, block_time, detected_at, payer, pool_creator,
                 pool_address, token_0_mint, token_1_mint, target_mint, is_wsol,
-                instruction_name, discriminator, is_migration, funnel_stage,
-                exclusion_reason, raw_ref
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                instruction_name, discriminator, inner_instruction_name, inner_discriminator,
+                has_initialize_with_permission, is_migration, funnel_stage,
+                exclusion_reason, event_source_type, recovered_from, original_raw_event, raw_ref
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 signature,
                 slot,
@@ -850,9 +877,15 @@ def record_fee_account_event(
                 1 if is_wsol else (0 if is_wsol is not None else None),
                 instruction_name,
                 discriminator,
+                inner_instruction_name,
+                inner_discriminator,
+                1 if has_initialize_with_permission else 0,
                 1 if is_migration else 0,
                 funnel_stage,
                 exclusion_reason,
+                event_source_type,
+                recovered_from,
+                original_raw_event,
                 raw_ref,
             ),
         )
@@ -862,7 +895,14 @@ def record_fee_account_event(
 
 def get_funnel_summary(c) -> dict:
     """Computes closed funnel summary counts from fee_account_events and observations."""
-    total_raw = c.execute("SELECT count(*) FROM fee_account_events").fetchone()[0]
+    total_events = c.execute("SELECT count(*) FROM fee_account_events").fetchone()[0]
+    live_raw_events = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE event_source_type = 'LIVE_RAW_EVENT'"
+    ).fetchone()[0]
+    recovered_events = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE event_source_type = 'RECOVERED_HISTORICAL_EVENT'"
+    ).fetchone()[0]
+
     migrations = c.execute("SELECT count(*) FROM fee_account_events WHERE is_migration=1").fetchone()[0]
     migrate_to_cpswap = c.execute(
         "SELECT count(*) FROM fee_account_events WHERE instruction_name='migrate_to_cpswap'"
@@ -871,6 +911,10 @@ def get_funnel_summary(c) -> dict:
         "SELECT count(*) FROM fee_account_events WHERE instruction_name='initialize_with_permission'"
     ).fetchone()[0]
     other_migrations = migrations - (migrate_to_cpswap + initialize_with_permission)
+
+    migrations_with_init_perm = c.execute(
+        "SELECT count(*) FROM fee_account_events WHERE is_migration=1 AND has_initialize_with_permission=1"
+    ).fetchone()[0]
 
     cpmm_init_candidates = c.execute(
         "SELECT count(*) FROM fee_account_events WHERE is_migration=0 AND instruction_name='initialize'"
@@ -894,21 +938,29 @@ def get_funnel_summary(c) -> dict:
         "SELECT count(*) FROM fee_account_events WHERE is_migration=0 AND instruction_name != 'initialize'"
     ).fetchone()[0]
 
-    is_closed = (total_raw == (migrations + no_wsol + admitted + other_unclassified))
+    is_closed = (total_events == (migrations + no_wsol + admitted + other_unclassified))
+    invariants_ok = (
+        (migrations == migrate_to_cpswap + initialize_with_permission + other_migrations)
+        and (migrations_with_init_perm <= migrations)
+        and (total_events == live_raw_events + recovered_events)
+    )
 
     return {
-        "all_fee_account_events": total_raw,
+        "all_fee_account_events": total_events,
+        "live_raw_events": live_raw_events,
+        "recovered_historical_events": recovered_events,
         "migrations_detected": migrations,
         "migrate_to_cpswap": migrate_to_cpswap,
         "initialize_with_permission": initialize_with_permission,
         "other_migrations": other_migrations,
+        "migrations_with_initialize_with_permission": migrations_with_init_perm,
         "cpmm_initialize_candidates": cpmm_init_candidates,
         "no_wsol": no_wsol,
         "admitted": admitted,
         "failed_start": failed_start,
         "completed_60m": completed_60m,
         "other_unclassified": other_unclassified,
-        "is_closed": is_closed,
+        "is_closed": is_closed and invariants_ok,
     }
 
 

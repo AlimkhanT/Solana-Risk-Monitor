@@ -151,8 +151,43 @@ def parse_fee_account_transaction(tx_data: dict) -> dict | None:
             continue
 
     if not cpmm_ix_found and not is_launchpad_migrate:
-        # Not a CPMM initialization or migration
-        return None
+        # Check if there is an instruction in the transaction with an unrecognized discriminator
+        disc_hex = None
+        for ix in all_instructions:
+            d_str = ix.get("data", "")
+            if d_str:
+                try:
+                    disc_hex = b58decode(d_str)[:8].hex()
+                    break
+                except Exception:
+                    pass
+
+        signatures = transaction.get("signatures") or []
+        signature = signatures[0] if signatures else None
+
+        return {
+            "signature": signature,
+            "slot": slot,
+            "block_time": block_time,
+            "payer": payer,
+            "pool_creator": payer,
+            "pool_address": None,
+            "token_0_mint": None,
+            "token_1_mint": None,
+            "target_mint": None,
+            "is_cpmm_wsol": False,
+            "is_migration": False,
+            "instruction_name": "unrecognized",
+            "discriminator": disc_hex,
+            "inner_instruction_name": None,
+            "inner_discriminator": None,
+            "has_initialize_with_permission": False,
+            "funnel_stage": "EXCLUDED",
+            "exclusion_reason": "UNRECOGNIZED_INSTRUCTION",
+            "event_source_type": "LIVE_RAW_EVENT",
+            "recovered_from": None,
+            "original_raw_event": "AVAILABLE",
+        }
 
     # Determine migration classification
     is_migration = is_launchpad_migrate or (cpmm_instruction_name == "initialize_with_permission")
@@ -221,8 +256,14 @@ def parse_fee_account_transaction(tx_data: dict) -> dict | None:
         "is_migration": is_migration,
         "instruction_name": instruction_name,
         "discriminator": discriminator,
+        "inner_instruction_name": cpmm_instruction_name,
+        "inner_discriminator": cpmm_discriminator,
+        "has_initialize_with_permission": (cpmm_instruction_name == "initialize_with_permission"),
         "funnel_stage": funnel_stage,
         "exclusion_reason": exclusion_reason,
+        "event_source_type": "LIVE_RAW_EVENT",
+        "recovered_from": None,
+        "original_raw_event": "AVAILABLE",
     }
 
 
@@ -231,12 +272,16 @@ class DiscoveryFunnelCounters:
 
     def __init__(self):
         self.all_fee_account_events: int = 0
+        self.live_raw_events: int = 0
+        self.recovered_historical_events: int = 0
         self.migrate_to_cpswap: int = 0
         self.initialize_with_permission: int = 0
         self.other_migrations: int = 0
+        self.migrations_with_initialize_with_permission: int = 0
         self.cpmm_initialize_candidates: int = 0
         self.no_wsol: int = 0
         self.admitted: int = 0
+        self.other_unclassified: int = 0
         self.failed_start: int = 0
         self.completed_60m: int = 0
 
@@ -246,12 +291,27 @@ class DiscoveryFunnelCounters:
 
     @property
     def is_closed(self) -> bool:
-        return self.all_fee_account_events == (
-            self.migrations_detected + self.no_wsol + self.admitted
+        funnel_eq = (
+            self.all_fee_account_events
+            == (self.migrations_detected + self.no_wsol + self.admitted + self.other_unclassified)
         )
+        invariants_eq = (
+            (self.migrations_detected == self.migrate_to_cpswap + self.initialize_with_permission + self.other_migrations)
+            and (self.migrations_with_initialize_with_permission <= self.migrations_detected)
+            and (self.all_fee_account_events == self.live_raw_events + self.recovered_historical_events)
+        )
+        return funnel_eq and invariants_eq
 
     def record_event(self, parsed: dict):
         self.all_fee_account_events += 1
+        if parsed.get("event_source_type") == "RECOVERED_HISTORICAL_EVENT":
+            self.recovered_historical_events += 1
+        else:
+            self.live_raw_events += 1
+
+        if parsed.get("has_initialize_with_permission"):
+            self.migrations_with_initialize_with_permission += 1
+
         if parsed.get("is_migration"):
             inst = parsed.get("instruction_name")
             if inst == "migrate_to_cpswap":
@@ -266,17 +326,23 @@ class DiscoveryFunnelCounters:
                 self.admitted += 1
             else:
                 self.no_wsol += 1
+        else:
+            self.other_unclassified += 1
 
     def summary(self) -> dict:
         return {
             "all_fee_account_events": self.all_fee_account_events,
+            "live_raw_events": self.live_raw_events,
+            "recovered_historical_events": self.recovered_historical_events,
             "migrations_detected": self.migrations_detected,
             "migrate_to_cpswap": self.migrate_to_cpswap,
             "initialize_with_permission": self.initialize_with_permission,
             "other_migrations": self.other_migrations,
+            "migrations_with_initialize_with_permission": self.migrations_with_initialize_with_permission,
             "cpmm_initialize_candidates": self.cpmm_initialize_candidates,
             "no_wsol": self.no_wsol,
             "admitted": self.admitted,
+            "other_unclassified": self.other_unclassified,
             "failed_start": self.failed_start,
             "completed_60m": self.completed_60m,
             "is_closed": self.is_closed,

@@ -96,9 +96,15 @@ def main():
             is_wsol=is_wsol,
             instruction_name="migrate_to_cpswap",
             discriminator="885cc8671cda908c",
+            inner_instruction_name="initialize_with_permission",
+            inner_discriminator="3f37fe4131b25979",
+            has_initialize_with_permission=1,
             is_migration=1,
             funnel_stage="MIGRATION",
             exclusion_reason="MIGRATION_LAUNCHPAD",
+            event_source_type="RECOVERED_HISTORICAL_EVENT",
+            recovered_from="data/rejected_candidates_audit.json",
+            original_raw_event="NOT_AVAILABLE",
             raw_ref="data/rejected_candidates_audit.json",
         )
 
@@ -108,8 +114,15 @@ def main():
             "slot": slot,
             "err": None,
             "instruction": "migrate_to_cpswap",
+            "top_discriminator": "885cc8671cda908c",
+            "inner_instruction": "initialize_with_permission",
+            "inner_discriminator": "3f37fe4131b25979",
+            "has_initialize_with_permission": True,
             "is_migration": True,
-            "source": "raw_fee_account_event",
+            "event_source_type": "RECOVERED_HISTORICAL_EVENT",
+            "recovered_from": "data/rejected_candidates_audit.json",
+            "original_raw_event": "NOT_AVAILABLE",
+            "source": "rejected_candidates_audit.json",
         })
 
     # B. 33 session events
@@ -147,9 +160,15 @@ def main():
             is_wsol=is_wsol,
             instruction_name="initialize",
             discriminator="afaf6d1f0d989bed",
+            inner_instruction_name=None,
+            inner_discriminator=None,
+            has_initialize_with_permission=0,
             is_migration=0,
             funnel_stage=funnel_stage,
             exclusion_reason=exclusion_reason,
+            event_source_type="LIVE_RAW_EVENT",
+            recovered_from=None,
+            original_raw_event="AVAILABLE",
             raw_ref="data_test/discovery/session_20261022_193732.jsonl",
         )
 
@@ -159,8 +178,15 @@ def main():
             "slot": slot,
             "err": None,
             "instruction": "initialize",
+            "top_discriminator": "afaf6d1f0d989bed",
+            "inner_instruction": None,
+            "inner_discriminator": None,
+            "has_initialize_with_permission": False,
             "is_migration": False,
-            "source": "raw_fee_account_event",
+            "event_source_type": "LIVE_RAW_EVENT",
+            "recovered_from": None,
+            "original_raw_event": "AVAILABLE",
+            "source": "session_20261022_193732.jsonl",
         })
 
     conn.commit()
