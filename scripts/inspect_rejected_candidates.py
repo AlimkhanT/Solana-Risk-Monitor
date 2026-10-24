@@ -142,12 +142,12 @@ def main():
                             cpmm_discriminators.append(("decode_err", "decode_err"))
 
         if len(cpmm_accounts) >= 7:
-            launchpad_authority = cpmm_accounts[3]
+            cpmm_authority_or_vault_owner = cpmm_accounts[3]
             pool_address = cpmm_accounts[4]
             token_0_mint = cpmm_accounts[5]
             token_1_mint = cpmm_accounts[6]
         else:
-            launchpad_authority = None
+            cpmm_authority_or_vault_owner = None
             pool_address = None
             token_0_mint = None
             token_1_mint = None
@@ -165,7 +165,7 @@ def main():
             "slot": res.get("slot"),
             "blockTime": block_time,
             "payer": payer,
-            "launchpad_authority": launchpad_authority,
+            "cpmm_authority_or_vault_owner": cpmm_authority_or_vault_owner,
             "pool_address": pool_address,
             "token_0_mint": token_0_mint,
             "token_1_mint": token_1_mint,

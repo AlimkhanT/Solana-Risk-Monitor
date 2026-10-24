@@ -27,7 +27,10 @@ from scripts.stats_analysis import (
     load_raw_baselines,
     match_baseline_record,
 )
-from scripts.verify_tx_audit import get_confirmed_liquidity_removal_pools
+from scripts.verify_tx_audit import (
+    classify_liquidity_events,
+    get_confirmed_liquidity_removal_pools,
+)
 
 
 def verify_discovery_funnel_authority(
@@ -42,7 +45,7 @@ def verify_discovery_funnel_authority(
     out_records = []
     authorities: list[str] = []
     for idx, rec in enumerate(records, 1):
-        auth = rec.get("launchpad_authority") or "NOT_AVAILABLE"
+        auth = rec.get("cpmm_authority_or_vault_owner") or rec.get("launchpad_authority") or "NOT_AVAILABLE"
         if auth not in authorities:
             authorities.append(auth)
         out_records.append(
@@ -51,7 +54,7 @@ def verify_discovery_funnel_authority(
                 "candidate": rec.get("candidate"),
                 "signature": rec.get("signature"),
                 "pool_address": rec.get("pool_address"),
-                "launchpad_authority": auth,
+                "cpmm_authority_or_vault_owner": auth,
                 "top_program": rec.get("top_program"),
                 "top_instruction": rec.get("top_instruction"),
             }
@@ -73,7 +76,7 @@ def build_entity_integrity_records(
     c.execute("SELECT * FROM observations ORDER BY id")
     obs_list = [dict(r) for r in c.fetchall()]
 
-    confirmed_withdraw_pools = get_confirmed_liquidity_removal_pools(tx_audit_index_path)
+    liquidity_events = classify_liquidity_events(tx_audit_index_path, db_path)
 
     # Snapshots for reserve_outcome and baseline snapshot raw_ref
     reserve_outcomes: dict[int, str] = {}
@@ -117,8 +120,8 @@ def build_entity_integrity_records(
             outcome = "RESERVE_PRESERVED"
         reserve_outcomes[oid] = outcome
 
-        if pool_addr in confirmed_withdraw_pools:
-            liquidity_statuses[oid] = "CONFIRMED_LIQUIDITY_REMOVAL"
+        if pool_addr in liquidity_events:
+            liquidity_statuses[oid] = liquidity_events[pool_addr]["liquidity_event_status"]
         elif has_drop_90:
             liquidity_statuses[oid] = "UNKNOWN"
         else:

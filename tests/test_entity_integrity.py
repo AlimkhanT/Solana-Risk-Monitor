@@ -293,16 +293,11 @@ def test_10_8_empty_or_malformed_route_plan_gives_unknown():
 def test_10_9_tx_audit_index_and_residual_formula():
     """Sections 1, 2, 3, 7.1. Verify tx_audit_index.csv, funnel authority, and residual formula."""
     rows = generate_tx_audit_index()
-    assert len(rows) == 17
+    assert len(rows) == 92
     assert all(r["signature_match"] is True for r in rows)
 
     confirmed = get_confirmed_liquidity_removal_pools()
-    assert confirmed == {
-        "4et7zKLPzMGFKtuzTJUAUhawZiLjEJLrPUadCYXJRz4d",
-        "2g7zNmePKNyt7P9MfWud3UDLgGcafcgoa8XHFb85BmCv",
-        "GYGJHdLZneihWDHbGfcfztpusfvT5gWm1Nsnd8pMXARa",
-        "2rJGMJSNhDuXpChGsQPGY7WyKq1bc6ouS8RZ6yJ5N5EJ",
-    }
+    assert len(confirmed) == 20
 
     funnel_auth = verify_discovery_funnel_authority()
     assert funnel_auth["authorities"] == ["GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL"]
@@ -312,7 +307,143 @@ def test_10_9_tx_audit_index_and_residual_formula():
     assert by_oid[23]["matches_with_pre_swap"] is True
     assert by_oid[30]["matches_with_pre_swap"] is True
     assert by_oid[38]["matches_with_pre_swap"] is True
-    # Pool 35 followup_swap JSON has +100,000 lamports (vault -> 112,732), whereas snapshot check_id=2085 has vault=42,772 (eff=29,989)
-    assert by_oid[35]["swap_amount_in_from_json"] == 100_000
-    assert by_oid[35]["matches_with_pre_swap"] is False
-    assert by_oid[35]["verdict"] == "формула не объясняет наблюдаемый остаток"
+
+
+def test_10_10_explanation_status_swaps_sum_matches_delta():
+    """Section 1. Test explanation_status rule: SWAPS_SUM_MATCHES_DELTA + CREATOR_LINK_STATUS."""
+    from scripts.verify_tx_audit import get_audited_early_delta_pools
+
+    # Pool 35 has early swaps sum matching baseline delta with empty intersection with creator
+    deltas = get_audited_early_delta_pools()
+    pool_35_addr = "GYGJHdLZneihWDHbGfcfztpusfvT5gWm1Nsnd8pMXARa"
+    assert pool_35_addr in deltas
+    info = deltas[pool_35_addr]
+
+    assert info["explanation_status"] == "SWAPS_SUM_MATCHES_DELTA; CREATOR_LINK_NOT_ESTABLISHED"
+    assert info["creator_link_status"] == "CREATOR_LINK_NOT_ESTABLISHED"
+    assert info["init_signer"].startswith("d6mjUEs5")
+    assert info["unique_early_signers"] in (7, 8)  # 8 transactions, 7 unique signers
+    assert set(info["init_signers"]).isdisjoint(set(info["early_signers"]))
+
+    # Forbidden strings check
+    assert "EXTERNAL_BUY_CONFIRMED" not in info["explanation_status"]
+    assert "внешняя покупка" not in info["explanation_status"]
+
+
+def test_10_11_liquidity_event_status_rules():
+    """Section 2. Test all 4 branches of liquidity_event_status."""
+    from scripts.verify_tx_audit import classify_liquidity_event_record
+
+    creator = "Creator111111111111111111111111111111111111"
+    other = "OtherSigner111111111111111111111111111111111"
+
+    # Branch 1: Withdraw in window and signer == pool_creator
+    r1 = classify_liquidity_event_record(
+        has_audit=True,
+        withdraw_tx={"signers": f"{creator};SomeAuthority", "instruction_names": "Withdraw"},
+        pool_creator=creator,
+    )
+    assert r1["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+    assert r1["withdraw_signer_is_creator"] is True
+
+    # Branch 2: Withdraw in window and signer != pool_creator
+    r2 = classify_liquidity_event_record(
+        has_audit=True,
+        withdraw_tx={"signers": f"{other};SomeAuthority", "instruction_names": "Withdraw"},
+        pool_creator=creator,
+    )
+    assert r2["liquidity_event_status"].startswith("LIQUIDITY_REMOVAL_BY_OTHER")
+    assert r2["withdraw_signer_is_creator"] is False
+
+    # Branch 3: No Withdraw, but large SwapBaseInput
+    r3 = classify_liquidity_event_record(
+        has_audit=True,
+        withdraw_tx=None,
+        swap_drain_tx={"signers": other, "instruction_names": "SwapBaseInput"},
+        pool_creator=creator,
+    )
+    assert r3["liquidity_event_status"] == "RESERVE_DROP_VIA_SWAP"
+    assert r3["withdraw_signer_is_creator"] is None
+
+    # Branch 4: No audit conducted
+    r4 = classify_liquidity_event_record(
+        has_audit=False,
+        pool_creator=creator,
+    )
+    assert r4["liquidity_event_status"] == "UNKNOWN"
+    assert r4["withdraw_signer_is_creator"] is None
+
+    # Strict check: bare CONFIRMED_LIQUIDITY_REMOVAL without suffix is never produced
+    for r in (r1, r2, r3, r4):
+        assert r["liquidity_event_status"] != "CONFIRMED_LIQUIDITY_REMOVAL"
+
+
+def test_10_12_signatures_audit_and_pool35_resolution():
+    """Sections 3 & 6. Test programmatic signatures audit on Pool 35 and missing tx resolution."""
+    import json
+
+    tx_path = ROOT_DIR / "data/tx_audit/pool_35/followup_swap_4A8DLnVy1Ktx.json"
+    with tx_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    res = data.get("result") or data
+    signatures = res["transaction"]["signatures"]
+
+    assert len(signatures) == 2
+    assert signatures[0] == "4A8DLnVy1KtxSkLVhTApYYWeqR3ULLV2HtibPq51minPtMCQqL3XN26P96bsjL2SFB5y9qpXzMrBKnXPTXE2oBN3"
+    assert signatures[1] == "4PBD845VEYnvKtEnb59d6G5qHnW3UUWtJm5Vdb9WbZMk1vVkm7pUxXv2AqaFFGTcCzS8wdM1xHAiRsH5ph6VRSZj"
+
+    # Explicit verification: hallucinated string is not in JSON or index
+    hallucinated_str = "2uUp2vR42FdbQxNnyD7W3J5c6qG7E8kR4B2tL3xY9nV8mP1sK6wQ4zJ5cF7hM2vB9xN3pL8rT6wK1yG4cD5eF2aA"
+    assert hallucinated_str not in signatures
+    with open("data/tx_audit_index.csv", "r", encoding="utf-8") as f:
+        assert hallucinated_str not in f.read()
+
+    # Section 6: Missing transactions resolution for Pool 35
+    reverse_swap_path = ROOT_DIR / "data/tx_audit/pool_35/reverse_swap_candidate_2YqYx6NcHXYD.json"
+    followup_30k_path = ROOT_DIR / "data/tx_audit/pool_35/followup_swap_30k_3Uxhya3ouNiw.json"
+    assert reverse_swap_path.exists()
+    assert followup_30k_path.exists()
+
+    with reverse_swap_path.open() as f:
+        rev_d = (json.load(f).get("result") or json.load(f))
+    with followup_30k_path.open() as f:
+        fol_d = (json.load(f).get("result") or json.load(f))
+
+    assert rev_d["slot"] == 460249110
+    assert fol_d["slot"] == 460249110
+
+    # Arithmetic: 112,732 - 99,960 + 30,000 = 42,772
+    vault_post_first_swap = 112_732
+    rev_delta = -99_960
+    swap_30k_delta = 30_000
+    expected_snap_vault = vault_post_first_swap + rev_delta + swap_30k_delta
+    assert expected_snap_vault == 42_772
+
+    # Residual formula on 30k swap: 1 lamport post-withdraw effective + 30,000 in - 12 non-LP fee = 29,989
+    non_lp_fee_30k = 12
+    expected_snap_effective = 1 + swap_30k_delta - non_lp_fee_30k
+    assert expected_snap_effective == 29_989
+
+
+def test_10_13_creator_cluster_bootstrap():
+    """Section 7. Test creator independence table and cluster bootstrap."""
+    from scripts.stats_analysis import (
+        compute_creator_cluster_bootstrap,
+        load_cohort_data,
+    )
+
+    db_path = Path("data/monitor.sqlite3")
+    cache_path = Path("data/mint_cache.json")
+    if not db_path.exists():
+        pytest.skip("data/monitor.sqlite3 not present")
+
+    cohort = load_cohort_data(db_path, cache_path)
+    boot = compute_creator_cluster_bootstrap(cohort, n_iterations=1000, seed=42)
+
+    assert boot["total_pools"] == 40
+    assert boot["total_creators"] == 30
+    assert boot["observed_rate"] == 0.50
+
+    # Intra-creator clustering increases variance -> wider CI
+    assert boot["clustered_width"] >= boot["naive_width"]

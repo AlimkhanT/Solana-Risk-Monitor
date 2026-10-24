@@ -71,8 +71,10 @@ def extract_tx_audit_record(
     json_path: Path,
     pool_info: dict[str, dict[str, Any]],
     vault_to_pool: dict[str, tuple[str, str]],
+    pool_creators: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Extract verifiable fields from a single saved RPC transaction JSON file."""
+    pool_creators = pool_creators or {}
     rel_path = json_path.relative_to(ROOT_DIR).as_posix() if json_path.is_relative_to(ROOT_DIR) else json_path.as_posix()
     pool_tag = json_path.parent.name
     sig_from_filename = json_path.stem.split("_")[-1]
@@ -88,11 +90,15 @@ def extract_tx_audit_record(
             "signature_from_filename": sig_from_filename,
             "signature_from_result.transaction.signatures[0]": "INVALID_JSON",
             "signature_match": False,
+            "signatures_count": 0,
+            "signatures_json": "[]",
+            "signers_json": "[]",
             "slot": None,
             "blockTime": None,
             "meta.err": "INVALID_JSON",
             "instruction_names": "",
             "signers": "",
+            "withdraw_signer_is_creator": "N/A",
             "pool_address_if_identifiable": "UNKNOWN",
             "relevant_vault_addresses": "",
             "vault_deltas": "",
@@ -127,17 +133,18 @@ def extract_tx_audit_record(
 
     msg = tx.get("message", {})
     ak = msg.get("accountKeys", [])
-    all_keys: list[str] = []
+    static_keys = [k.get("pubkey") if isinstance(k, dict) else k for k in ak]
+    loaded = meta.get("loadedAddresses", {}) or {}
+    all_keys = static_keys + loaded.get("writable", []) + loaded.get("readonly", [])
+
     signers: list[str] = []
     for idx, k in enumerate(ak):
         if isinstance(k, dict):
             pk = str(k.get("pubkey", ""))
-            all_keys.append(pk)
             if k.get("signer"):
                 signers.append(pk)
         else:
             pk = str(k)
-            all_keys.append(pk)
             num_sig = msg.get("header", {}).get("numRequiredSignatures", 1)
             if idx < num_sig:
                 signers.append(pk)
@@ -175,17 +182,31 @@ def extract_tx_audit_record(
 
     pool_addr_str = ";".join(identifiable_pools) if identifiable_pools else "UNKNOWN"
 
+    is_withdraw = "Withdraw" in ix_names
+    withdraw_signer_is_creator = "N/A"
+    if is_withdraw:
+        primary_signer = signers[0] if signers else ""
+        creator = pool_creators.get(identifiable_pools[0]) if (identifiable_pools and identifiable_pools[0] != "UNKNOWN") else None
+        if creator and primary_signer:
+            withdraw_signer_is_creator = str(primary_signer == creator)
+        elif primary_signer:
+            withdraw_signer_is_creator = "UNKNOWN"
+
     return {
         "pool_tag": pool_tag,
         "file_path": rel_path,
         "signature_from_filename": sig_from_filename,
         "signature_from_result.transaction.signatures[0]": sig0,
         "signature_match": sig_match,
+        "signatures_count": len(sigs),
+        "signatures_json": json.dumps(sigs),
+        "signers_json": json.dumps(signers),
         "slot": slot,
         "blockTime": block_time,
         "meta.err": err_str,
         "instruction_names": ";".join(ix_names),
         "signers": ";".join(signers),
+        "withdraw_signer_is_creator": withdraw_signer_is_creator,
         "pool_address_if_identifiable": pool_addr_str,
         "relevant_vault_addresses": ";".join(rel_vaults),
         "vault_deltas": ";".join(v_deltas),
@@ -203,12 +224,12 @@ def generate_tx_audit_index(
     output_csv = output_csv or (ROOT_DIR / "data" / "tx_audit_index.csv")
     db_path = db_path or (ROOT_DIR / "data" / "monitor.sqlite3")
 
-    pool_info, vault_to_pool, _ = load_pool_metadata(db_path)
+    pool_info, vault_to_pool, pool_creators = load_pool_metadata(db_path)
 
     json_files = sorted(tx_audit_dir.glob("**/*.json"))
     rows: list[dict[str, Any]] = []
     for jf in json_files:
-        rows.append(extract_tx_audit_record(jf, pool_info, vault_to_pool))
+        rows.append(extract_tx_audit_record(jf, pool_info, vault_to_pool, pool_creators))
 
     fieldnames = [
         "pool_tag",
@@ -216,11 +237,15 @@ def generate_tx_audit_index(
         "signature_from_filename",
         "signature_from_result.transaction.signatures[0]",
         "signature_match",
+        "signatures_count",
+        "signatures_json",
+        "signers_json",
         "slot",
         "blockTime",
         "meta.err",
         "instruction_names",
         "signers",
+        "withdraw_signer_is_creator",
         "pool_address_if_identifiable",
         "relevant_vault_addresses",
         "vault_deltas",
@@ -236,26 +261,126 @@ def generate_tx_audit_index(
     return rows
 
 
-def get_confirmed_liquidity_removal_pools(index_csv_path: Path | None = None) -> set[str]:
-    """Return set of pool addresses with a valid Withdraw transaction in tx_audit_index.csv."""
-    index_csv_path = index_csv_path or (ROOT_DIR / "data" / "tx_audit_index.csv")
-    if not index_csv_path.exists():
-        generate_tx_audit_index(output_csv=index_csv_path)
+def classify_liquidity_event_record(
+    has_audit: bool,
+    withdraw_tx: dict[str, Any] | None = None,
+    swap_drain_tx: dict[str, Any] | None = None,
+    pool_creator: str | None = None,
+) -> dict[str, Any]:
+    """Pure rule-based classification of pool drain mechanism according to Section 2 rules.
 
-    confirmed_pools: set[str] = set()
+    Four branches:
+    1. Withdraw present and signer == pool_creator:
+       CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR, withdraw_signer_is_creator=True
+    2. Withdraw present and signer != pool_creator:
+       LIQUIDITY_REMOVAL_BY_OTHER (with signer), withdraw_signer_is_creator=False
+    3. No Withdraw, but large SwapBaseInput:
+       RESERVE_DROP_VIA_SWAP, withdraw_signer_is_creator=None
+    4. No audit conducted:
+       UNKNOWN, withdraw_signer_is_creator=None
+    """
+    if not has_audit:
+        return {
+            "liquidity_event_status": "UNKNOWN",
+            "withdraw_signer_is_creator": None,
+            "withdraw_signer": "N/A",
+            "pool_creator": pool_creator or "N/A",
+        }
+
+    if withdraw_tx is not None:
+        signers = [s for s in str(withdraw_tx.get("signers", "")).split(";") if s]
+        primary_signer = signers[0] if signers else ""
+        signer_is_creator = bool(pool_creator and primary_signer and primary_signer == pool_creator)
+        status = (
+            "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+            if signer_is_creator
+            else (f"LIQUIDITY_REMOVAL_BY_OTHER ({primary_signer})" if primary_signer else "LIQUIDITY_REMOVAL_BY_OTHER")
+        )
+        return {
+            "liquidity_event_status": status,
+            "withdraw_signer_is_creator": signer_is_creator,
+            "withdraw_signer": primary_signer,
+            "pool_creator": pool_creator or "N/A",
+        }
+
+    if swap_drain_tx is not None:
+        return {
+            "liquidity_event_status": "RESERVE_DROP_VIA_SWAP",
+            "withdraw_signer_is_creator": None,
+            "withdraw_signer": "N/A",
+            "pool_creator": pool_creator or "N/A",
+        }
+
+    return {
+        "liquidity_event_status": "UNKNOWN",
+        "withdraw_signer_is_creator": None,
+        "withdraw_signer": "N/A",
+        "pool_creator": pool_creator or "N/A",
+    }
+
+
+def classify_liquidity_events(
+    index_csv_path: Path | None = None,
+    db_path: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Classify liquidity removal events per pool strictly based on audited transactions and creator."""
+    index_csv_path = index_csv_path or (ROOT_DIR / "data" / "tx_audit_index.csv")
+    db_path = db_path or (ROOT_DIR / "data" / "monitor.sqlite3")
+    if not index_csv_path.exists():
+        generate_tx_audit_index(output_csv=index_csv_path, db_path=db_path)
+
+    pool_info, _, pool_creators = load_pool_metadata(db_path)
+
+    by_pool: dict[str, list[dict[str, Any]]] = {}
     with index_csv_path.open("r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
+        for row in csv.DictReader(f):
             sig_match = str(row.get("signature_match", "")).lower() == "true"
             err_ok = str(row.get("meta.err", "")) in ("None", "", "null")
-            ixs = str(row.get("instruction_names", "")).split(";")
-            v_deltas = str(row.get("vault_deltas", ""))
-            pool_addr = str(row.get("pool_address_if_identifiable", ""))
-            if sig_match and err_ok and "Withdraw" in ixs and "wsol_vault:" in v_deltas and "(-" in v_deltas:
-                for p in pool_addr.split(";"):
-                    if p and p != "UNKNOWN":
-                        confirmed_pools.add(p)
-    return confirmed_pools
+            if not sig_match or not err_ok:
+                continue
+            pool_addrs = str(row.get("pool_address_if_identifiable", "")).split(";")
+            for p in pool_addrs:
+                if p and p != "UNKNOWN":
+                    by_pool.setdefault(p, []).append(row)
+
+    results: dict[str, dict[str, Any]] = {}
+    for p_addr, rows in by_pool.items():
+        creator = pool_creators.get(p_addr, "")
+
+        withdraw_rows = [
+            r for r in rows
+            if "Withdraw" in str(r.get("instruction_names", "")).split(";")
+            and "wsol_vault:" in str(r.get("vault_deltas", ""))
+            and "(-" in str(r.get("vault_deltas", ""))
+        ]
+        swap_drain_rows = [
+            r for r in rows
+            if any("Swap" in ix for ix in str(r.get("instruction_names", "")).split(";"))
+            and "wsol_vault:" in str(r.get("vault_deltas", ""))
+            and "(-" in str(r.get("vault_deltas", ""))
+            and ("swap_drain" in str(r.get("file_path", "")) or "reverse_swap" in str(r.get("file_path", "")))
+        ]
+
+        w_row = withdraw_rows[0] if withdraw_rows else None
+        s_row = swap_drain_rows[0] if swap_drain_rows else None
+
+        results[p_addr] = classify_liquidity_event_record(
+            has_audit=True,
+            withdraw_tx=w_row,
+            swap_drain_tx=s_row,
+            pool_creator=creator,
+        )
+
+    return results
+
+
+def get_confirmed_liquidity_removal_pools(index_csv_path: Path | None = None) -> set[str]:
+    """Return set of pool addresses with a valid Withdraw transaction in tx_audit_index.csv."""
+    classifications = classify_liquidity_events(index_csv_path)
+    return {
+        p for p, c in classifications.items()
+        if c["liquidity_event_status"] == "CONFIRMED_LIQUIDITY_REMOVAL_BY_CREATOR"
+    }
 
 
 def get_audited_early_delta_pools(
@@ -309,14 +434,22 @@ def get_audited_early_delta_pools(
                     delta_str = part.split("(")[1][:-1]
                     sum_wsol_in += int(delta_str)
 
-        if sum_wsol_in == target_delta:
-            if init_signers & early_signers:
-                explanation = "CREATOR_BUNDLE_CONFIRMED"
-            else:
-                explanation = "EXTERNAL_BUY_CONFIRMED"
+        tolerance = 0
+        swaps_sum_matches_delta = abs(sum_wsol_in - target_delta) <= tolerance
+        if swaps_sum_matches_delta:
+            creator_link_status = (
+                "CREATOR_BUNDLE_CONFIRMED"
+                if (init_signers & early_signers)
+                else "CREATOR_LINK_NOT_ESTABLISHED"
+            )
+            explanation_status = f"SWAPS_SUM_MATCHES_DELTA; {creator_link_status}"
+            init_s = sorted(init_signers)[0] if init_signers else ""
             result[p_addr] = {
                 "transaction_audit_status": "AUDITED",
-                "explanation_status": explanation,
+                "explanation_status": explanation_status,
+                "creator_link_status": creator_link_status,
+                "unique_early_signers": len(early_signers),
+                "init_signer": init_s,
                 "sum_early_swaps_raw": sum_wsol_in,
                 "init_signers": sorted(init_signers),
                 "early_signers": sorted(early_signers),

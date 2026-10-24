@@ -1170,11 +1170,12 @@ def generate_cohort_summary_rows(
 ) -> list[dict[str, Any]]:
     """Compile comprehensive per-pool summary metrics across all observations."""
     from scripts.verify_tx_audit import (
+        classify_liquidity_events,
         get_audited_early_delta_pools,
         get_confirmed_liquidity_removal_pools,
     )
 
-    confirmed_withdraw_pools = get_confirmed_liquidity_removal_pools(tx_audit_index_path)
+    liquidity_events = classify_liquidity_events(tx_audit_index_path)
     audited_early_deltas = get_audited_early_delta_pools(tx_audit_index_path)
 
     rows: list[dict[str, Any]] = []
@@ -1269,12 +1270,15 @@ def generate_cohort_summary_rows(
             reserve_outcome = "RESERVE_PRESERVED"
 
         # Confirmed liquidity event status from machine-readable tx_audit_index.csv (no OID list)
-        if obs.pool in confirmed_withdraw_pools:
-            liquidity_event_status = "CONFIRMED_LIQUIDITY_REMOVAL"
+        if obs.pool in liquidity_events:
+            liquidity_event_status = liquidity_events[obs.pool]["liquidity_event_status"]
+            withdraw_signer_is_creator = liquidity_events[obs.pool]["withdraw_signer_is_creator"]
         elif first_drop_min is not None:
             liquidity_event_status = "UNKNOWN"
+            withdraw_signer_is_creator = None
         else:
             liquidity_event_status = "NO_LIQUIDITY_REMOVAL"
+            withdraw_signer_is_creator = "N/A"
 
         # Evaluated positive labels in DB
         pos_labels = [
@@ -1336,12 +1340,22 @@ def generate_cohort_summary_rows(
         if delta_wsol_raw_val == 0:
             tx_audit_status = "NOT_AUDITED"
             explanation_status = "NO_DELTA"
+            creator_link_status = "N/A"
+            unique_early_signers = "N/A"
+            init_signer = "N/A"
         elif obs.pool in audited_early_deltas:
-            tx_audit_status = audited_early_deltas[obs.pool]["transaction_audit_status"]
-            explanation_status = audited_early_deltas[obs.pool]["explanation_status"]
+            info = audited_early_deltas[obs.pool]
+            tx_audit_status = info["transaction_audit_status"]
+            explanation_status = info["explanation_status"]
+            creator_link_status = info.get("creator_link_status", "N/A")
+            unique_early_signers = info.get("unique_early_signers", "N/A")
+            init_signer = info.get("init_signer", "N/A")
         else:
             tx_audit_status = "NOT_AUDITED"
             explanation_status = "UNEXPLAINED_DELTA"
+            creator_link_status = "N/A"
+            unique_early_signers = "N/A"
+            init_signer = "N/A"
 
         rows.append(
             {
@@ -1359,6 +1373,9 @@ def generate_cohort_summary_rows(
                 "delta_wsol_raw": str(delta_wsol_raw_val),
                 "transaction_audit_status": tx_audit_status,
                 "explanation_status": explanation_status,
+                "creator_link_status": creator_link_status,
+                "unique_early_signers": unique_early_signers,
+                "init_signer": init_signer,
                 "base_wsol_sol": base_sol,
                 "q_amount": obs.q_amount,
                 "q_route_mismatch": q_route_mismatch,
@@ -1370,6 +1387,7 @@ def generate_cohort_summary_rows(
                 "token_has_other_pool_status": token_has_other_pool_status,
                 "reserve_outcome": reserve_outcome,
                 "liquidity_event_status": liquidity_event_status,
+                "withdraw_signer_is_creator": withdraw_signer_is_creator,
                 "pool_creator": obs.pool_creator or "NOT_AVAILABLE",
                 "route_rule_version": route_rule_version,
                 "unobs_delay_s": round(unobs_s, 1) if unobs_s is not None else None,
@@ -1408,6 +1426,9 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
         "delta_wsol_raw",
         "transaction_audit_status",
         "explanation_status",
+        "creator_link_status",
+        "unique_early_signers",
+        "init_signer",
         "base_wsol_sol",
         "q_amount",
         "q_route_mismatch",
@@ -1419,6 +1440,7 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
         "token_has_other_pool_status",
         "reserve_outcome",
         "liquidity_event_status",
+        "withdraw_signer_is_creator",
         "pool_creator",
         "route_rule_version",
         "unobs_delay_s",
@@ -1444,6 +1466,89 @@ def export_cohort_summary_csv(rows: list[dict[str, Any]], csv_path: Path) -> Non
                 if v is None:
                     formatted_row[k] = "N/A"
             writer.writerow({k: formatted_row[k] for k in fieldnames})
+
+
+def compute_creator_cluster_bootstrap(
+    cohort: list[ObservationData],
+    n_iterations: int = 10_000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Compute cluster bootstrap by creator vs naive bootstrap for drained pool proportion."""
+    import random
+    from collections import defaultdict
+    rng = random.Random(seed)
+
+    pool_records = []
+    creators_map = defaultdict(list)
+    for obs in cohort:
+        creator = obs.pool_creator or "UNKNOWN_CREATOR"
+        base_res = Decimal(obs.baseline_wsol_raw) if obs.baseline_wsol_raw else Decimal("0")
+        min_res = base_res
+        for s in obs.snapshots:
+            if s.get("reserve_raw") is not None:
+                r = Decimal(s["reserve_raw"])
+                if r < min_res:
+                    min_res = r
+        is_drained = bool(base_res > 0 and (base_res - min_res) / base_res >= Decimal("0.90"))
+        is_dust = bool(float(base_res) / 1e9 < 0.001)
+        outcome = "DUST_RESERVE" if is_dust else ("RESERVE_DROP_90" if is_drained else "RESERVE_PRESERVED")
+        rec = {
+            "observation_id": obs.id,
+            "pool_address": obs.pool,
+            "creator": creator,
+            "outcome": outcome,
+            "is_drained": is_drained,
+        }
+        pool_records.append(rec)
+        creators_map[creator].append(rec)
+
+    creator_summary = []
+    for c, pools in sorted(creators_map.items(), key=lambda x: len(x[1]), reverse=True):
+        drained_count = sum(1 for p in pools if p["is_drained"])
+        survived_count = sum(1 for p in pools if p["outcome"] == "RESERVE_PRESERVED")
+        dust_count = sum(1 for p in pools if p["outcome"] == "DUST_RESERVE")
+        creator_summary.append({
+            "pool_creator": c,
+            "pools_count": len(pools),
+            "observation_ids": [p["observation_id"] for p in pools],
+            "reserve_outcomes": [p["outcome"] for p in pools],
+            "drained_count": drained_count,
+            "survived_count": survived_count,
+            "dust_count": dust_count,
+        })
+
+    # Naive bootstrap
+    naive_rates = []
+    for _ in range(n_iterations):
+        sampled = rng.choices(pool_records, k=len(pool_records))
+        r = sum(1 for p in sampled if p["is_drained"]) / len(sampled)
+        naive_rates.append(r)
+    naive_rates.sort()
+    ci_naive = (naive_rates[int(0.025 * n_iterations)], naive_rates[int(0.975 * n_iterations)])
+
+    # Clustered bootstrap by creator
+    creators_list = list(creators_map.keys())
+    clustered_rates = []
+    for _ in range(n_iterations):
+        sampled_c = rng.choices(creators_list, k=len(creators_list))
+        sampled_p = [p for c in sampled_c for p in creators_map[c]]
+        r = sum(1 for p in sampled_p if p["is_drained"]) / len(sampled_p)
+        clustered_rates.append(r)
+    clustered_rates.sort()
+    ci_clustered = (clustered_rates[int(0.025 * n_iterations)], clustered_rates[int(0.975 * n_iterations)])
+
+    observed_rate = sum(1 for p in pool_records if p["is_drained"]) / len(pool_records)
+
+    return {
+        "observed_rate": observed_rate,
+        "total_pools": len(pool_records),
+        "total_creators": len(creators_map),
+        "creator_summary": creator_summary,
+        "ci_naive": ci_naive,
+        "ci_clustered": ci_clustered,
+        "naive_width": ci_naive[1] - ci_naive[0],
+        "clustered_width": ci_clustered[1] - ci_clustered[0],
+    }
 
 
 def format_analysis_report(
