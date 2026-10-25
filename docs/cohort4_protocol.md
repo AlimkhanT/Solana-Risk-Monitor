@@ -155,25 +155,28 @@ Let $N_4$ be the count of admitted pools, $k_{\text{drained}}$ be the count of p
 2. **Independent Mechanism Classification** ($k_B / k_{\text{drained}}$):
    - **$100\%$**: Механизм подтверждён (`CONFIRMED`);
    - **$90\% \le k_B / k_{\text{drained}} < 100\%$**: `PARTIAL_SUPPORT`;
-   - **$< 90\%$**: `REPLICATION_REFUTED`.
+   - **$< 90\%$**: `REPLICATION_REFUTED` (снижения резервов не объясняются выводом создателя);
+   - **Случай $k_{\text{drained}} = 0$**: Механизм не оценивается (в отчёте явно указывается: **«механизм не наблюдался»**).
 
 3. **Independent Rate Classification** ($\hat{p}_4 = k_4 / N_4$):
    - **$\hat{p}_4 \in [45\%, 85\%]$**: В границах (`WITHIN_BOUNDS`);
    - **$\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$**: `RATE_DRIFT`.
 
 4. **Primary Outcome Precedence Hierarchy**:
-   - **`REPLICATION_REFUTED` имеет высший приоритет**: If $k_B / k_{\text{drained}} < 90\%$, primary classification is **`REPLICATION_REFUTED`** regardless of rate $\hat{p}_4$.
+   - **`REPLICATION_REFUTED` имеет высший приоритет**: If $k_B / k_{\text{drained}} < 90\%$, primary classification is **`REPLICATION_REFUTED`** (снижения резервов не объясняются выводом создателя), regardless of rate $\hat{p}_4$.
    - **`PARTIAL_SUPPORT` имеет приоритет над `RATE_DRIFT`**: If $90\% \le k_B / k_{\text{drained}} < 100\%$, primary classification is **`PARTIAL_SUPPORT`** even if $\hat{p}_4$ drifts outside $[45\%, 85\%]$.
    - **При $100\%$ критерия B итог определяется только $\hat{p}_4$**:
      - $\hat{p}_4 \in [45\%, 85\%] \implies \mathbf{REPLICATED\_WITHIN\_BOUNDS}$;
      - $\hat{p}_4 \notin [45\%, 85\%] \implies \mathbf{RATE\_DRIFT}$.
+   - **При $k_{\text{drained}} = 0$**: Механизм не оценивается («механизм не наблюдался»), $\hat{p}_4 = 0\%$, поэтому primary outcome = **`RATE_DRIFT`**.
 
 | Primary Classification | Precedence & Condition | Methodological Interpretation |
 |:---|:---|:---|
 | **`INSUFFICIENT_SAMPLE`** | $N_4 < 30$ | Sample size too small to evaluate replication. |
-| **`REPLICATION_REFUTED`** | $k_B / k_{\text{drained}} < 90\%$ *(Highest Priority)* | Mechanistic hypothesis refuted regardless of macro rate. |
+| **`REPLICATION_REFUTED`** | $k_B / k_{\text{drained}} < 90\%$ *(Highest Priority)* | Снижения резервов не объясняются выводом создателя. |
 | **`PARTIAL_SUPPORT`** | $90\% \le k_B / k_{\text{drained}} < 100\%$ *(Precedes RATE_DRIFT)* | Dominant creator drain confirmed with secondary leakage. |
 | **`RATE_DRIFT`** | $k_B / k_{\text{drained}} = 100\%$ and $\hat{p}_4 \notin [45\%, 85\%]$ | 100% mechanistic confirmation, but macro rate shifted. |
+| **`RATE_DRIFT`** | $k_{\text{drained}} = 0$ ($\hat{p}_4 = 0\%$) | Механизм не наблюдался; нулевая ставка высушивания. |
 | **`REPLICATED_WITHIN_BOUNDS`** | $k_B / k_{\text{drained}} = 100\%$ and $\hat{p}_4 \in [45\%, 85\%]$ | Full replication: identical mechanism and consistent rate. |
 
 ---
@@ -213,6 +216,11 @@ Every admitted pool experiencing a $\ge 90\%$ reserve drop must undergo live art
      - `target_delta`: $\Delta \text{target} < 0$.
 3. **Immediate Persistence**:
    - Live values are immediately committed to database table `cohort4_drain_verifications` and exported to `data/cohort4_drain_verification.csv`.
+4. **RPC Guard Scope & Single-Use Authorization**:
+   - Защита от RPC-вызовов действует **только для вызовов через `record_rpc_call`**.
+   - `record_live_event(signature)` обязателен и строго привязан к сигнатуре поступившего live WebSocket события.
+   - `getTransaction` разрешён исключительно для сигнатуры с зарегистрированным live-событием.
+   - Разрешение расходуется после одного успешного вызова (однократный допуск). Повторный вызов на ту же сигнатуру или вызов без сигнатуры вызывают `PermissionError`; `rpc_backfill_events_count` остаётся 0.
 
 ---
 
@@ -222,9 +230,10 @@ Adopted and frozen prior to the start of data collection on 2026-10-25:
 1. **Canonical Fee Account**: Corrected typographical placeholder in §2.1 to canonical `DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8`.
 2. **Window End & Horizon Completion**: After `2026-10-26T06:00:00Z`, no new pools are admitted. Every admitted pool is observed for its full 60-minute horizon. `--target-batch 50` does not stop intake before 06:00:00 UTC.
 3. **Start Tolerance**: `session_start_utc <= 2026-10-25T18:05:00Z`. Launch after this deadline disqualifies the session from Cohort 4 without shifting the window.
-4. **Pre-Data Outcome Taxonomy**: Pre-registered $N < 30 \implies \text{INSUFFICIENT_SAMPLE}$, primary denominator $k_4/N_4$, sensitivity analysis excluding `incomplete_snapshots`, `PARTIAL_SUPPORT` ($90\% \le k_B/k_{\text{drained}} < 100\%$), and `REPLICATION_REFUTED` ($< 90\%$).
+4. **Pre-Data Outcome Taxonomy & Precedence**: Pre-registered $N < 30 \implies \text{INSUFFICIENT_SAMPLE}$, primary denominator $k_4/N_4$, sensitivity analysis excluding `incomplete_snapshots`, `PARTIAL_SUPPORT` ($90\% \le k_B/k_{\text{drained}} < 100\%$), `REPLICATION_REFUTED` ($< 90\%$, «снижения резервов не объясняются выводом создателя»), и случай $k_{\text{drained}} = 0$ («механизм не наблюдался» $\implies \text{RATE_DRIFT}$).
 5. **Live LP Persistence**: `creator_lp_pre` and `creator_lp_post` captured live at event time and persisted immediately to CSV and database.
 6. **WebSocket Telemetry**: Persisting `reconnect_count`, `total_downtime_seconds`, and unobserved gap tracking in `source_gaps` and session summary.
+7. **RPC Guard Scope & Single-Use Permit**: Guard applies to calls via `record_rpc_call`; `record_live_event(signature)` issues single-use permit for `getTransaction`.
 
 ---
 

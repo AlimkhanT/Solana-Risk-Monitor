@@ -1913,12 +1913,30 @@ def classify_cohort4_outcome(
         }
 
     p4 = k_b / n_admitted
-    conformity = (k_b / k_drained) if k_drained > 0 else 1.0
 
     # Sensitivity rate excluding incomplete snapshots
     n_complete = n_admitted - incomplete_count
     k_complete = k_b - k_b_incomplete
     p4_sensitivity = (k_complete / n_complete) if n_complete > 0 else 0.0
+
+    # Special case: k_drained == 0 (no reserve drops observed)
+    if k_drained == 0:
+        return {
+            "classification": "RATE_DRIFT",
+            "mechanism_status": "NOT_OBSERVED",
+            "rate_status": "RATE_DRIFT",
+            "n_admitted": n_admitted,
+            "k_drained": 0,
+            "k_b": 0,
+            "primary_rate": 0.0,
+            "conformity_ratio": 0.0,
+            "sensitivity_rate": 0.0,
+            "n_complete": n_complete,
+            "incomplete_count": incomplete_count,
+            "reason": "k_drained = 0: механизм не наблюдался; rate p4 = 0.0% yields RATE_DRIFT",
+        }
+
+    conformity = (k_b / k_drained)
 
     # Step 2: Independent mechanism classification
     if conformity < 0.90:

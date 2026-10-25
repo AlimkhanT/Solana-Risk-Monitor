@@ -111,9 +111,8 @@ class Cohort4Collector:
         # Hard invariant: rpc_backfill_events_count MUST be exactly 0
         self.rpc_backfill_events_count = 0
 
-        # Live WebSocket event tracking
-        self.live_signatures: set[str] = set()
-        self._has_live_event: bool = False
+        # Live WebSocket event tracking: set of live signatures permitted for one-time getTransaction decoding
+        self.permitted_live_signatures: set[str] = set()
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -147,24 +146,30 @@ class Cohort4Collector:
             db_path=self.db_path,
         )
 
-    def record_live_event(self, signature: str | None = None) -> None:
-        """Record the arrival of an event from the live WebSocket intake stream."""
-        self._has_live_event = True
-        if signature:
-            self.live_signatures.add(signature)
+    def record_live_event(self, signature: str) -> None:
+        """Record the arrival of an event from the live WebSocket intake stream.
+
+        Binds and permits exactly one getTransaction RPC call for this specific signature.
+        """
+        if not signature or not isinstance(signature, str):
+            raise ValueError("record_live_event requires a non-empty string signature.")
+        self.permitted_live_signatures.add(signature)
 
     def record_rpc_call(
         self,
         method: str,
         signature: str | None = None,
-        has_live_event: bool | None = None,
     ) -> None:
         """Validate and track RPC calls.
 
+        Protection scope: this guard applies to all RPC calls routed through record_rpc_call.
+
         - getSignaturesForAddress constitutes backfill:
           increments rpc_backfill_events_count, transitions session to QUARANTINE, and halts.
-        - getTransaction is permitted ONLY after a live WebSocket event has been received.
-          Calling getTransaction without a preceding live WebSocket event is strictly prohibited (PermissionError).
+        - getTransaction is permitted ONLY for a specific signature with a registered live WebSocket event.
+          Permission is consumed after one successful call (one-time permit).
+          Calls without a signature, with an unregistered signature, or repeated calls for the same
+          signature are strictly prohibited (raise PermissionError).
           rpc_backfill_events_count remains exactly 0 (decoding live event is not backfill).
         """
         if method == "getSignaturesForAddress":
@@ -177,19 +182,13 @@ class Cohort4Collector:
                 "Session immediately transitioned to QUARANTINE and halted."
             )
         elif method == "getTransaction":
-            is_permitted = False
-            if has_live_event is True:
-                is_permitted = True
-            elif signature and signature in self.live_signatures:
-                is_permitted = True
-            elif self._has_live_event:
-                is_permitted = True
-
-            if not is_permitted:
+            if not signature or signature not in self.permitted_live_signatures:
                 raise PermissionError(
-                    "getTransaction is forbidden without a preceding live WebSocket event! "
-                    "Only transactions triggered by live WebSocket log/mention notifications may be requested."
+                    f"getTransaction is forbidden without a preceding live WebSocket event for signature '{signature}'! "
+                    "Permission is strictly single-use and tied to a live WebSocket event signature."
                 )
+            # Permission is consumed upon single authorized use
+            self.permitted_live_signatures.remove(signature)
             # Permitted decoding of live WebSocket event; zero increment to backfill
             pass
 

@@ -255,12 +255,11 @@ def test_get_transaction_does_not_count_as_backfill(tmp_path: Path):
     )
     assert collector.rpc_backfill_events_count == 0
 
-    # Notify collector of live event arrival
-    collector.record_live_event()
-
-    # Simulate multiple getTransaction calls for live WebSocket events
-    for _ in range(5):
-        collector.record_rpc_call("getTransaction")
+    # Simulate 5 distinct live WebSocket events and decode each once
+    for i in range(5):
+        sig = f"test_sig_live_{i}"
+        collector.record_live_event(sig)
+        collector.record_rpc_call("getTransaction", signature=sig)
 
     assert collector.rpc_backfill_events_count == 0
     assert collector.status == "IN_PROGRESS"
@@ -269,7 +268,8 @@ def test_get_transaction_does_not_count_as_backfill(tmp_path: Path):
 
 def test_get_transaction_only_after_live_event(tmp_path: Path):
     """Verify getTransaction without preceding live WebSocket event is forbidden,
-    permitted after live event, and rpc_backfill_events_count remains 0 throughout."""
+    permitted after live event, permit is consumed on use, repeated call is forbidden,
+    and rpc_backfill_events_count remains 0 throughout."""
     db_file = tmp_path / "test_monitor.sqlite3"
     _init_test_db(db_file)
     summary_file = tmp_path / "cohort4_session_summary.json"
@@ -283,7 +283,7 @@ def test_get_transaction_only_after_live_event(tmp_path: Path):
     )
     assert collector.rpc_backfill_events_count == 0
 
-    # 1. getTransaction without preceding live WebSocket event is strictly forbidden
+    # 1. getTransaction without signature is strictly forbidden
     with pytest.raises(PermissionError) as exc_info1:
         collector.record_rpc_call("getTransaction")
     assert "without a preceding live WebSocket event" in str(exc_info1.value)
@@ -295,15 +295,21 @@ def test_get_transaction_only_after_live_event(tmp_path: Path):
     assert "without a preceding live WebSocket event" in str(exc_info2.value)
     assert collector.rpc_backfill_events_count == 0
 
-    # 3. getTransaction after live WebSocket event is permitted
+    # 3. Register live event with specific signature
     test_sig = "5wJv123456789012345678901234567890123456789012345678901234567890"
     collector.record_live_event(test_sig)
-    collector.record_rpc_call("getTransaction", signature=test_sig)  # permitted, does not raise
 
-    # 4. Generic permitted decoding after live event arrival
-    collector.record_rpc_call("getTransaction", has_live_event=True)
+    # 4. First getTransaction call for registered signature succeeds (permit consumed)
+    collector.record_rpc_call("getTransaction", signature=test_sig)
+    assert collector.rpc_backfill_events_count == 0
 
-    # 5. Invariant: rpc_backfill_events_count remains exactly 0 throughout
+    # 5. Repeated call for the exact same signature raises PermissionError (permit already consumed)
+    with pytest.raises(PermissionError) as exc_info3:
+        collector.record_rpc_call("getTransaction", signature=test_sig)
+    assert "without a preceding live WebSocket event" in str(exc_info3.value)
+    assert collector.rpc_backfill_events_count == 0
+
+    # 6. Invariant: rpc_backfill_events_count remains exactly 0 throughout
     assert collector.rpc_backfill_events_count == 0
     assert collector.status == "IN_PROGRESS"
     assert not collector._stop_requested.is_set()
@@ -655,3 +661,12 @@ def test_amendment1_outcome_taxonomy():
     assert res6["primary_rate"] == 0.60
     assert res6["sensitivity_rate"] == round(29 / 48, 4)
     assert res6["n_complete"] == 48
+
+    # 7. Special case: k_drained == 0 (no reserve drops observed)
+    res7 = classify_cohort4_outcome(n_admitted=40, k_drained=0, k_b=0)
+    assert res7["classification"] == "RATE_DRIFT"
+    assert res7["mechanism_status"] == "NOT_OBSERVED"
+    assert res7["rate_status"] == "RATE_DRIFT"
+    assert res7["primary_rate"] == 0.0
+    assert res7["conformity_ratio"] == 0.0
+    assert "механизм не наблюдался" in res7["reason"]
