@@ -609,6 +609,49 @@ def test_old_v09_database_is_migrated_to_v10(tmp_path):
     c.close()
 
 
+def test_cohort4_drain_verifications_table_created_on_migration(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_SCHEMA)
+    raw.commit()
+    raw.close()
+
+    c = db.connect(path)
+    tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "cohort4_drain_verifications" in tables
+
+    db.record_drain_verification(
+        c,
+        {
+            "observation_id": 1,
+            "pool": "test_pool",
+            "pool_creator": "test_creator",
+            "signature": "test_sig",
+            "instruction_name": "Withdraw",
+            "signer": "test_creator",
+            "signer_is_creator": 1,
+            "creator_lp_pre": 1000,
+            "creator_lp_post": 0,
+            "lp_mint": "test_lp_mint",
+            "lp_supply_pre": 1000,
+            "creator_lp_share_pre": 1.0,
+            "lp_burned": 1000,
+            "wsol_delta": -100,
+            "target_delta": -200,
+            "both_vault_deltas_negative": 1,
+            "criterion_b_passed": 1,
+            "recorded_at": 123456.78,
+            "evidence_json_path": "data/tx_audit/test.json",
+        },
+    )
+    rows = db.get_drain_verifications(c)
+    assert len(rows) == 1
+    assert rows[0]["creator_lp_pre"] == 1000
+    assert rows[0]["creator_lp_post"] == 0
+    assert rows[0]["criterion_b_passed"] == 1
+    c.close()
+
+
 
 
 

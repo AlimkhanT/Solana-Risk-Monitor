@@ -150,6 +150,8 @@ class DiscoveryProbe:
         self.ws_bytes_received: int = 0
         self.connection_drops: int = 0
         self.reconnect_count: int = 0
+        self.unobserved_gaps_count: int = 0
+        self.estimated_missed_events: int = 0
         self.events_data: list[dict] = []
         self.delays: list[float] = []
         self._stop_requested: bool = False
@@ -338,11 +340,29 @@ class DiscoveryProbe:
                         if drop_start is not None:
                             downtime = time.time() - drop_start
                             self.total_downtime_s += downtime
+                            self.unobserved_gaps_count += 1
+                            elapsed = max(1.0, time.time() - self.started_at)
+                            event_rate = self.events_found / elapsed
+                            self.estimated_missed_events += int(round(event_rate * downtime))
                             self.log_error(
                                 "WS_RECONNECTED",
                                 f"Stream reconnected after {downtime:.2f}s",
                                 downtime_s=downtime,
                             )
+                            if self.db_path:
+                                try:
+                                    from risk_monitor import db
+                                    conn = db.connect(self.db_path)
+                                    db.record_gap_start(
+                                        conn,
+                                        source="websocket_stream",
+                                        start=drop_start,
+                                        end=time.time(),
+                                        reason="WS_RECONNECT",
+                                    )
+                                    conn.close()
+                                except Exception:
+                                    pass
                             drop_start = None
                         consecutive_failures = 0
 

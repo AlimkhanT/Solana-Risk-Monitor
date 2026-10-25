@@ -1880,6 +1880,75 @@ def format_analysis_report(
     return "\n".join(lines)
 
 
+def classify_cohort4_outcome(
+    n_admitted: int,
+    k_drained: int,
+    k_b: int,
+    incomplete_count: int = 0,
+    k_b_incomplete: int = 0,
+) -> dict[str, Any]:
+    """Pre-registered outcome classification matrix for Cohort 4 replication.
+
+    Enforces Amendment 1 provisions:
+    - N < 30 -> INSUFFICIENT_SAMPLE
+    - Primary denominator: all admitted pools (k_b / n_admitted)
+    - Sensitivity analysis: excluding incomplete snapshots
+    - Criterion B conformity ratio (k_b / k_drained):
+      - 100%: REPLICATED_WITHIN_BOUNDS if rate in [0.45, 0.85] else RATE_DRIFT
+      - [90%, 100%): PARTIAL_SUPPORT
+      - < 90%: REPLICATION_REFUTED
+    """
+    if n_admitted < 30:
+        return {
+            "classification": "INSUFFICIENT_SAMPLE",
+            "n_admitted": n_admitted,
+            "k_drained": k_drained,
+            "k_b": k_b,
+            "primary_rate": round(k_b / n_admitted, 4) if n_admitted > 0 else 0.0,
+            "conformity_ratio": round(k_b / k_drained, 4) if k_drained > 0 else 0.0,
+            "sensitivity_rate": 0.0,
+            "n_complete": max(0, n_admitted - incomplete_count),
+            "incomplete_count": incomplete_count,
+            "reason": f"Sample size N={n_admitted} < minimum pre-registered N=30",
+        }
+
+    p4 = k_b / n_admitted
+    conformity = (k_b / k_drained) if k_drained > 0 else 1.0
+
+    # Sensitivity rate excluding incomplete snapshots
+    n_complete = n_admitted - incomplete_count
+    k_complete = k_b - k_b_incomplete
+    p4_sensitivity = (k_complete / n_complete) if n_complete > 0 else 0.0
+
+    if conformity < 0.90:
+        classification = "REPLICATION_REFUTED"
+        reason = f"Criterion B conformity {conformity:.1%} < 90% threshold among drained pools"
+    elif conformity < 1.0:
+        classification = "PARTIAL_SUPPORT"
+        reason = f"Criterion B conformity {conformity:.1%} in [90%, 100%) range"
+    else:
+        # conformity == 1.0
+        if 0.45 <= p4 <= 0.85:
+            classification = "REPLICATED_WITHIN_BOUNDS"
+            reason = f"Rate {p4:.1%} in pre-registered bounds [45%, 85%] with 100% Criterion B conformity"
+        else:
+            classification = "RATE_DRIFT"
+            reason = f"Rate {p4:.1%} outside bounds [45%, 85%] despite 100% Criterion B conformity"
+
+    return {
+        "classification": classification,
+        "n_admitted": n_admitted,
+        "k_drained": k_drained,
+        "k_b": k_b,
+        "primary_rate": round(p4, 4),
+        "conformity_ratio": round(conformity, 4),
+        "sensitivity_rate": round(p4_sensitivity, 4),
+        "n_complete": n_complete,
+        "incomplete_count": incomplete_count,
+        "reason": reason,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Statistical Analysis and Horizon Reduction (Task I / Updated)")
     parser.add_argument("--db", type=Path, default=Path("data/monitor.sqlite3"), help="Path to SQLite database")

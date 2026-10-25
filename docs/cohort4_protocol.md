@@ -1,7 +1,7 @@
 # Protocol: Cohort 4 Confirmatory Replication Study
 
 **Document**: `docs/cohort4_protocol.md`  
-**Status**: PRE-REGISTERED (FROZEN PRIOR TO INTAKE)  
+**Status**: PRE-REGISTERED (AMENDMENT 1 FROZEN PRIOR TO INTAKE)  
 **Target Subject**: Independent out-of-sample replication of Cohort 2 `WITHDRAW_BY_CREATOR` baseline  
 **Parent Protocols**: `docs/protocol.md` (v1), `docs/protocol_v2.md` (v2), `docs/statistics.md` (§9–10)  
 
@@ -24,7 +24,7 @@ The purpose of **Cohort 4** is to conduct a **pre-registered, confirmatory out-o
 ### 2.1 Ingestion Source & Strict Backfill Ban
 - **Intake Source**: Real-time Solana WebSocket connection (`wss://`) listening to account updates and program logs for the Raydium CPMM Fee Collector account:
   ```text
-  DNXgeM9EiiaAbaWvwjgahbMRtQnn Niles...
+  DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8
   ```
 - **Strict Prohibition of RPC Backfill**:
   - Scanning historical transaction signatures via `getSignaturesForAddress` or similar historical methods is **strictly forbidden**.
@@ -64,14 +64,18 @@ To guarantee auditability and eliminate silent drops or synthetic data injection
 7. **`rpc_backfill_events_count`**: Count of events discovered or ingested via RPC signature polling / backfill.
    - **STRICT PROTOCOL REQUIREMENT**: **`rpc_backfill_events_count == 0`**.
    - Any value $> 0$ constitutes a fatal protocol violation and places the entire cohort into **QUARANTINE**.
+8. **`ws_reconnect_count`**: Number of WebSocket reconnect attempts during session.
+9. **`ws_total_downtime_seconds`**: Cumulative stream disconnection duration in seconds.
+10. **`ws_unobserved_gaps_count`**: Number of unobserved stream downtime gaps (each logged to `source_gaps`).
 
 ---
 
 ## 4. Sample Size Target & Observation Window
 
 ### 4.1 Sample Size
-- **Minimum Admitted Pools**: $N_{\min} = 30$ admitted pools.
+- **Minimum Admitted Pools**: $N_{\min} = 30$ admitted pools. If $N_{\text{admitted}} < 30$, result is classified as **`INSUFFICIENT_SAMPLE`**.
 - **Recommended Target Scope**: $N_{\text{target}} \ge 50$ admitted pools.
+- **`--target-batch 50` Scope**: Reaching 50 pools does **not** stop intake before `06:00:00 UTC`. Intake continues admitting eligible pools up to `06:00:00 UTC`.
 
 #### Methodological & Statistical Justification
 - At $N = 30$, assuming $\hat{p} = 0.667$, the Wilson score 95% CI is $[48.8\%, 80.8\%]$ (width $\approx 32.0\%$).
@@ -82,8 +86,14 @@ To guarantee auditability and eliminate silent drops or synthetic data injection
   - Cohort 2 was captured on 2026-10-22 to 2026-10-23 UTC.
   - Cohort 3 (quarantined) occurred on 2026-10-24 UTC.
   - Cohort 4 must be collected on a **new, independent calendar day**: **2026-10-25 UTC** (or 2026-10-25 into 2026-10-26 UTC).
-- **Target UTC Window**:
-  - Scheduled Intake Window: **2026-10-25 18:00:00 UTC to 2026-10-26 06:00:00 UTC** (or until $\ge 50$ pools complete their 60-minute monitoring horizon).
+- **Target UTC Window & Start Tolerance**:
+  - Scheduled Intake Window: **2026-10-25 18:00:00 UTC to 2026-10-26 06:00:00 UTC**.
+  - **Start Tolerance (Допуск старта)**: `session_start_utc <= 2026-10-25T18:05:00Z`. If launch occurs after 18:05:00 UTC, the session does not qualify as Cohort 4, and the window is not shifted.
+  - **Intake Cut-off (Конец окна)**:
+    - After **2026-10-26 06:00:00 UTC**, no new pools are admitted.
+    - Every pool admitted prior to 06:00:00 UTC must be observed for its **full 60-minute monitoring horizon**.
+    - Monitoring and observation steps continue after 06:00:00 UTC until all admitted pools reach horizon completion and label evaluation.
+    - `session_end_utc` is recorded only after the final admitted pool completes its 60-minute horizon.
 
 ---
 
@@ -123,26 +133,29 @@ A pool is classified as exhibiting the `WITHDRAW_BY_CREATOR` drain mechanism if 
 
 ### 6.2 Pre-Registered Rate Decision Bounds
 
-Let $\hat{p}_4 = k_4 / N_4$ be the proportion of admitted pools exhibiting the verified `WITHDRAW_BY_CREATOR` mechanism. The quantitative replication outcome is determined strictly by pre-registered boundaries:
-
-- **`REPLICATED_WITHIN_BOUNDS`**:
-  $$\hat{p}_4 \in [45\%, 85\%]$$
-  *(The observed rate in Cohort 4 is consistent with the Cohort 2 baseline of $66.7\%$ within the pre-registered tolerance band $[45\%, 85\%]$)*.
-
-- **`RATE_DRIFT`**:
-  $$\hat{p}_4 < 45\% \quad \text{or} \quad \hat{p}_4 > 85\%$$
-  *(The rate has experienced meaningful macro drift away from the Cohort 2 baseline)*.
-
+- **Sample Size Condition**:
+  - If $N_4 < 30$, the study outcome is strictly **`INSUFFICIENT_SAMPLE`**.
+- **Primary Denominator**:
+  - All admitted pools ($N_4$): $\hat{p}_4 = k_4 / N_4$.
+- **Sensitivity Analysis (Pre-Specified)**:
+  - Separately calculate replication metrics excluding pools with `incomplete_snapshots` ($N_{4,\text{complete}} = N_4 - N_{\text{incomplete}}$). Both primary and sensitivity rates are reported.
+- **Quantitative Boundaries**:
+  - **`REPLICATED_WITHIN_BOUNDS`**: $\hat{p}_4 \in [45\%, 85\%]$ (consistent with Cohort 2 baseline of $66.7\%$).
+  - **`RATE_DRIFT`**: $\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$ (macro drift from Cohort 2 baseline).
 - **Descriptive Comparison (Fisher's Exact Test & Bootstrap CI)**:
   - Two-sided Fisher's exact test comparing Cohort 2 ($20/30$) vs Cohort 4 ($k_4 / N_4$) and the cluster-bootstrap 95% CI are computed and reported **strictly as descriptive statistical comparisons**, not as pass/fail equivalence gates.
 
 ### 6.3 Pre-Registered Outcome Classification Matrix
 
+Let $k_{\text{drained}}$ be the count of pools exhibiting `RESERVE_DROP_90`, and $k_B$ be the count among them satisfying Criterion B:
+
 | Outcome Classification | Condition | Interpretation |
 |:---|:---|:---|
-| **`REPLICATED_WITHIN_BOUNDS`** | 100% of drained pools meet Criterion B, and $\hat{p}_4 \in [45\%, 85\%]$. | Baseline confirmed: creator withdrawal of dominant burned LP accounts for the vast majority of pool closures at a rate consistent with Cohort 2. |
-| **`RATE_DRIFT`** | 100% of drained pools meet Criterion B, but $\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$. | Mechanism is identical (creator LP withdraw), but the overall occurrence rate shifted due to external market conditions or time-of-day dynamics. |
-| **`REPLICATION_REFUTED`** | Criterion B fails on the observed reserve drops (e.g. drops are caused by external DEX swaps, sandwich exploits, or third-party liquidations without LP burn). | The creator-withdrawal mechanism hypothesis is falsified. |
+| **`INSUFFICIENT_SAMPLE`** | $N_4 < 30$ admitted pools by 06:00:00 UTC. | Inadequate statistical power to test replication. |
+| **`REPLICATED_WITHIN_BOUNDS`** | $k_B / k_{\text{drained}} = 100\%$, and $\hat{p}_4 \in [45\%, 85\%]$. | Baseline confirmed: creator withdrawal of dominant burned LP accounts for all pool drains at a rate consistent with Cohort 2. |
+| **`RATE_DRIFT`** | $k_B / k_{\text{drained}} = 100\%$, but $\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$. | Mechanism is identical (creator LP withdraw), but the overall drain occurrence rate shifted. |
+| **`PARTIAL_SUPPORT`** | $90\% \le k_B / k_{\text{drained}} < 100\%$. | Creator withdrawal remains the dominant mechanism, but secondary drain mechanisms are present. |
+| **`REPLICATION_REFUTED`** | $k_B / k_{\text{drained}} < 90\%$. | The creator-withdrawal mechanism hypothesis is falsified (drops are driven by third-party DEX swaps, sandwich exploits, or non-creator withdrawals). |
 
 ---
 
@@ -161,30 +174,44 @@ To protect methodological integrity and eliminate p-hacking:
 
 ---
 
-## 8. Artifact Verification Protocol (100% Individual JSON Audit)
+## 8. Artifact Verification Protocol & Live LP Persistence
 
-Every admitted pool experiencing a $\ge 90\%$ reserve drop must undergo the exact same independent verification protocol:
+Every admitted pool experiencing a $\ge 90\%$ reserve drop must undergo live artifact verification:
 
 1. **Transaction JSON Persistence**:
    - Raw transaction JSON fetched via RPC `getTransaction(maxSupportedTransactionVersion=0)` and saved under:
      ```text
      data/tx_audit/cohort4/pool_<oid>/withdraw_<signature>.json
      ```
-2. **Automated Verification Script**:
-   - File exists on disk and is non-empty.
-   - Signature is 87 or 88 base58 characters and matches filename prefix.
-   - `meta.logMessages` contains `Instruction: Withdraw` from `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C`.
-   - Fee payer / primary signer (`accountKeys[0]`) matches `observations.pool_creator` exactly ($100\%$).
-   - Both vault balance deltas are negative ($\Delta \text{wSOL} < 0$, $\Delta \text{target} < 0$).
-   - Creator pre-withdraw LP share $\ge 90\%$, and post-withdraw creator LP balance is $0$.
-3. **Audit Artifact**:
-   - All verified results exported to `data/cohort4_drain_verification.csv`.
+2. **Live LP Balance Extraction (Zero Post-Hoc Reconstruction)**:
+   - Extracted live at the moment of event processing:
+     - `creator_lp_pre`: Creator LP token balance immediately before withdrawal.
+     - `creator_lp_post`: Creator LP token balance immediately after withdrawal (must be $0$).
+     - `lp_supply_pre`: Total LP token supply immediately before withdrawal ($\sqrt{\text{wsol\_vault\_pre} \times \text{target\_vault\_pre}}$).
+     - `creator_lp_share_pre`: $\text{creator\_lp\_pre} / \text{lp\_supply\_pre}$ (must be $\ge 90.0\%$).
+     - `lp_burned`: Exactly $\text{creator\_lp\_pre} - \text{creator\_lp\_post}$.
+     - `wsol_delta`: $\Delta \text{wSOL} < 0$.
+     - `target_delta`: $\Delta \text{target} < 0$.
+3. **Immediate Persistence**:
+   - Live values are immediately committed to database table `cohort4_drain_verifications` and exported to `data/cohort4_drain_verification.csv`.
+
+---
+
+## 9. AMENDMENT 1 (2026-10-25, PRE-INTAKE)
+
+Adopted and frozen prior to the start of data collection on 2026-10-25:
+1. **Canonical Fee Account**: Corrected typographical placeholder in §2.1 to canonical `DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8`.
+2. **Window End & Horizon Completion**: After `2026-10-26T06:00:00Z`, no new pools are admitted. Every admitted pool is observed for its full 60-minute horizon. `--target-batch 50` does not stop intake before 06:00:00 UTC.
+3. **Start Tolerance**: `session_start_utc <= 2026-10-25T18:05:00Z`. Launch after this deadline disqualifies the session from Cohort 4 without shifting the window.
+4. **Pre-Data Outcome Taxonomy**: Pre-registered $N < 30 \implies \text{INSUFFICIENT_SAMPLE}$, primary denominator $k_4/N_4$, sensitivity analysis excluding `incomplete_snapshots`, `PARTIAL_SUPPORT` ($90\% \le k_B/k_{\text{drained}} < 100\%$), and `REPLICATION_REFUTED` ($< 90\%$).
+5. **Live LP Persistence**: `creator_lp_pre` and `creator_lp_post` captured live at event time and persisted immediately to CSV and database.
+6. **WebSocket Telemetry**: Persisting `reconnect_count`, `total_downtime_seconds`, and unobserved gap tracking in `source_gaps` and session summary.
 
 ---
 
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before data collection.
+- Protocol frozen before data collection (with Amendment 1).
 - Cohort 4 collection not started.
 - Cohort 2 remains frozen baseline.
 - Cohort 3 remains QUARANTINE.

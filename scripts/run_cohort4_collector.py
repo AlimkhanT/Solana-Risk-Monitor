@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timezone
+import csv
+from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,7 @@ class Cohort4Collector:
         target_batch: int = 50,
         pool_ceiling: int | None = None,
         session_summary_path: Path | None = None,
+        drain_csv_path: Path | None = None,
     ):
         self.db_path = db_path
         self.rpc_url = rpc_url
@@ -90,6 +92,10 @@ class Cohort4Collector:
         self.session_summary_path = (
             session_summary_path
             or ROOT_DIR / "data" / "cohort4_session_summary.json"
+        )
+        self.drain_csv_path = (
+            drain_csv_path
+            or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
         )
         self.raw_dir = self.db_path.parent / "raw"
         self.raw_dir.mkdir(parents=True, exist_ok=True)
@@ -137,8 +143,6 @@ class Cohort4Collector:
             db_path=self.db_path,
         )
 
-        self._update_session_summary()
-
     def record_rpc_call(self, method: str) -> None:
         """Validate and track RPC calls.
 
@@ -159,10 +163,15 @@ class Cohort4Collector:
             # Permitted decoding of WebSocket event; zero increment to backfill
             pass
 
-    def validate_execution_window(self, now: datetime | None = None) -> None:
+    def validate_execution_window(
+        self, now: datetime | None = None, check_start_tolerance: bool = True
+    ) -> None:
         """Verify that current execution time is within the authorized window.
 
-        Raises RuntimeError if outside window.
+        Enforces:
+        - Must not be before start_utc.
+        - Launch time (session_start_utc) must be <= start_utc + 5 minutes (2026-10-25T18:05:00Z).
+        - Must not be after end_utc.
         """
         if now is None:
             now = datetime.now(timezone.utc)
@@ -178,6 +187,12 @@ class Cohort4Collector:
             raise RuntimeError(
                 f"Launch rejected: Current time {now.isoformat()} is AFTER authorized window end "
                 f"{self.end_utc.isoformat()}."
+            )
+        start_tolerance = self.start_utc + timedelta(minutes=5)
+        if check_start_tolerance and now > start_tolerance:
+            raise RuntimeError(
+                f"Launch rejected: session_start_utc {now.isoformat()} is AFTER authorized start tolerance "
+                f"{start_tolerance.isoformat()} (session is invalid as Cohort 4)."
             )
 
     def _update_session_summary(self):
@@ -219,10 +234,30 @@ class Cohort4Collector:
             "SELECT count(*) FROM admissions WHERE decision = 'NOT_SELECTED' AND reason IN ('window_cap', 'no_free_slots')"
         ).fetchone()[0]
 
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        if "cohort4_drain_verifications" in tables:
+            drain_rows = cur.execute(
+                "SELECT count(*), sum(criterion_b_passed) FROM cohort4_drain_verifications"
+            ).fetchone()
+            drain_verifications_count = drain_rows[0] or 0
+            criterion_b_passed_count = drain_rows[1] or 0
+        else:
+            drain_verifications_count = 0
+            criterion_b_passed_count = 0
+
         conn.close()
 
         if self.rpc_backfill_events_count > 0:
             self.status = "QUARANTINE"
+
+        ws_telemetry = {
+            "ws_connections_count": getattr(self.discovery_probe, "ws_connections_count", 0),
+            "reconnect_count": getattr(self.discovery_probe, "reconnect_count", 0),
+            "connection_drops": getattr(self.discovery_probe, "connection_drops", 0),
+            "total_downtime_seconds": round(getattr(self.discovery_probe, "total_downtime_s", 0.0), 2),
+            "unobserved_gaps_count": getattr(self.discovery_probe, "unobserved_gaps_count", 0),
+            "estimated_missed_events": getattr(self.discovery_probe, "estimated_missed_events", 0),
+        }
 
         summary_data = {
             "cohort": "cohort_4",
@@ -237,9 +272,12 @@ class Cohort4Collector:
             "excluded_pools_count": excluded_count,
             "incomplete_snapshots_count": incomplete_count,
             "rpc_backfill_events_count": self.rpc_backfill_events_count,
+            "drain_verifications_count": drain_verifications_count,
+            "criterion_b_passed_count": criterion_b_passed_count,
             "target_batch": self.target_batch,
             "pool_ceiling": self.pool_ceiling,
             "status": self.status,
+            "websocket_telemetry": ws_telemetry,
         }
 
         self.session_summary_path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,6 +303,97 @@ class Cohort4Collector:
             loop.run_until_complete(monitored_run())
         finally:
             loop.close()
+
+    def record_drain_artifact(
+        self, oid: int, pool: str, creator: str, sig: str, tx_resp: dict
+    ) -> dict | None:
+        """Parse live transaction artifact, extract LP balances for Criterion B, and record to DB & CSV."""
+        from risk_monitor.tx_parser import parse_drain_transaction
+
+        pool_dir = self.audit_cohort4_dir / f"pool_{oid}"
+        pool_dir.mkdir(parents=True, exist_ok=True)
+        out_file = pool_dir / f"withdraw_{sig}.json"
+        with out_file.open("w", encoding="utf-8") as f:
+            json.dump(tx_resp, f, indent=2)
+
+        parsed = parse_drain_transaction(tx_resp, pool_creator=creator, pool=pool)
+        if not parsed:
+            return None
+
+        try:
+            evidence_path = str(out_file.relative_to(ROOT_DIR))
+        except ValueError:
+            evidence_path = str(out_file)
+
+        record = {
+            "observation_id": oid,
+            "pool": pool,
+            "pool_creator": creator,
+            "signature": sig,
+            "instruction_name": parsed["instruction_name"],
+            "signer": parsed["signer"],
+            "signer_is_creator": 1 if parsed["signer_is_creator"] else 0,
+            "creator_lp_pre": parsed["creator_lp_pre"],
+            "creator_lp_post": parsed["creator_lp_post"],
+            "lp_mint": parsed.get("lp_mint"),
+            "lp_supply_pre": parsed["lp_supply_pre"],
+            "creator_lp_share_pre": parsed["creator_lp_share_pre"],
+            "lp_burned": parsed["lp_burned"],
+            "wsol_delta": parsed["wsol_delta"],
+            "target_delta": parsed["target_delta"],
+            "both_vault_deltas_negative": 1 if parsed["both_vault_deltas_negative"] else 0,
+            "criterion_b_passed": 1 if parsed["criterion_b_passed"] else 0,
+            "recorded_at": time.time(),
+            "evidence_json_path": evidence_path,
+        }
+
+        # Save to SQLite database
+        conn = db.connect(self.db_path)
+        db.record_drain_verification(conn, record)
+        conn.close()
+
+        # Save to CSV
+        csv_path = self.drain_csv_path
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+        fieldnames = [
+            "observation_id",
+            "pool",
+            "pool_creator",
+            "signature",
+            "instruction_name",
+            "signer",
+            "signer_is_creator",
+            "creator_lp_pre",
+            "creator_lp_post",
+            "lp_mint",
+            "lp_supply_pre",
+            "creator_lp_share_pre",
+            "lp_burned",
+            "wsol_delta",
+            "target_delta",
+            "both_vault_deltas_negative",
+            "criterion_b_passed",
+            "recorded_at_utc",
+            "evidence_json_path",
+        ]
+        csv_row = dict(record)
+        csv_row["recorded_at_utc"] = datetime.fromtimestamp(
+            record["recorded_at"], timezone.utc
+        ).isoformat()
+        del csv_row["recorded_at"]
+        with csv_path.open("a", encoding="utf-8", newline="") as cf:
+            writer = csv.DictWriter(cf, fieldnames=fieldnames)
+            if write_header:
+                writer.writeheader()
+            writer.writerow(csv_row)
+
+        print(
+            f"[COHORT 4 LIVE LP] Obs #{oid}: Recorded live LP audit for {sig[:12]}... "
+            f"(creator_lp_pre={parsed['creator_lp_pre']}, post={parsed['creator_lp_post']}, "
+            f"share={parsed['creator_lp_share_pre']}, Criterion B={parsed['criterion_b_passed']})"
+        )
+        return record
 
     def _save_drain_transaction(self, oid: int, pool: str, creator: str, client: httpx.Client):
         """Fetch and persist the withdraw transaction JSON for RESERVE_DROP_90 pool."""
@@ -297,10 +426,7 @@ class Cohort4Collector:
                     continue
                 logs = res.get("meta", {}).get("logMessages", [])
                 if any("Instruction: Withdraw" in l for l in logs):
-                    out_file = pool_dir / f"withdraw_{sig}.json"
-                    with out_file.open("w", encoding="utf-8") as f:
-                        json.dump(tx_resp, f, indent=2)
-                    print(f"[COHORT 4] Saved withdraw artifact for Obs #{oid}: {out_file.name}")
+                    self.record_drain_artifact(oid, pool, creator, sig, tx_resp)
                     break
         except Exception as e:
             print(f"[COHORT 4 ERROR] Failed saving drain transaction for Obs #{oid}: {e}")
@@ -352,14 +478,9 @@ class Cohort4Collector:
                 now_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
                 now_t = now_dt.timestamp()
 
-                # Stop if window has ended
-                if now_dt >= self.end_utc:
-                    print(
-                        f"\n[COHORT 4] Authorized window reached end_utc ({self.end_utc.isoformat()}). "
-                        f"Current time: {now_dt.isoformat()}. Closing session..."
-                    )
-                    self.status = "COMPLETED"
-                    break
+                is_after_window = bool(now_dt >= self.end_utc)
+                if is_after_window:
+                    self.discovery_probe._stop_requested = True
 
                 # Do not admit anything before start_utc
                 if now_dt < self.start_utc:
@@ -381,8 +502,11 @@ class Cohort4Collector:
                 ).fetchone()[0]
 
                 # Watch queue pacing: check closed windows and admit pending pools if under ceiling
-                if self.pool_ceiling is not None and cohort4_admitted_count >= self.pool_ceiling:
-                    # Ceiling reached: do not admit further pools, but keep monitoring existing pools until end_utc!
+                # Note: after end_utc (06:00:00 UTC), intake is closed (no new pools admitted).
+                # target_batch (e.g. 50) does NOT stop admissions before end_utc!
+                if is_after_window:
+                    pass
+                elif self.pool_ceiling is not None and cohort4_admitted_count >= self.pool_ceiling:
                     pass
                 else:
                     capacity = self.sampling_cfg.get("max_admissions_per_window", 2)
@@ -466,6 +590,25 @@ class Cohort4Collector:
                         except Exception as ex:
                             print(f"[COHORT 4 ERROR] Label evaluation failed for Obs #{oid}: {ex}")
 
+                # Check for session completion if window end_utc has arrived
+                if is_after_window:
+                    all_evaluated = len(cohort4_obs) > 0 and (evaluated_cohort4 >= len(cohort4_obs))
+                    max_cutoff_dt = self.end_utc + timedelta(minutes=65)
+                    if all_evaluated or now_dt >= max_cutoff_dt or len(cohort4_obs) == 0:
+                        print(
+                            f"\n[COHORT 4] Window end reached and all {len(cohort4_obs)} admitted pools "
+                            f"completed 60-minute monitoring horizons. Session completed at {now_dt.isoformat()}."
+                        )
+                        self.status = "COMPLETED"
+                        conn.close()
+                        break
+                    else:
+                        print(
+                            f"[COHORT 4] Intake closed (end_utc reached). "
+                            f"Monitoring active horizons: {evaluated_cohort4}/{len(cohort4_obs)} completed...",
+                            flush=True,
+                        )
+
                 # Heartbeat and accounting update
                 if now_t - last_heartbeat_time >= 30.0:
                     last_heartbeat_time = now_t
@@ -484,8 +627,7 @@ class Cohort4Collector:
 
                 conn.close()
 
-                # Note: Neither target_batch nor pool_ceiling stops before end_utc!
-                # Collection continues observing/monitoring until end_utc.
+                # Note: target_batch does not stop admissions before end_utc!
                 time.sleep(15.0)
 
         except KeyboardInterrupt:

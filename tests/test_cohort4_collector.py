@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -15,8 +16,14 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from risk_monitor import db
+from risk_monitor.discovery import RAYDIUM_POOL_CREATION_FEE_ACCOUNT
+from risk_monitor.tx_parser import parse_drain_transaction
 from scripts.run_cohort4_collector import Cohort4Collector, parse_iso_utc
-from scripts.stats_analysis import load_cohort_data, compute_label_base_rates
+from scripts.stats_analysis import (
+    load_cohort_data,
+    compute_label_base_rates,
+    classify_cohort4_outcome,
+)
 
 
 def _init_test_db(db_file: Path):
@@ -68,7 +75,7 @@ def test_refuse_launch_outside_window(tmp_path: Path):
     assert "AFTER authorized window end" in str(exc_info.value)
 
     # 3. Test inside window succeeds
-    inside_dt = datetime(2026, 10, 25, 20, 0, 0, tzinfo=timezone.utc)
+    inside_dt = datetime(2026, 10, 25, 18, 2, 0, tzinfo=timezone.utc)
     collector.validate_execution_window(now=inside_dt)  # does not raise
 
 
@@ -342,3 +349,252 @@ def test_abort_pre_window_pools_are_excluded():
     drop_90 = next(l for l in base_rates["physical_trajectory_labels"] if l["label"] == "POOL_RESERVE_DROP_90")
     assert drop_90["positive"] == 20
     assert abs(drop_90["rate"] - (20 / 30)) < 1e-6
+
+
+def test_fee_account_single_canonical_address():
+    """Amendment 1 Provision 1: Confirm single canonical fee account across codebase."""
+    expected = "DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8"
+    assert RAYDIUM_POOL_CREATION_FEE_ACCOUNT == expected
+
+    # Verify protocol file contains the canonical address
+    proto_text = (ROOT_DIR / "docs" / "cohort4_protocol.md").read_text(encoding="utf-8")
+    assert expected in proto_text
+    assert "DNXgeM9EiiaAbaWvwjgahbMRtQnn" not in proto_text
+
+
+def test_start_tolerance_enforced(tmp_path: Path):
+    """Amendment 1 Provision 3: session_start_utc <= 18:05:00Z."""
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-25T18:00:00Z",
+        end_utc="2026-10-26T06:00:00Z",
+        session_summary_path=summary_file,
+    )
+
+    # 1. Before 18:00:00 -> rejected
+    before_dt = datetime(2026, 10, 25, 17, 59, 59, tzinfo=timezone.utc)
+    with pytest.raises(RuntimeError) as exc1:
+        collector.validate_execution_window(now=before_dt)
+    assert "BEFORE authorized window start" in str(exc1.value)
+
+    # 2. Within tolerance (18:04:59) -> accepted
+    within_dt = datetime(2026, 10, 25, 18, 4, 59, tzinfo=timezone.utc)
+    collector.validate_execution_window(now=within_dt)  # does not raise
+
+    # 3. After tolerance (18:05:01) -> rejected
+    after_tolerance_dt = datetime(2026, 10, 25, 18, 5, 1, tzinfo=timezone.utc)
+    with pytest.raises(RuntimeError) as exc2:
+        collector.validate_execution_window(now=after_tolerance_dt)
+    assert "AFTER authorized start tolerance" in str(exc2.value)
+
+
+def test_live_event_records_creator_lp_pre_and_post(tmp_path: Path):
+    """Amendment 1 Provision 5: Verify pre- and post-LP values are recorded live for drain events."""
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    csv_file = tmp_path / "cohort4_drain_verification.csv"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-25T18:00:00Z",
+        end_utc="2026-10-26T06:00:00Z",
+        session_summary_path=summary_file,
+        drain_csv_path=csv_file,
+    )
+    collector.audit_cohort4_dir = tmp_path / "tx_audit" / "cohort4"
+
+    # Load actual sample transaction from Cohort 2 audit (Pool 11)
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    with sample_file.open("r", encoding="utf-8") as f:
+        sample_tx = json.load(f)
+
+    # Set up DB observation
+    conn = db.connect(db_file)
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (11, 'target_mint_11', 'pool_addr_11', 1729600000, 3600, 60, '1000000', ?, 'cohort_4_live_websocket')",
+        (actual_creator,),
+    )
+    conn.commit()
+    conn.close()
+
+    # Process live drain artifact
+    sig = "test_withdraw_signature_1234567890123456789012345678901234567890123456789012345678901234567890"
+    rec = collector.record_drain_artifact(
+        oid=11,
+        pool="pool_addr_11",
+        creator=actual_creator,
+        sig=sig,
+        tx_resp=sample_tx,
+    )
+    assert rec is not None
+    assert rec["creator_lp_pre"] == 5044463665576
+    assert rec["creator_lp_post"] == 0
+    assert rec["creator_lp_share_pre"] >= 0.90
+    assert rec["lp_burned"] == 5044463665576
+    assert rec["both_vault_deltas_negative"] == 1
+    assert rec["criterion_b_passed"] == 1
+
+    # Verify persisted in SQLite database
+    conn = db.connect(db_file)
+    db_rows = db.get_drain_verifications(conn)
+    assert len(db_rows) == 1
+    assert db_rows[0]["observation_id"] == 11
+    assert db_rows[0]["creator_lp_pre"] == 5044463665576
+    assert db_rows[0]["creator_lp_post"] == 0
+    assert db_rows[0]["criterion_b_passed"] == 1
+    conn.close()
+
+    # Verify persisted in CSV
+    assert csv_file.exists()
+    with csv_file.open("r", encoding="utf-8") as cf:
+        reader = list(csv.DictReader(cf))
+    matching = [r for r in reader if r["signature"] == sig]
+    assert len(matching) == 1
+    assert int(matching[0]["creator_lp_pre"]) == 5044463665576
+    assert int(matching[0]["creator_lp_post"]) == 0
+    assert matching[0]["criterion_b_passed"] == "1"
+
+
+def test_websocket_telemetry_recording(tmp_path: Path):
+    """Amendment 1 Provision 6: WebSocket telemetry is tracked and recorded to session summary."""
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-25T18:00:00Z",
+        end_utc="2026-10-26T06:00:00Z",
+        session_summary_path=summary_file,
+    )
+
+    # Set mock telemetry counters on probe
+    collector.discovery_probe.reconnect_count = 3
+    collector.discovery_probe.connection_drops = 3
+    collector.discovery_probe.total_downtime_s = 14.5
+    collector.discovery_probe.unobserved_gaps_count = 3
+    collector.discovery_probe.estimated_missed_events = 2
+
+    collector._update_session_summary()
+
+    with summary_file.open("r", encoding="utf-8") as f:
+        summary = json.load(f)
+
+    telemetry = summary.get("websocket_telemetry")
+    assert telemetry is not None
+    assert telemetry["reconnect_count"] == 3
+    assert telemetry["connection_drops"] == 3
+    assert telemetry["total_downtime_seconds"] == 14.5
+    assert telemetry["unobserved_gaps_count"] == 3
+    assert telemetry["estimated_missed_events"] == 2
+
+
+def test_intake_stops_after_end_utc_but_monitoring_continues(tmp_path: Path):
+    """Amendment 1 Provision 2: After end_utc, no new pools admitted, but monitoring continues for full 60 min."""
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-25T18:00:00Z",
+        end_utc="2026-10-26T06:00:00Z",
+        session_summary_path=summary_file,
+    )
+
+    # Insert one admitted pool at 05:50:00 UTC (started_at = 1729921800)
+    # Horizon 3600s closes at 06:50:00 UTC (1729925400)
+    start_t = 1729921800.0
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, cohort_label) "
+        "VALUES (101, 'target_101', 'pool_101', ?, 3600, 60, '1000', 'cohort_4_live_websocket')",
+        (start_t,),
+    )
+    # Add pending watch_queue item to test that intake is blocked after 06:00 UTC
+    conn.execute(
+        "INSERT INTO watch_queue(pool, status, added_at) VALUES ('pool_late_102', 'PENDING', ?)",
+        (start_t,),
+    )
+    conn.commit()
+    conn.close()
+
+    # Time sequence:
+    # 1. 05:59:00 UTC (inside window)
+    # 2. 06:01:00 UTC (after end_utc, horizon not yet closed: 101 still unevaluated)
+    # 3. 06:51:00 UTC (horizon closed, evaluated)
+    times = [
+        "2026-10-25T18:02:00Z", # for validate_execution_window on start
+        "2026-10-26T05:59:00Z",
+        "2026-10-26T06:01:00Z",
+        "2026-10-26T06:51:00Z",
+    ]
+    time_idx = 0
+
+    def mock_now():
+        nonlocal time_idx
+        t = times[min(time_idx, len(times) - 1)]
+        time_idx += 1
+        return t
+
+    collector.run_discovery_thread = lambda: None
+    collector.run(now_func=mock_now)
+
+    # Collector must have completed session
+    assert collector.session_end_utc is not None
+    with summary_file.open("r", encoding="utf-8") as f:
+        summary = json.load(f)
+    assert summary["status"] == "COMPLETED"
+
+    # Verify that late pool was NOT admitted into observations
+    conn = db.connect(db_file)
+    late_obs = conn.execute("SELECT 1 FROM observations WHERE pool = 'pool_late_102'").fetchone()
+    assert late_obs is None
+    conn.close()
+
+
+def test_amendment1_outcome_taxonomy():
+    """Amendment 1 Provision 4: Test pre-data outcome classification and sensitivity rules."""
+    # 1. N < 30 -> INSUFFICIENT_SAMPLE
+    res1 = classify_cohort4_outcome(n_admitted=25, k_drained=18, k_b=18)
+    assert res1["classification"] == "INSUFFICIENT_SAMPLE"
+
+    # 2. N >= 30, conformity 100%, rate in [45%, 85%] -> REPLICATED_WITHIN_BOUNDS
+    res2 = classify_cohort4_outcome(n_admitted=50, k_drained=35, k_b=35)
+    assert res2["classification"] == "REPLICATED_WITHIN_BOUNDS"
+    assert res2["primary_rate"] == 0.70
+    assert res2["conformity_ratio"] == 1.0
+
+    # 3. N >= 30, conformity 100%, rate outside [45%, 85%] -> RATE_DRIFT
+    res3 = classify_cohort4_outcome(n_admitted=50, k_drained=15, k_b=15)
+    assert res3["classification"] == "RATE_DRIFT"
+    assert res3["primary_rate"] == 0.30
+
+    # 4. N >= 30, conformity in [90%, 100%) -> PARTIAL_SUPPORT
+    res4 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=28)
+    assert res4["classification"] == "PARTIAL_SUPPORT"
+    assert res4["conformity_ratio"] == round(28 / 30, 4)
+
+    # 5. N >= 30, conformity < 90% -> REPLICATION_REFUTED
+    res5 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=20)
+    assert res5["classification"] == "REPLICATION_REFUTED"
+    assert res5["conformity_ratio"] == round(20 / 30, 4)
+
+    # 6. Sensitivity calculation excluding incomplete snapshots
+    res6 = classify_cohort4_outcome(
+        n_admitted=50, k_drained=30, k_b=30, incomplete_count=2, k_b_incomplete=1
+    )
+    assert res6["primary_rate"] == 0.60
+    assert res6["sensitivity_rate"] == round(29 / 48, 4)
+    assert res6["n_complete"] == 48

@@ -87,6 +87,32 @@ CREATE TABLE IF NOT EXISTS fee_account_events(
 );
 """
 
+COHORT4_DRAIN_VERIFICATIONS_DDL = """
+CREATE TABLE IF NOT EXISTS cohort4_drain_verifications(
+ id INTEGER PRIMARY KEY,
+ observation_id INTEGER NOT NULL REFERENCES observations(id),
+ pool TEXT NOT NULL,
+ pool_creator TEXT NOT NULL,
+ signature TEXT NOT NULL,
+ instruction_name TEXT NOT NULL,
+ signer TEXT NOT NULL,
+ signer_is_creator INTEGER NOT NULL,
+ creator_lp_pre INTEGER NOT NULL,
+ creator_lp_post INTEGER NOT NULL,
+ lp_mint TEXT,
+ lp_supply_pre INTEGER NOT NULL,
+ creator_lp_share_pre REAL NOT NULL,
+ lp_burned INTEGER NOT NULL,
+ wsol_delta INTEGER NOT NULL,
+ target_delta INTEGER NOT NULL,
+ both_vault_deltas_negative INTEGER NOT NULL,
+ criterion_b_passed INTEGER NOT NULL,
+ recorded_at REAL NOT NULL,
+ evidence_json_path TEXT NOT NULL,
+ UNIQUE(observation_id, signature)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discoveries(
  id INTEGER PRIMARY KEY, mint TEXT NOT NULL, pool TEXT NOT NULL,
@@ -181,11 +207,12 @@ CREATE TABLE IF NOT EXISTS label_results(
 CREATE TABLE IF NOT EXISTS source_gaps(id INTEGER PRIMARY KEY,source TEXT,start REAL,end REAL,reason TEXT);
 CREATE TABLE IF NOT EXISTS usage_counters(day TEXT,provider TEXT,requests INTEGER,
  PRIMARY KEY(day,provider));
-""" + PILOT_QUOTES_DDL + SIMULATIONS_DDL + WATCH_QUEUE_DDL + FEE_ACCOUNT_EVENTS_DDL
+""" + PILOT_QUOTES_DDL + SIMULATIONS_DDL + WATCH_QUEUE_DDL + FEE_ACCOUNT_EVENTS_DDL + COHORT4_DRAIN_VERIFICATIONS_DDL
 
 
 def migrate(c):
     """Upgrade databases created by older versions. CREATE IF NOT EXISTS never alters existing tables."""
+    c.executescript(COHORT4_DRAIN_VERIFICATIONS_DDL)
     _cols = lambda tbl: {r[1] if isinstance(r, tuple) else r['name'] for r in c.execute(f'PRAGMA table_info({tbl})')}
     cols = _cols('label_results')
     if 'coverage_ok' not in cols:
@@ -994,6 +1021,36 @@ def get_funnel_summary(c) -> dict:
         "other_unclassified": other_unclassified,
         "is_closed": is_closed and invariants_ok,
     }
+
+
+def record_drain_verification(conn: sqlite3.Connection, record: dict) -> None:
+    """Record verified live drain event and Criterion B LP balances into DB."""
+    with conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO cohort4_drain_verifications(
+                observation_id, pool, pool_creator, signature, instruction_name,
+                signer, signer_is_creator, creator_lp_pre, creator_lp_post,
+                lp_mint, lp_supply_pre, creator_lp_share_pre, lp_burned,
+                wsol_delta, target_delta, both_vault_deltas_negative,
+                criterion_b_passed, recorded_at, evidence_json_path
+            ) VALUES (
+                :observation_id, :pool, :pool_creator, :signature, :instruction_name,
+                :signer, :signer_is_creator, :creator_lp_pre, :creator_lp_post,
+                :lp_mint, :lp_supply_pre, :creator_lp_share_pre, :lp_burned,
+                :wsol_delta, :target_delta, :both_vault_deltas_negative,
+                :criterion_b_passed, :recorded_at, :evidence_json_path
+            )
+            """,
+            record,
+        )
+
+
+def get_drain_verifications(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Retrieve all recorded drain verifications."""
+    return conn.execute(
+        "SELECT * FROM cohort4_drain_verifications ORDER BY observation_id ASC"
+    ).fetchall()
 
 
 

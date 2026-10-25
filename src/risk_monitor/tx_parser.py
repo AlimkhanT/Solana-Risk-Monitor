@@ -1,6 +1,7 @@
-"""Parser for Solana transactions, specifically Raydium CPMM Initialize instructions."""
+from __future__ import annotations
 
 import hashlib
+import math
 
 RAYDIUM_CPMM_PROGRAM_ID = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
 EXPECTED_INITIALIZE_DISCRIMINATOR = "afaf6d1f0d989bed"
@@ -189,3 +190,113 @@ def extract_initial_reserves_from_tx(tx_data: dict) -> dict | None:
         }
 
     return None
+
+
+def parse_drain_transaction(
+    tx_data: dict, pool_creator: str, pool: str | None = None
+) -> dict | None:
+    """Parse a drain transaction to evaluate Criterion B and extract live LP balances.
+
+    Extracts:
+    - instruction_name: must be 'Withdraw' from Raydium CPMM program
+    - signer: primary signer (accountKeys[0])
+    - signer_is_creator: boolean (signer == pool_creator)
+    - creator_lp_pre: integer LP balance of pool_creator before withdrawal
+    - creator_lp_post: integer LP balance of pool_creator after withdrawal (0 for burn)
+    - lp_supply_pre: integer pre-withdrawal pool LP invariant supply sqrt(wsol_pre * target_pre)
+    - creator_lp_share_pre: float ratio creator_lp_pre / lp_supply_pre (must be >= 0.90)
+    - lp_burned: creator_lp_pre - creator_lp_post
+    - wsol_delta: change in wSOL vault balance (must be < 0)
+    - target_delta: change in target token vault balance (must be < 0)
+    - both_vault_deltas_negative: boolean
+    - criterion_b_passed: boolean (all 6 conditions of Criterion B satisfied)
+    """
+    if not tx_data:
+        return None
+
+    res = tx_data.get("result") or tx_data
+    meta = res.get("meta") or {}
+    if meta.get("err") is not None:
+        return None
+
+    logs = meta.get("logMessages") or []
+    is_withdraw = any("Instruction: Withdraw" in l for l in logs)
+    if not is_withdraw:
+        return None
+
+    tx = res.get("transaction") or {}
+    msg = tx.get("message") or {}
+    raw_keys = msg.get("accountKeys") or []
+    account_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+    signer = account_keys[0] if account_keys else ""
+    signer_is_creator = (signer == pool_creator)
+
+    pre_tokens = meta.get("preTokenBalances") or []
+    post_tokens = meta.get("postTokenBalances") or []
+
+    wsol_pre, wsol_post = 0, 0
+    target_pre, target_post = 0, 0
+    creator_lp_pre, creator_lp_post = 0, 0
+    lp_mint = None
+
+    for b in pre_tokens:
+        mint = b.get("mint")
+        owner = b.get("owner")
+        amt = int(b.get("uiTokenAmount", {}).get("amount") or 0)
+        p_match = [p for p in post_tokens if p.get("accountIndex") == b.get("accountIndex")]
+        p_amt = int(p_match[0].get("uiTokenAmount", {}).get("amount") or 0) if p_match else 0
+
+        if owner == pool_creator:
+            if mint != WSOL_MINT:
+                if p_amt == 0 and amt > 0:
+                    creator_lp_pre = amt
+                    creator_lp_post = p_amt
+                    lp_mint = mint
+        else:
+            if mint == WSOL_MINT:
+                wsol_pre = amt
+                wsol_post = p_amt
+            else:
+                target_pre = amt
+                target_post = p_amt
+
+    wsol_delta = wsol_post - wsol_pre
+    target_delta = target_post - target_pre
+    both_vault_deltas_negative = bool(wsol_delta < 0 and target_delta < 0)
+
+    lp_supply_pre = (
+        math.isqrt(wsol_pre * target_pre)
+        if (wsol_pre > 0 and target_pre > 0)
+        else creator_lp_pre
+    )
+    creator_lp_share_pre = (
+        round(creator_lp_pre / lp_supply_pre, 6) if lp_supply_pre > 0 else 0.0
+    )
+
+    criterion_b_passed = bool(
+        is_withdraw
+        and signer_is_creator
+        and creator_lp_share_pre >= 0.90
+        and creator_lp_post == 0
+        and both_vault_deltas_negative
+    )
+
+    signatures = tx.get("signatures") or []
+    sig = signatures[0] if signatures else ""
+
+    return {
+        "signature": sig,
+        "instruction_name": "Withdraw",
+        "signer": signer,
+        "signer_is_creator": signer_is_creator,
+        "creator_lp_pre": creator_lp_pre,
+        "creator_lp_post": creator_lp_post,
+        "lp_mint": lp_mint,
+        "lp_supply_pre": lp_supply_pre,
+        "creator_lp_share_pre": creator_lp_share_pre,
+        "lp_burned": creator_lp_pre - creator_lp_post,
+        "wsol_delta": wsol_delta,
+        "target_delta": target_delta,
+        "both_vault_deltas_negative": both_vault_deltas_negative,
+        "criterion_b_passed": criterion_b_passed,
+    }
