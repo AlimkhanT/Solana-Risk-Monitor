@@ -129,8 +129,8 @@ def test_session_summary_provenance_recording(tmp_path: Path):
     _init_test_db(db_file)
 
     summary_file = tmp_path / "cohort4_session_summary.json"
-    start_str = "2026-10-25T18:00:00Z"
-    end_str = "2026-10-26T06:00:00Z"
+    start_str = "2026-10-26T18:00:00Z"
+    end_str = "2026-10-27T06:00:00Z"
 
     collector = Cohort4Collector(
         db_path=db_file,
@@ -142,8 +142,10 @@ def test_session_summary_provenance_recording(tmp_path: Path):
         session_summary_path=summary_file,
     )
 
+    collector.session_start_utc = "2026-10-26T18:01:00Z"
+    collector.session_end_utc = "2026-10-27T06:00:00Z"
+    collector.status = "COMPLETED"
     collector._stop_requested.set()
-    collector.session_end_utc = "2026-10-26T06:00:00Z"
     collector._update_session_summary()
 
     assert summary_file.exists()
@@ -152,14 +154,15 @@ def test_session_summary_provenance_recording(tmp_path: Path):
 
     assert data["cohort"] == "cohort_4"
     assert data["intake_mode"] == "LIVE_WEBSOCKET_ONLY"
-    assert data["start_utc"] == "2026-10-25T18:00:00+00:00"
-    assert data["end_utc"] == "2026-10-26T06:00:00+00:00"
-    assert data["session_start_utc"] is not None
-    assert data["session_end_utc"] == "2026-10-26T06:00:00Z"
+    assert data["start_utc"] == "2026-10-26T18:00:00+00:00"
+    assert data["end_utc"] == "2026-10-27T06:00:00+00:00"
+    assert data["session_start_utc"] == "2026-10-26T18:01:00Z"
+    assert data["session_end_utc"] == "2026-10-27T06:00:00Z"
     assert data["rpc_backfill_events_count"] == 0
     assert data["target_batch"] == 50
     assert data["pool_ceiling"] == 60
-    assert data["status"] == "IN_PROGRESS"
+    assert data["status"] == "COMPLETED"
+
 
 
 def test_stop_at_end_utc(tmp_path: Path):
@@ -218,7 +221,7 @@ def test_backfill_call_is_blocked_or_counted(tmp_path: Path):
         session_summary_path=summary_file,
     )
     assert collector.rpc_backfill_events_count == 0
-    assert collector.status == "IN_PROGRESS"
+    assert collector.status in ("NOT_STARTED", "IN_PROGRESS")
 
     # Simulate getSignaturesForAddress backfill call
     with pytest.raises(PermissionError) as exc_info:
@@ -243,8 +246,8 @@ def test_get_transaction_does_not_count_as_backfill(tmp_path: Path):
     _init_test_db(db_file)
 
     summary_file = tmp_path / "cohort4_session_summary.json"
-    start_str = "2026-10-25T18:00:00Z"
-    end_str = "2026-10-26T06:00:00Z"
+    start_str = "2026-10-26T18:00:00Z"
+    end_str = "2026-10-27T06:00:00Z"
 
     collector = Cohort4Collector(
         db_path=db_file,
@@ -262,8 +265,9 @@ def test_get_transaction_does_not_count_as_backfill(tmp_path: Path):
         collector.record_rpc_call("getTransaction", signature=sig)
 
     assert collector.rpc_backfill_events_count == 0
-    assert collector.status == "IN_PROGRESS"
+    assert collector.status in ("NOT_STARTED", "IN_PROGRESS")
     assert not collector._stop_requested.is_set()
+
 
 
 def test_get_transaction_only_after_live_event(tmp_path: Path):
@@ -311,8 +315,9 @@ def test_get_transaction_only_after_live_event(tmp_path: Path):
 
     # 6. Invariant: rpc_backfill_events_count remains exactly 0 throughout
     assert collector.rpc_backfill_events_count == 0
-    assert collector.status == "IN_PROGRESS"
+    assert collector.status in ("NOT_STARTED", "IN_PROGRESS")
     assert not collector._stop_requested.is_set()
+
 
 
 def test_pool_ceiling_does_not_stop_before_end_utc(tmp_path: Path):
@@ -414,7 +419,7 @@ def test_fee_account_single_canonical_address():
 
 
 def test_start_tolerance_enforced(tmp_path: Path):
-    """Amendment 1 Provision 3: session_start_utc <= 18:05:00Z."""
+    """Amendment 2 Provision 3: start tolerance is dynamically computed as start_utc + 5 minutes."""
     db_file = tmp_path / "test_monitor.sqlite3"
     _init_test_db(db_file)
     summary_file = tmp_path / "cohort4_session_summary.json"
@@ -422,26 +427,42 @@ def test_start_tolerance_enforced(tmp_path: Path):
     collector = Cohort4Collector(
         db_path=db_file,
         rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
-        start_utc="2026-10-25T18:00:00Z",
-        end_utc="2026-10-26T06:00:00Z",
+        start_utc="2026-10-26T18:00:00Z",
+        end_utc="2026-10-27T06:00:00Z",
         session_summary_path=summary_file,
     )
 
     # 1. Before 18:00:00 -> rejected
-    before_dt = datetime(2026, 10, 25, 17, 59, 59, tzinfo=timezone.utc)
+    before_dt = datetime(2026, 10, 26, 17, 59, 59, tzinfo=timezone.utc)
     with pytest.raises(RuntimeError) as exc1:
         collector.validate_execution_window(now=before_dt)
     assert "BEFORE authorized window start" in str(exc1.value)
 
     # 2. Within tolerance (18:04:59) -> accepted
-    within_dt = datetime(2026, 10, 25, 18, 4, 59, tzinfo=timezone.utc)
+    within_dt = datetime(2026, 10, 26, 18, 4, 59, tzinfo=timezone.utc)
     collector.validate_execution_window(now=within_dt)  # does not raise
 
     # 3. After tolerance (18:05:01) -> rejected
-    after_tolerance_dt = datetime(2026, 10, 25, 18, 5, 1, tzinfo=timezone.utc)
+    after_tolerance_dt = datetime(2026, 10, 26, 18, 5, 1, tzinfo=timezone.utc)
     with pytest.raises(RuntimeError) as exc2:
         collector.validate_execution_window(now=after_tolerance_dt)
     assert "AFTER authorized start tolerance" in str(exc2.value)
+
+    # 4. Verify start tolerance is strictly dynamic and not hardcoded to any specific date
+    collector_dynamic = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-15T12:00:00Z",
+        end_utc="2026-11-16T00:00:00Z",
+        session_summary_path=summary_file,
+    )
+    # 12:04:30 is <= 12:05:00 -> accepted
+    collector_dynamic.validate_execution_window(now=datetime(2026, 11, 15, 12, 4, 30, tzinfo=timezone.utc))
+    # 12:05:01 is > 12:05:00 -> rejected
+    with pytest.raises(RuntimeError) as exc3:
+        collector_dynamic.validate_execution_window(now=datetime(2026, 11, 15, 12, 5, 1, tzinfo=timezone.utc))
+    assert "AFTER authorized start tolerance" in str(exc3.value)
+
 
 
 def test_live_event_records_creator_lp_pre_and_post(tmp_path: Path):
@@ -670,3 +691,59 @@ def test_amendment1_outcome_taxonomy():
     assert res7["primary_rate"] == 0.0
     assert res7["conformity_ratio"] == 0.0
     assert "механизм не наблюдался" in res7["reason"]
+
+
+def test_preflight_does_not_create_db_rows(tmp_path: Path):
+    """Amendment 2 Provision 4: --preflight connects, subscribes, and creates 0 rows in any DB table."""
+    import unittest.mock
+
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-10-26T18:00:00Z",
+        end_utc="2026-10-27T06:00:00Z",
+        session_summary_path=summary_file,
+    )
+
+    class MockWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+        async def send(self, data):
+            pass
+
+        async def recv(self):
+            return json.dumps({"jsonrpc": "2.0", "result": 11034061, "id": 1})
+
+    with unittest.mock.patch("websockets.connect", return_value=MockWebSocket()):
+        ok = collector.run_preflight(timeout_seconds=2.0)
+    assert ok is True
+
+    # Check all database tables have count == 0
+    conn = db.connect(db_file)
+    cur = conn.cursor()
+    tables = [
+        r[0]
+        for r in cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+    ]
+    assert len(tables) > 0
+    for t in tables:
+        count = cur.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+        assert count == 0, f"Table '{t}' has {count} rows after preflight, expected 0!"
+    conn.close()
+
+    # Verify session summary file was NOT marked IN_PROGRESS by preflight
+    if summary_file.exists():
+        with summary_file.open("r", encoding="utf-8") as f:
+            summary_data = json.load(f)
+        assert summary_data.get("status") != "IN_PROGRESS"
+

@@ -1,7 +1,7 @@
 # Protocol: Cohort 4 Confirmatory Replication Study
 
 **Document**: `docs/cohort4_protocol.md`  
-**Status**: PRE-REGISTERED (AMENDMENT 1 FROZEN PRIOR TO INTAKE)  
+**Status**: PRE-REGISTERED (AMENDMENT 2 FROZEN PRIOR TO INTAKE)  
 **Target Subject**: Independent out-of-sample replication of Cohort 2 `WITHDRAW_BY_CREATOR` baseline  
 **Parent Protocols**: `docs/protocol.md` (v1), `docs/protocol_v2.md` (v2), `docs/statistics.md` (§9–10)  
 
@@ -85,15 +85,17 @@ To guarantee auditability and eliminate silent drops or synthetic data injection
 - **Calendar Day Separation**:
   - Cohort 2 was captured on 2026-10-22 to 2026-10-23 UTC.
   - Cohort 3 (quarantined) occurred on 2026-10-24 UTC.
-  - Cohort 4 must be collected on a **new, independent calendar day**: **2026-10-25 UTC** (or 2026-10-25 into 2026-10-26 UTC).
+  - Attempted collection on 2026-10-25 18:00 UTC aborted with 0 admitted pools, 0 rpc_backfill events (sandbox SSL root CA failure and manual approval delay exceeding the 18:05:00 UTC start tolerance; session declared invalid, window was not shifted).
+  - Cohort 4 is rescheduled to be collected on: **2026-10-26 UTC** (or 2026-10-26 into 2026-10-27 UTC).
 - **Target UTC Window & Start Tolerance**:
-  - Scheduled Intake Window: **2026-10-25 18:00:00 UTC to 2026-10-26 06:00:00 UTC**.
-  - **Start Tolerance (Допуск старта)**: `session_start_utc <= 2026-10-25T18:05:00Z`. If launch occurs after 18:05:00 UTC, the session does not qualify as Cohort 4, and the window is not shifted.
+  - Scheduled Intake Window: **2026-10-26 18:00:00 UTC to 2026-10-27 06:00:00 UTC**.
+  - **Start Tolerance (Допуск старта)**: `session_start_utc <= 2026-10-26T18:05:00Z` (dynamically computed as `start_utc + 5 minutes`). If launch occurs after 18:05:00 UTC, the session does not qualify as Cohort 4, and the window is not shifted.
   - **Intake Cut-off (Конец окна)**:
-    - After **2026-10-26 06:00:00 UTC**, no new pools are admitted.
+    - After **2026-10-27 06:00:00 UTC**, no new pools are admitted.
     - Every pool admitted prior to 06:00:00 UTC must be observed for its **full 60-minute monitoring horizon**.
     - Monitoring and observation steps continue after 06:00:00 UTC until all admitted pools reach horizon completion and label evaluation.
     - `session_end_utc` is recorded only after the final admitted pool completes its 60-minute horizon.
+
 
 ---
 
@@ -237,11 +239,38 @@ Adopted and frozen prior to the start of data collection on 2026-10-25:
 
 ---
 
+## 10. AMENDMENT 2 (2026-10-26, PRE-INTAKE RESCHEDULING & PREFLIGHT)
+
+Adopted and frozen prior to rescheduled data collection:
+1. **Accounting of 2026-10-25 Failed Attempt**:
+   - Admitted pools count: $N_4 = 0$.
+   - RPC backfill events count: $0$.
+   - Cause: Sandbox environment SSL root certificate verification failure during initial WebSocket handshake; manual sandbox bypass approval was granted at 19:45:09 UTC, which exceeded the strict 18:05:00 UTC start tolerance (`start_utc + 5 min`).
+   - In accordance with Amendment 1 Provision 3, launch outside the start tolerance was rejected, the session was invalidated as Cohort 4, no pools were admitted, and the window was not shifted retroactively.
+2. **Rescheduled Intake Window**:
+   - Start: **2026-10-26 18:00:00 UTC**.
+   - End: **2026-10-27 06:00:00 UTC**.
+   - Start tolerance: `session_start_utc <= 2026-10-26T18:05:00Z` (enforced dynamically as `start_utc + 5 minutes`).
+3. **Dynamic Start Tolerance Rule**:
+   - Re-verified across codebase and test suite that start tolerance is dynamically computed as `start_utc + timedelta(minutes=5)` rather than hardcoded to any specific calendar date.
+4. **Introduction of `--preflight` Diagnostic Mode**:
+   - Added `--preflight` diagnostic mode to `scripts/run_cohort4_collector.py` to allow pre-launch connectivity and SSL verification without touching the database or admitting candidate pools.
+   - Preflight connects to WebSocket via SSL using `certifi.where()`, subscribes to both streams (`RAYDIUM_POOL_CREATION_FEE_ACCOUNT` and `RAYDIUM_CPMM_PROGRAM_ID`), awaits at least one message, disconnects cleanly, logs SSL/certifi runtime telemetry, and exits with 0 on success. Zero database writes.
+5. **Invariance of Criteria, Thresholds, and Baseline**:
+   - Reserve drop threshold: $\ge 90.0\%$ (unchanged).
+   - Monitoring horizon: 60 minutes from baseline (unchanged).
+   - Replication bounds: $[45\%, 85\%]$ (unchanged).
+   - Criterion A and Criterion B definitions (unchanged).
+   - Cohort 2 frozen baseline: $20/30$ `WITHDRAW_BY_CREATOR` (unchanged).
+   - Outcome precedence in §6.3 (unchanged).
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before data collection (with Amendment 1).
+- Protocol frozen before data collection (with Amendments 1 & 2).
 - Cohort 4 collection not started.
-- Cohort 2 remains frozen baseline.
+- Cohort 2 remains frozen baseline (20/30 WITHDRAW_BY_CREATOR).
 - Cohort 3 remains QUARANTINE.
 - Any RPC backfill event triggers immediate cohort quarantine.
 - Primary endpoint: proportion of RESERVE_DROP_90 pools
@@ -250,3 +279,4 @@ Adopted and frozen prior to the start of data collection on 2026-10-25:
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
+

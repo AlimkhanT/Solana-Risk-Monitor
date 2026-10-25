@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import ssl
 import sys
 import threading
 import time
@@ -34,7 +35,10 @@ from typing import Any
 
 import certifi
 import httpx
+import websockets
 import yaml
+
+os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -51,7 +55,10 @@ from scripts.discovery_probe import (
     DiscoveryProbe,
     RAYDIUM_POOL_CREATION_FEE_ACCOUNT,
     RAYDIUM_CPMM_PROGRAM_ID,
+    get_ws_url,
+    mask_url,
 )
+
 
 
 def parse_iso_utc(val: str | datetime) -> datetime:
@@ -103,10 +110,10 @@ class Cohort4Collector:
         self.audit_cohort4_dir.mkdir(parents=True, exist_ok=True)
 
         self._stop_requested = threading.Event()
-        self.session_start_utc = datetime.now(timezone.utc).isoformat()
+        self.session_start_utc: str | None = None
         self.session_end_utc: str | None = None
         self.start_time = time.time()
-        self.status = "IN_PROGRESS"
+        self.status = "NOT_STARTED"
 
         # Hard invariant: rpc_backfill_events_count MUST be exactly 0
         self.rpc_backfill_events_count = 0
@@ -199,7 +206,7 @@ class Cohort4Collector:
 
         Enforces:
         - Must not be before start_utc.
-        - Launch time (session_start_utc) must be <= start_utc + 5 minutes (2026-10-25T18:05:00Z).
+        - Launch time (session_start_utc) must be <= start_utc + 5 minutes (dynamic start tolerance).
         - Must not be after end_utc.
         """
         if now is None:
@@ -223,6 +230,100 @@ class Cohort4Collector:
                 f"Launch rejected: session_start_utc {now.isoformat()} is AFTER authorized start tolerance "
                 f"{start_tolerance.isoformat()} (session is invalid as Cohort 4)."
             )
+
+    def run_preflight(self, timeout_seconds: float = 15.0) -> bool:
+        """Run WebSocket connectivity, SSL handshake, and dual-stream subscription preflight.
+
+        - Connects to WebSocket using certifi CA bundle.
+        - Subscribes to both streams:
+          1. Stream B: Fee account stream (RAYDIUM_POOL_CREATION_FEE_ACCOUNT)
+          2. Stream A: CPMM program stream (RAYDIUM_CPMM_PROGRAM_ID)
+        - Receives at least one message from the WebSocket stream.
+        - Disconnects cleanly.
+        - Strictly writes NOTHING to SQLite DB and admits 0 pools.
+        - Outputs Python/SSL/certifi versions and prints PREFLIGHT: OK or PREFLIGHT: FAIL.
+        - Returns True if successful, False otherwise.
+        """
+        return asyncio.run(self._async_preflight(timeout_seconds=timeout_seconds))
+
+    async def _async_preflight(self, timeout_seconds: float = 15.0) -> bool:
+        ws_url = get_ws_url(self.rpc_url)
+        masked_ws = mask_url(ws_url)
+        print("=" * 60)
+        print("COHORT 4 PREFLIGHT CHECK (WEBSOCKET & SSL)")
+        print("=" * 60)
+        print(f"Python:        {sys.version.split()[0]}")
+        print(f"OpenSSL:       {ssl.OPENSSL_VERSION}")
+        print(f"Certifi:       {certifi.__version__} ({certifi.where()})")
+        print(f"WebSocket URL: {masked_ws}")
+        print(f"Stream A (CPMM Program): {RAYDIUM_CPMM_PROGRAM_ID}")
+        print(f"Stream B (Fee Account):  {RAYDIUM_POOL_CREATION_FEE_ACCOUNT}")
+        print("=" * 60)
+
+        ssl_ctx = (
+            ssl.create_default_context(cafile=certifi.where())
+            if ws_url.startswith("wss://")
+            else None
+        )
+
+        sub_fee = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "logsSubscribe",
+            "params": [
+                {"mentions": [RAYDIUM_POOL_CREATION_FEE_ACCOUNT]},
+                {"commitment": "confirmed"},
+            ],
+        }
+        sub_cpmm = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "logsSubscribe",
+            "params": [
+                {"mentions": [RAYDIUM_CPMM_PROGRAM_ID]},
+                {"commitment": "confirmed"},
+            ],
+        }
+
+        try:
+            async with websockets.connect(
+                ws_url,
+                ssl=ssl_ctx,
+                ping_interval=20,
+                ping_timeout=20,
+                close_timeout=5,
+            ) as ws:
+                print(f"[PREFLIGHT] Connected to WebSocket. Subscribing to Stream B ({RAYDIUM_POOL_CREATION_FEE_ACCOUNT})...")
+                await ws.send(json.dumps(sub_fee))
+                print(f"[PREFLIGHT] Subscribing to Stream A ({RAYDIUM_CPMM_PROGRAM_ID})...")
+                await ws.send(json.dumps(sub_cpmm))
+
+                messages_received = 0
+                deadline = time.time() + timeout_seconds
+                while time.time() < deadline:
+                    remaining = max(0.5, deadline - time.time())
+                    try:
+                        msg = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                        messages_received += 1
+                        print(f"[PREFLIGHT] Received live WebSocket message #{messages_received}: {msg[:120]}...")
+                        if messages_received >= 1:
+                            break
+                    except asyncio.TimeoutError:
+                        break
+
+                if messages_received > 0:
+                    print(f"[PREFLIGHT] Verified: received {messages_received} live message(s). Closing connection.")
+                    print("PREFLIGHT: OK")
+                    return True
+                else:
+                    print(f"[PREFLIGHT] Timed out after {timeout_seconds}s waiting for WebSocket message.")
+                    print("PREFLIGHT: FAIL")
+                    return False
+        except Exception as e:
+            print(f"[PREFLIGHT] WebSocket/SSL connection error: {e}")
+            print("PREFLIGHT: FAIL")
+            return False
+
 
     def _update_session_summary(self):
         """Export session provenance accounting to JSON."""
@@ -472,6 +573,9 @@ class Cohort4Collector:
         # 2. Enforce window validation on start
         current_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
         self.validate_execution_window(current_dt)
+        self.session_start_utc = current_dt.isoformat()
+        self.status = "IN_PROGRESS"
+        self._update_session_summary()
 
         print("=" * 70)
         print("COHORT 4 LIVE WEBSOCKET INTAKE & MONITORING DAEMON")
@@ -677,8 +781,9 @@ def main():
     parser = argparse.ArgumentParser(description="Cohort 4 Live WebSocket Collector")
     parser.add_argument("--db", type=Path, default=Path("data/monitor.sqlite3"))
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
-    parser.add_argument("--start-utc", required=True, help="Authorized intake window start ISO UTC")
-    parser.add_argument("--end-utc", required=True, help="Authorized intake window end ISO UTC")
+    parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
+    parser.add_argument("--start-utc", default="2026-10-26T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-10-26T18:00:00Z)")
+    parser.add_argument("--end-utc", default="2026-10-27T06:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-10-27T06:00:00Z)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
     parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
 
@@ -696,10 +801,14 @@ def main():
             target_batch=args.target_batch,
             pool_ceiling=args.pool_ceiling,
         )
+        if args.preflight:
+            ok = collector.run_preflight()
+            sys.exit(0 if ok else 1)
         collector.validate_execution_window()
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)
+
 
     def sig_handler(sig, frame):
         collector._stop_requested.set()
