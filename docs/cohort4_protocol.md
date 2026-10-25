@@ -145,17 +145,36 @@ A pool is classified as exhibiting the `WITHDRAW_BY_CREATOR` drain mechanism if 
 - **Descriptive Comparison (Fisher's Exact Test & Bootstrap CI)**:
   - Two-sided Fisher's exact test comparing Cohort 2 ($20/30$) vs Cohort 4 ($k_4 / N_4$) and the cluster-bootstrap 95% CI are computed and reported **strictly as descriptive statistical comparisons**, not as pass/fail equivalence gates.
 
-### 6.3 Pre-Registered Outcome Classification Matrix
+### 6.3 Pre-Registered Outcome Classification Precedence & Matrix
 
-Let $k_{\text{drained}}$ be the count of pools exhibiting `RESERVE_DROP_90`, and $k_B$ be the count among them satisfying Criterion B:
+Let $N_4$ be the count of admitted pools, $k_{\text{drained}}$ be the count of pools exhibiting `RESERVE_DROP_90`, and $k_B$ be the count among them satisfying all conditions of Criterion B. The replication outcome is determined strictly by the following explicit four-step precedence hierarchy:
 
-| Outcome Classification | Condition | Interpretation |
+1. **Sample Size Pre-Condition**:
+   - If $N_4 < 30$, the outcome is strictly **`INSUFFICIENT_SAMPLE`**.
+
+2. **Independent Mechanism Classification** ($k_B / k_{\text{drained}}$):
+   - **$100\%$**: Механизм подтверждён (`CONFIRMED`);
+   - **$90\% \le k_B / k_{\text{drained}} < 100\%$**: `PARTIAL_SUPPORT`;
+   - **$< 90\%$**: `REPLICATION_REFUTED`.
+
+3. **Independent Rate Classification** ($\hat{p}_4 = k_4 / N_4$):
+   - **$\hat{p}_4 \in [45\%, 85\%]$**: В границах (`WITHIN_BOUNDS`);
+   - **$\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$**: `RATE_DRIFT`.
+
+4. **Primary Outcome Precedence Hierarchy**:
+   - **`REPLICATION_REFUTED` имеет высший приоритет**: If $k_B / k_{\text{drained}} < 90\%$, primary classification is **`REPLICATION_REFUTED`** regardless of rate $\hat{p}_4$.
+   - **`PARTIAL_SUPPORT` имеет приоритет над `RATE_DRIFT`**: If $90\% \le k_B / k_{\text{drained}} < 100\%$, primary classification is **`PARTIAL_SUPPORT`** even if $\hat{p}_4$ drifts outside $[45\%, 85\%]$.
+   - **При $100\%$ критерия B итог определяется только $\hat{p}_4$**:
+     - $\hat{p}_4 \in [45\%, 85\%] \implies \mathbf{REPLICATED\_WITHIN\_BOUNDS}$;
+     - $\hat{p}_4 \notin [45\%, 85\%] \implies \mathbf{RATE\_DRIFT}$.
+
+| Primary Classification | Precedence & Condition | Methodological Interpretation |
 |:---|:---|:---|
-| **`INSUFFICIENT_SAMPLE`** | $N_4 < 30$ admitted pools by 06:00:00 UTC. | Inadequate statistical power to test replication. |
-| **`REPLICATED_WITHIN_BOUNDS`** | $k_B / k_{\text{drained}} = 100\%$, and $\hat{p}_4 \in [45\%, 85\%]$. | Baseline confirmed: creator withdrawal of dominant burned LP accounts for all pool drains at a rate consistent with Cohort 2. |
-| **`RATE_DRIFT`** | $k_B / k_{\text{drained}} = 100\%$, but $\hat{p}_4 < 45\%$ or $\hat{p}_4 > 85\%$. | Mechanism is identical (creator LP withdraw), but the overall drain occurrence rate shifted. |
-| **`PARTIAL_SUPPORT`** | $90\% \le k_B / k_{\text{drained}} < 100\%$. | Creator withdrawal remains the dominant mechanism, but secondary drain mechanisms are present. |
-| **`REPLICATION_REFUTED`** | $k_B / k_{\text{drained}} < 90\%$. | The creator-withdrawal mechanism hypothesis is falsified (drops are driven by third-party DEX swaps, sandwich exploits, or non-creator withdrawals). |
+| **`INSUFFICIENT_SAMPLE`** | $N_4 < 30$ | Sample size too small to evaluate replication. |
+| **`REPLICATION_REFUTED`** | $k_B / k_{\text{drained}} < 90\%$ *(Highest Priority)* | Mechanistic hypothesis refuted regardless of macro rate. |
+| **`PARTIAL_SUPPORT`** | $90\% \le k_B / k_{\text{drained}} < 100\%$ *(Precedes RATE_DRIFT)* | Dominant creator drain confirmed with secondary leakage. |
+| **`RATE_DRIFT`** | $k_B / k_{\text{drained}} = 100\%$ and $\hat{p}_4 \notin [45\%, 85\%]$ | 100% mechanistic confirmation, but macro rate shifted. |
+| **`REPLICATED_WITHIN_BOUNDS`** | $k_B / k_{\text{drained}} = 100\%$ and $\hat{p}_4 \in [45\%, 85\%]$ | Full replication: identical mechanism and consistent rate. |
 
 ---
 

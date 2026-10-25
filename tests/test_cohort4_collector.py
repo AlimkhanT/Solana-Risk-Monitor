@@ -255,10 +255,55 @@ def test_get_transaction_does_not_count_as_backfill(tmp_path: Path):
     )
     assert collector.rpc_backfill_events_count == 0
 
+    # Notify collector of live event arrival
+    collector.record_live_event()
+
     # Simulate multiple getTransaction calls for live WebSocket events
     for _ in range(5):
         collector.record_rpc_call("getTransaction")
 
+    assert collector.rpc_backfill_events_count == 0
+    assert collector.status == "IN_PROGRESS"
+    assert not collector._stop_requested.is_set()
+
+
+def test_get_transaction_only_after_live_event(tmp_path: Path):
+    """Verify getTransaction without preceding live WebSocket event is forbidden,
+    permitted after live event, and rpc_backfill_events_count remains 0 throughout."""
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-25T18:00:00Z",
+        end_utc="2026-10-26T06:00:00Z",
+        session_summary_path=summary_file,
+    )
+    assert collector.rpc_backfill_events_count == 0
+
+    # 1. getTransaction without preceding live WebSocket event is strictly forbidden
+    with pytest.raises(PermissionError) as exc_info1:
+        collector.record_rpc_call("getTransaction")
+    assert "without a preceding live WebSocket event" in str(exc_info1.value)
+    assert collector.rpc_backfill_events_count == 0
+
+    # 2. getTransaction for unknown signature without event is also forbidden
+    with pytest.raises(PermissionError) as exc_info2:
+        collector.record_rpc_call("getTransaction", signature="unknown_sig_without_event")
+    assert "without a preceding live WebSocket event" in str(exc_info2.value)
+    assert collector.rpc_backfill_events_count == 0
+
+    # 3. getTransaction after live WebSocket event is permitted
+    test_sig = "5wJv123456789012345678901234567890123456789012345678901234567890"
+    collector.record_live_event(test_sig)
+    collector.record_rpc_call("getTransaction", signature=test_sig)  # permitted, does not raise
+
+    # 4. Generic permitted decoding after live event arrival
+    collector.record_rpc_call("getTransaction", has_live_event=True)
+
+    # 5. Invariant: rpc_backfill_events_count remains exactly 0 throughout
     assert collector.rpc_backfill_events_count == 0
     assert collector.status == "IN_PROGRESS"
     assert not collector._stop_requested.is_set()
@@ -584,12 +629,24 @@ def test_amendment1_outcome_taxonomy():
     # 4. N >= 30, conformity in [90%, 100%) -> PARTIAL_SUPPORT
     res4 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=28)
     assert res4["classification"] == "PARTIAL_SUPPORT"
+    assert res4["mechanism_status"] == "PARTIAL_SUPPORT"
+    assert res4["rate_status"] == "WITHIN_BOUNDS"
     assert res4["conformity_ratio"] == round(28 / 30, 4)
 
-    # 5. N >= 30, conformity < 90% -> REPLICATION_REFUTED
-    res5 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=20)
+    # Precedence: PARTIAL_SUPPORT has precedence over RATE_DRIFT
+    # Even if p4 = 18/50 = 36% (outside [45%, 85%]), 90% conformity yields PARTIAL_SUPPORT
+    res_partial_drift = classify_cohort4_outcome(n_admitted=50, k_drained=20, k_b=18)
+    assert res_partial_drift["mechanism_status"] == "PARTIAL_SUPPORT"
+    assert res_partial_drift["rate_status"] == "RATE_DRIFT"
+    assert res_partial_drift["classification"] == "PARTIAL_SUPPORT"
+
+    # 5. N >= 30, conformity < 90% -> REPLICATION_REFUTED (Highest Priority)
+    # Even if p4 = 25/50 = 50% is WITHIN_BOUNDS, conformity 25/30 = 83.3% < 90% refutes
+    res5 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=25)
+    assert res5["mechanism_status"] == "REPLICATION_REFUTED"
+    assert res5["rate_status"] == "WITHIN_BOUNDS"
     assert res5["classification"] == "REPLICATION_REFUTED"
-    assert res5["conformity_ratio"] == round(20 / 30, 4)
+    assert res5["conformity_ratio"] == round(25 / 30, 4)
 
     # 6. Sensitivity calculation excluding incomplete snapshots
     res6 = classify_cohort4_outcome(

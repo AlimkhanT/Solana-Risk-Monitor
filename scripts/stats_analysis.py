@@ -1920,15 +1920,32 @@ def classify_cohort4_outcome(
     k_complete = k_b - k_b_incomplete
     p4_sensitivity = (k_complete / n_complete) if n_complete > 0 else 0.0
 
+    # Step 2: Independent mechanism classification
     if conformity < 0.90:
-        classification = "REPLICATION_REFUTED"
-        reason = f"Criterion B conformity {conformity:.1%} < 90% threshold among drained pools"
+        mechanism_status = "REPLICATION_REFUTED"
     elif conformity < 1.0:
-        classification = "PARTIAL_SUPPORT"
-        reason = f"Criterion B conformity {conformity:.1%} in [90%, 100%) range"
+        mechanism_status = "PARTIAL_SUPPORT"
     else:
-        # conformity == 1.0
-        if 0.45 <= p4 <= 0.85:
+        mechanism_status = "CONFIRMED"
+
+    # Step 3: Independent rate classification
+    if 0.45 <= p4 <= 0.85:
+        rate_status = "WITHIN_BOUNDS"
+    else:
+        rate_status = "RATE_DRIFT"
+
+    # Step 4: Primary outcome precedence hierarchy
+    # 1. REPLICATION_REFUTED has highest priority
+    # 2. PARTIAL_SUPPORT has precedence over RATE_DRIFT
+    # 3. At 100% Criterion B, primary outcome determined solely by rate
+    if mechanism_status == "REPLICATION_REFUTED":
+        classification = "REPLICATION_REFUTED"
+        reason = f"Criterion B conformity {conformity:.1%} < 90% threshold among drained pools (highest priority refute)"
+    elif mechanism_status == "PARTIAL_SUPPORT":
+        classification = "PARTIAL_SUPPORT"
+        reason = f"Criterion B conformity {conformity:.1%} in [90%, 100%) range (precedes rate drift)"
+    else:
+        if rate_status == "WITHIN_BOUNDS":
             classification = "REPLICATED_WITHIN_BOUNDS"
             reason = f"Rate {p4:.1%} in pre-registered bounds [45%, 85%] with 100% Criterion B conformity"
         else:
@@ -1937,6 +1954,8 @@ def classify_cohort4_outcome(
 
     return {
         "classification": classification,
+        "mechanism_status": mechanism_status,
+        "rate_status": rate_status,
         "n_admitted": n_admitted,
         "k_drained": k_drained,
         "k_b": k_b,

@@ -111,6 +111,10 @@ class Cohort4Collector:
         # Hard invariant: rpc_backfill_events_count MUST be exactly 0
         self.rpc_backfill_events_count = 0
 
+        # Live WebSocket event tracking
+        self.live_signatures: set[str] = set()
+        self._has_live_event: bool = False
+
         # Load configs
         self.config_dir = ROOT_DIR / "config"
         with (self.config_dir / "scope_v1.yaml").open("r", encoding="utf-8") as f:
@@ -143,12 +147,25 @@ class Cohort4Collector:
             db_path=self.db_path,
         )
 
-    def record_rpc_call(self, method: str) -> None:
+    def record_live_event(self, signature: str | None = None) -> None:
+        """Record the arrival of an event from the live WebSocket intake stream."""
+        self._has_live_event = True
+        if signature:
+            self.live_signatures.add(signature)
+
+    def record_rpc_call(
+        self,
+        method: str,
+        signature: str | None = None,
+        has_live_event: bool | None = None,
+    ) -> None:
         """Validate and track RPC calls.
 
-        - getTransaction is permitted for decoding incoming WebSocket events (backfill remains 0).
         - getSignaturesForAddress constitutes backfill:
           increments rpc_backfill_events_count, transitions session to QUARANTINE, and halts.
+        - getTransaction is permitted ONLY after a live WebSocket event has been received.
+          Calling getTransaction without a preceding live WebSocket event is strictly prohibited (PermissionError).
+          rpc_backfill_events_count remains exactly 0 (decoding live event is not backfill).
         """
         if method == "getSignaturesForAddress":
             self.rpc_backfill_events_count += 1
@@ -160,7 +177,20 @@ class Cohort4Collector:
                 "Session immediately transitioned to QUARANTINE and halted."
             )
         elif method == "getTransaction":
-            # Permitted decoding of WebSocket event; zero increment to backfill
+            is_permitted = False
+            if has_live_event is True:
+                is_permitted = True
+            elif signature and signature in self.live_signatures:
+                is_permitted = True
+            elif self._has_live_event:
+                is_permitted = True
+
+            if not is_permitted:
+                raise PermissionError(
+                    "getTransaction is forbidden without a preceding live WebSocket event! "
+                    "Only transactions triggered by live WebSocket log/mention notifications may be requested."
+                )
+            # Permitted decoding of live WebSocket event; zero increment to backfill
             pass
 
     def validate_execution_window(
