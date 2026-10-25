@@ -36,3 +36,7 @@
 {"utc_time": "2026-10-23T01:46:31.980057+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #14, backoff 30.0s)", "downtime_s": 510.47}
 {"utc_time": "2026-10-23T01:47:31.272307+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #15, backoff 30.0s)", "downtime_s": 569.76}
 {"utc_time": "2026-10-23T01:48:01.770647+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 600.26s", "downtime_s": 600.26}
+{"utc_time": "2026-10-24T21:05:50.196109+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-24T21:05:53.039082+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.84s", "downtime_s": 2.84}
+{"utc_time": "2026-10-25T07:31:18.401001+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-25T07:31:21.056316+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.66s", "downtime_s": 2.66}

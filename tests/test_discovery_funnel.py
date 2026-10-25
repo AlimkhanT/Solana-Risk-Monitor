@@ -498,7 +498,7 @@ def test_recovered_migration_flag():
     rows = conn.execute(
         """SELECT signature, event_source_type, recovered_from, original_raw_event,
                   has_initialize_with_permission, discriminator, inner_discriminator
-           FROM fee_account_events WHERE is_migration = 1"""
+           FROM fee_account_events WHERE is_migration = 1 AND event_source_type = 'RECOVERED_HISTORICAL_EVENT'"""
     ).fetchall()
     conn.close()
 

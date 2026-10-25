@@ -2,7 +2,9 @@
   "cohort": "cohort_4",
   "protocol_file": "docs/cohort4_protocol.md",
   "intake_mode": "LIVE_WEBSOCKET_ONLY",
-  "session_start_utc": "2026-10-24T20:20:34.654383+00:00",
+  "start_utc": "2026-10-26T18:00:00+00:00",
+  "end_utc": "2026-10-27T06:00:00+00:00",
+  "session_start_utc": "2026-10-25T10:06:35.014015+00:00",
   "session_end_utc": null,
   "admitted_pools_count": 0,
   "rejected_pools_count": 0,
@@ -10,5 +12,6 @@
   "incomplete_snapshots_count": 0,
   "rpc_backfill_events_count": 0,
   "target_batch": 50,
+  "pool_ceiling": null,
   "status": "IN_PROGRESS"
 }

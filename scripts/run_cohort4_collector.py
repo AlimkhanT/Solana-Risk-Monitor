@@ -8,7 +8,13 @@ Strictly implements docs/cohort4_protocol.md:
 4. Watch queue paces max 2 pools per closed minute window via admit_window.
 5. Minute-by-minute checks for 60 minutes from baseline.
 6. For RESERVE_DROP_90 pools, extracts and persists withdraw transaction JSON in data/tx_audit/cohort4/pool_<oid>/withdraw_<sig>.json.
-7. Logs session provenance: session_start_utc, session_end_utc, admitted_pools_count, rejected_pools_count, excluded_pools_count, incomplete_snapshots_count, rpc_backfill_events_count.
+7. Window enforcement: --start-utc and --end-utc.
+   - Refuses launch outside window (exits with error).
+   - Admits nothing before start-utc.
+   - Stops and closes session after end-utc.
+   - target-batch does not stop collection before end-utc.
+   - pool-ceiling caps new admissions without stopping the session before end-utc.
+8. Logs session provenance: session_start_utc, session_end_utc, start_utc, end_utc, admitted_pools_count, rejected_pools_count, excluded_pools_count, incomplete_snapshots_count, rpc_backfill_events_count, pool_ceiling.
 """
 
 from __future__ import annotations
@@ -47,17 +53,40 @@ from scripts.discovery_probe import (
 )
 
 
+def parse_iso_utc(val: str | datetime) -> datetime:
+    """Parse ISO-8601 string into a timezone-aware UTC datetime."""
+    if isinstance(val, datetime):
+        dt = val
+    else:
+        clean_val = val.strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(clean_val)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt
+
+
 class Cohort4Collector:
     def __init__(
         self,
         db_path: Path,
         rpc_url: str,
+        start_utc: str | datetime,
+        end_utc: str | datetime,
         target_batch: int = 50,
+        pool_ceiling: int | None = None,
         session_summary_path: Path | None = None,
     ):
         self.db_path = db_path
         self.rpc_url = rpc_url
+        self.start_utc = parse_iso_utc(start_utc)
+        self.end_utc = parse_iso_utc(end_utc)
+        if self.end_utc <= self.start_utc:
+            raise ValueError(f"end_utc ({self.end_utc}) must be strictly after start_utc ({self.start_utc})")
+
         self.target_batch = target_batch
+        self.pool_ceiling = pool_ceiling
         self.session_summary_path = (
             session_summary_path
             or ROOT_DIR / "data" / "cohort4_session_summary.json"
@@ -71,6 +100,7 @@ class Cohort4Collector:
         self.session_start_utc = datetime.now(timezone.utc).isoformat()
         self.session_end_utc: str | None = None
         self.start_time = time.time()
+        self.status = "IN_PROGRESS"
 
         # Hard invariant: rpc_backfill_events_count MUST be exactly 0
         self.rpc_backfill_events_count = 0
@@ -101,13 +131,54 @@ class Cohort4Collector:
         self.discovery_probe = DiscoveryProbe(
             rpc_url=self.rpc_url,
             output_dir=ROOT_DIR / "data_test" / "discovery",
-            target_events=self.target_batch,
-            max_duration_seconds=86400,  # up to 24h
+            target_events=self.pool_ceiling or self.target_batch,
+            max_duration_seconds=int((self.end_utc - self.start_utc).total_seconds()) + 3600,
             filter_fee_account=True,
             db_path=self.db_path,
         )
 
         self._update_session_summary()
+
+    def record_rpc_call(self, method: str) -> None:
+        """Validate and track RPC calls.
+
+        - getTransaction is permitted for decoding incoming WebSocket events (backfill remains 0).
+        - getSignaturesForAddress constitutes backfill:
+          increments rpc_backfill_events_count, transitions session to QUARANTINE, and halts.
+        """
+        if method == "getSignaturesForAddress":
+            self.rpc_backfill_events_count += 1
+            self.status = "QUARANTINE"
+            self._stop_requested.set()
+            self._update_session_summary()
+            raise PermissionError(
+                f"Unauthorized RPC backfill method '{method}' called! "
+                "Session immediately transitioned to QUARANTINE and halted."
+            )
+        elif method == "getTransaction":
+            # Permitted decoding of WebSocket event; zero increment to backfill
+            pass
+
+    def validate_execution_window(self, now: datetime | None = None) -> None:
+        """Verify that current execution time is within the authorized window.
+
+        Raises RuntimeError if outside window.
+        """
+        if now is None:
+            now = datetime.now(timezone.utc)
+        else:
+            now = parse_iso_utc(now)
+
+        if now < self.start_utc:
+            raise RuntimeError(
+                f"Launch rejected: Current time {now.isoformat()} is BEFORE authorized window start "
+                f"{self.start_utc.isoformat()}."
+            )
+        if now >= self.end_utc:
+            raise RuntimeError(
+                f"Launch rejected: Current time {now.isoformat()} is AFTER authorized window end "
+                f"{self.end_utc.isoformat()}."
+            )
 
     def _update_session_summary(self):
         """Export session provenance accounting to JSON."""
@@ -150,10 +221,15 @@ class Cohort4Collector:
 
         conn.close()
 
+        if self.rpc_backfill_events_count > 0:
+            self.status = "QUARANTINE"
+
         summary_data = {
             "cohort": "cohort_4",
             "protocol_file": "docs/cohort4_protocol.md",
             "intake_mode": "LIVE_WEBSOCKET_ONLY",
+            "start_utc": self.start_utc.isoformat(),
+            "end_utc": self.end_utc.isoformat(),
             "session_start_utc": self.session_start_utc,
             "session_end_utc": self.session_end_utc,
             "admitted_pools_count": admitted_count,
@@ -162,7 +238,8 @@ class Cohort4Collector:
             "incomplete_snapshots_count": incomplete_count,
             "rpc_backfill_events_count": self.rpc_backfill_events_count,
             "target_batch": self.target_batch,
-            "status": "IN_PROGRESS" if self.session_end_utc is None else "COMPLETED",
+            "pool_ceiling": self.pool_ceiling,
+            "status": self.status,
         }
 
         self.session_summary_path.parent.mkdir(parents=True, exist_ok=True)
@@ -197,7 +274,7 @@ class Cohort4Collector:
         if existing:
             return
 
-        # Fetch recent transactions for pool
+        # Fetch recent transaction for pool
         try:
             payload = {
                 "jsonrpc": "2.0",
@@ -228,20 +305,30 @@ class Cohort4Collector:
         except Exception as e:
             print(f"[COHORT 4 ERROR] Failed saving drain transaction for Obs #{oid}: {e}")
 
-    def run(self):
-        """Main runner loop."""
-        assert self.rpc_backfill_events_count == 0, "RPC backfill count MUST be exactly 0!"
+    def run(self, now_func=None):
+        """Main runner loop with strict window enforcement."""
+        # 1. Enforce zero backfill invariant
+        if self.rpc_backfill_events_count > 0:
+            self.status = "QUARANTINE"
+            self._stop_requested.set()
+            self._update_session_summary()
+            raise AssertionError("rpc_backfill_events_count > 0: Session placed in QUARANTINE!")
+
+        # 2. Enforce window validation on start
+        current_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
+        self.validate_execution_window(current_dt)
 
         print("=" * 70)
         print("COHORT 4 LIVE WEBSOCKET INTAKE & MONITORING DAEMON")
         print("=" * 70)
+        print(f"Authorized Window: {self.start_utc.isoformat()} .. {self.end_utc.isoformat()}")
         print(f"Session Start UTC: {self.session_start_utc}")
         print(f"Intake Source:     WebSocket wss:// ({RAYDIUM_POOL_CREATION_FEE_ACCOUNT})")
-        print(f"Target Batch:      {self.target_batch} pools (min 30, target 50+)")
+        print(f"Target Batch:      {self.target_batch} pools (ceiling: {self.pool_ceiling or 'None'})")
         print(f"RPC Backfill Count: {self.rpc_backfill_events_count} (ZERO BACKFILL POLICY)")
         print("=" * 70)
 
-        # 1. Start discovery background thread
+        # 3. Start discovery background thread
         disco_thread = threading.Thread(target=self.run_discovery_thread, daemon=True)
         disco_thread.start()
 
@@ -257,9 +344,29 @@ class Cohort4Collector:
 
         try:
             while not self._stop_requested.is_set():
-                now_t = time.time()
-                curr_min_window = int(now_t // 60) * 60
+                if self.rpc_backfill_events_count > 0:
+                    self.status = "QUARANTINE"
+                    print("\n[ALERT] rpc_backfill_events_count > 0! Halting session and entering QUARANTINE.")
+                    break
 
+                now_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
+                now_t = now_dt.timestamp()
+
+                # Stop if window has ended
+                if now_dt >= self.end_utc:
+                    print(
+                        f"\n[COHORT 4] Authorized window reached end_utc ({self.end_utc.isoformat()}). "
+                        f"Current time: {now_dt.isoformat()}. Closing session..."
+                    )
+                    self.status = "COMPLETED"
+                    break
+
+                # Do not admit anything before start_utc
+                if now_dt < self.start_utc:
+                    time.sleep(5.0)
+                    continue
+
+                curr_min_window = int(now_t // 60) * 60
                 conn = db.connect(self.db_path)
 
                 # Tag any untagged observations as cohort_4_live_websocket
@@ -268,32 +375,40 @@ class Cohort4Collector:
                 )
                 conn.commit()
 
-                # Watch queue pacing: check closed windows and admit pending pools
-                capacity = self.sampling_cfg.get("max_admissions_per_window", 2)
-                pending_queue = db.get_pending_watch_queue(conn, limit=capacity)
+                # Check current admitted count for cohort 4
+                cohort4_admitted_count = conn.execute(
+                    "SELECT count(*) FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+                ).fetchone()[0]
 
-                if pending_queue and curr_min_window > last_admit_window_start:
-                    prev_closed_window = curr_min_window - 60
-                    pools_to_admit = [q["pool"] for q in pending_queue]
-                    print(f"\n[COHORT 4] Window {prev_closed_window}: Admitting up to {len(pools_to_admit)} pools from watch_queue...")
-                    try:
-                        watch_pools(
-                            conn=conn,
-                            pool_addresses=pools_to_admit,
-                            cfg={"sampling": self.sampling_cfg, "scope": self.scope_cfg},
-                            as_of=prev_closed_window + 60,
-                            rpc_client=rpc_client,
-                            wait_for_window=False,
-                            legacy=False,
-                        )
-                        last_admit_window_start = curr_min_window
-                        # Tag newly created observations immediately
-                        conn.execute(
-                            "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"
-                        )
-                        conn.commit()
-                    except Exception as e:
-                        print(f"[COHORT 4 ERROR] Admission failed: {e}")
+                # Watch queue pacing: check closed windows and admit pending pools if under ceiling
+                if self.pool_ceiling is not None and cohort4_admitted_count >= self.pool_ceiling:
+                    # Ceiling reached: do not admit further pools, but keep monitoring existing pools until end_utc!
+                    pass
+                else:
+                    capacity = self.sampling_cfg.get("max_admissions_per_window", 2)
+                    pending_queue = db.get_pending_watch_queue(conn, limit=capacity)
+
+                    if pending_queue and curr_min_window > last_admit_window_start:
+                        prev_closed_window = curr_min_window - 60
+                        pools_to_admit = [q["pool"] for q in pending_queue]
+                        print(f"\n[COHORT 4] Window {prev_closed_window}: Admitting up to {len(pools_to_admit)} pools from watch_queue...")
+                        try:
+                            watch_pools(
+                                conn=conn,
+                                pool_addresses=pools_to_admit,
+                                cfg={"sampling": self.sampling_cfg, "scope": self.scope_cfg},
+                                as_of=prev_closed_window + 60,
+                                rpc_client=rpc_client,
+                                wait_for_window=False,
+                                legacy=False,
+                            )
+                            last_admit_window_start = curr_min_window
+                            conn.execute(
+                                "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"
+                            )
+                            conn.commit()
+                        except Exception as e:
+                            print(f"[COHORT 4 ERROR] Admission failed: {e}")
 
                 # Execute due scheduled observation checks
                 try:
@@ -360,8 +475,8 @@ class Cohort4Collector:
                     print(
                         f"[COHORT 4 HEARTBEAT {datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC] "
                         f"WS Events: {self.discovery_probe.events_found} | "
-                        f"Admitted: {len(cohort4_obs)}/{self.target_batch} | "
-                        f"Evaluated: {evaluated_cohort4} | "
+                        f"Admitted: {len(cohort4_obs)} | "
+                        f"Evaluated: {evaluated_cohort4} (target: {self.target_batch}) | "
                         f"Backfill: {self.rpc_backfill_events_count} | "
                         f"Uptime: {uptime_min}m{uptime_sec:02d}s",
                         flush=True,
@@ -369,11 +484,8 @@ class Cohort4Collector:
 
                 conn.close()
 
-                # Completion check
-                if evaluated_cohort4 >= self.target_batch:
-                    print(f"\n[COHORT 4] Target batch of {self.target_batch} pools completed!")
-                    break
-
+                # Note: Neither target_batch nor pool_ceiling stops before end_utc!
+                # Collection continues observing/monitoring until end_utc.
                 time.sleep(15.0)
 
         except KeyboardInterrupt:
@@ -382,9 +494,11 @@ class Cohort4Collector:
             self._stop_requested.set()
             self.discovery_probe._stop_requested = True
             self.session_end_utc = datetime.now(timezone.utc).isoformat()
+            if self.rpc_backfill_events_count > 0:
+                self.status = "QUARANTINE"
             self._update_session_summary()
             http_client.close()
-            print(f"[COHORT 4] Collector stopped at {self.session_end_utc}.")
+            print(f"[COHORT 4] Collector stopped at {self.session_end_utc} with status {self.status}.")
 
 
 def main():
@@ -392,18 +506,29 @@ def main():
     parser = argparse.ArgumentParser(description="Cohort 4 Live WebSocket Collector")
     parser.add_argument("--db", type=Path, default=Path("data/monitor.sqlite3"))
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
-    parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools (default: 50)")
+    parser.add_argument("--start-utc", required=True, help="Authorized intake window start ISO UTC")
+    parser.add_argument("--end-utc", required=True, help="Authorized intake window end ISO UTC")
+    parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
+    parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
 
     args = parser.parse_args()
     if not args.rpc_url:
         print("Error: HELIUS_RPC_URL not configured.", file=sys.stderr)
         sys.exit(1)
 
-    collector = Cohort4Collector(
-        db_path=args.db,
-        rpc_url=args.rpc_url,
-        target_batch=args.target_batch,
-    )
+    try:
+        collector = Cohort4Collector(
+            db_path=args.db,
+            rpc_url=args.rpc_url,
+            start_utc=args.start_utc,
+            end_utc=args.end_utc,
+            target_batch=args.target_batch,
+            pool_ceiling=args.pool_ceiling,
+        )
+        collector.validate_execution_window()
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
 
     def sig_handler(sig, frame):
         collector._stop_requested.set()

@@ -592,7 +592,7 @@ def load_cohort_data(
         where_sql = ""
     else:
         where_sql = (
-            "WHERE (o.cohort_label IS NULL OR o.cohort_label != 'cohort_3_backfill_late') "
+            "WHERE (o.cohort_label IS NULL OR o.cohort_label NOT IN ('cohort_3_backfill_late', 'cohort_4_pre_window_aborted')) "
             "AND COALESCE(o.exclude_from_horizon_stats, 0) == 0"
         )
 

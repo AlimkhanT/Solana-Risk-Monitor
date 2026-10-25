@@ -212,3 +212,163 @@ timestamp,table,row_id,column,old_value,new_value,reason,authorized_by
 2026-10-24T16:17:20+00:00,observations,55,exclude_from_blind_window,0,1,Exclude quarantined pool from blind window,user
 2026-10-24T16:17:20+00:00,observations,55,exclude_from_horizon_stats,0,1,Exclude quarantined pool from horizon stats,user
 2026-10-24T17:16:14.840431+00:00,observations,0,exclude_flags,LOST_WITHOUT_REASON,RESTORED_45_RECORDS,restored historical correction lost during schema migration,user
+2026-10-25T09:57:11Z,observations,56,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,56,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,56,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,56,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,57,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,57,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,57,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,57,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,58,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,58,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,58,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,58,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,59,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,59,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,59,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,59,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,60,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,60,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,60,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,60,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,61,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,61,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,61,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,61,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,62,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,62,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,62,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,62,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,63,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,63,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,63,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,63,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,64,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,64,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,64,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,64,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,65,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,65,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,65,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,65,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,66,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,66,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,66,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,66,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,67,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,67,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,67,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,67,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,68,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,68,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,68,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,68,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,69,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,69,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,69,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,69,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,70,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,70,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,70,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,70,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,71,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,71,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,71,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,71,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,72,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,72,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,72,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,72,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,73,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,73,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,73,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,73,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,74,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,74,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,74,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,74,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,75,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,75,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,75,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,75,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,76,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,76,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,76,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,76,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,77,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,77,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,77,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,77,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,78,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,78,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,78,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,78,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,79,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,79,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,79,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,79,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,80,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,80,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,80,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,80,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,81,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,81,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,81,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,81,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,82,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,82,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,82,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,82,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,83,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,83,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,83,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,83,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,84,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,84,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,84,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,84,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,85,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,85,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,85,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,85,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,86,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,86,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,86,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,86,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,87,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,87,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,87,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,87,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,88,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,88,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,88,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,88,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,89,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,89,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,89,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,89,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,90,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,90,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,90,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,90,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,91,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,91,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,91,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,91,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,92,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,92,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,92,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,92,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,93,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,93,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,93,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,93,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,94,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,94,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,94,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,94,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,95,cohort_label,cohort_4_live_websocket,cohort_4_pre_window_aborted,Aborted intake before authorized window (started 2026-10-24T20:20:34 UTC instead of 2026-10-25 18:00 UTC),user
+2026-10-25T09:57:11Z,observations,95,exclude_from_horizon_stats,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,95,exclude_from_early_rug,0,1,Exclude aborted pre-window intake pool from statistics,user
+2026-10-25T09:57:11Z,observations,95,exclude_from_blind_window,0,1,Exclude aborted pre-window intake pool from statistics,user

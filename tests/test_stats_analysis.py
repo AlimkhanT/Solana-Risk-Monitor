@@ -202,7 +202,7 @@ def test_dropped_before_admission():
     import sqlite3
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT pool FROM observations WHERE cohort_label != 'cohort_3_backfill_late'")
+    cursor.execute("SELECT DISTINCT pool FROM observations WHERE cohort_label IN ('cohort_1_manual_pilot', 'cohort_2_live_websocket')")
     admitted_pools = {row[0] for row in cursor.fetchall()}
     conn.close()
 
