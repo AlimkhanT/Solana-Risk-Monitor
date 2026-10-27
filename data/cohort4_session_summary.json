@@ -4,14 +4,25 @@
   "intake_mode": "LIVE_WEBSOCKET_ONLY",
   "start_utc": "2026-10-26T18:00:00+00:00",
   "end_utc": "2026-10-27T06:00:00+00:00",
-  "session_start_utc": null,
-  "session_end_utc": null,
-  "admitted_pools_count": 0,
-  "rejected_pools_count": 0,
+  "session_start_utc": "2026-10-26T18:00:22.309821+00:00",
+  "session_end_utc": "2026-10-27T06:58:42.403493+00:00",
+  "admitted_pools_count": 27,
+  "rejected_pools_count": 22,
   "excluded_pools_count": 0,
-  "incomplete_snapshots_count": 0,
+  "incomplete_snapshots_count": 4,
   "rpc_backfill_events_count": 0,
+  "drain_verifications_count": 0,
+  "criterion_b_passed_count": "NOT_MEASURED",
+  "criterion_b_status": "NOT_MEASURED",
   "target_batch": 50,
   "pool_ceiling": null,
-  "status": "NOT_STARTED"
+  "status": "COMPLETED",
+  "websocket_telemetry": {
+    "ws_connections_count": 4,
+    "reconnect_count": 3,
+    "connection_drops": 3,
+    "total_downtime_seconds": 8.08,
+    "unobserved_gaps_count": 3,
+    "estimated_missed_events": 0
+  }
 }

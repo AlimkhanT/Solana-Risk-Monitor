@@ -40,3 +40,9 @@
 {"utc_time": "2026-10-24T21:05:53.039082+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.84s", "downtime_s": 2.84}
 {"utc_time": "2026-10-25T07:31:18.401001+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
 {"utc_time": "2026-10-25T07:31:21.056316+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.66s", "downtime_s": 2.66}
+{"utc_time": "2026-10-27T03:35:48.382398+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-27T03:35:51.055320+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.67s", "downtime_s": 2.67}
+{"utc_time": "2026-10-27T03:53:29.002031+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-27T03:53:31.695791+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.69s", "downtime_s": 2.69}
+{"utc_time": "2026-10-27T04:14:21.866096+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-27T04:14:24.579919+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.72s", "downtime_s": 2.72}
