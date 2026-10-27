@@ -530,18 +530,66 @@ class Cohort4Collector:
         )
         return record
 
+    def fetch_transaction(self, signature: str) -> dict | None:
+        """Fetch parsed transaction details via getTransaction."""
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTransaction",
+            "params": [
+                signature,
+                {
+                    "encoding": "json",
+                    "maxSupportedTransactionVersion": 0,
+                },
+            ],
+        }
+        try:
+            with httpx.Client(timeout=20.0, verify=certifi.where()) as client:
+                resp = client.post(self.rpc_url, json=payload)
+                if resp.status_code != 200:
+                    return None
+                return resp.json()
+        except Exception:
+            return None
+
     def on_stream_a_withdraw_notification(
         self,
         signature: str,
-        tx_resp: dict,
+    ) -> dict | None:
+        """Handler for live Stream A WebSocket notifications mentioning Instruction: Withdraw.
+
+        Delegates to process_live_withdraw_event.
+        """
+        return self.process_live_withdraw_event(signature=signature)
+
+    def process_live_withdraw_event(
+        self,
+        signature: str,
         oid: int | None = None,
         pool: str | None = None,
         creator: str | None = None,
     ) -> dict | None:
-        """Handler for live Stream A WebSocket notifications mentioning Instruction: Withdraw.
+        """Process live WebSocket Withdraw event under single-use authorization guard.
 
-        Matches transaction to admitted observation and delegates to process_live_withdraw_event.
+        Flow:
+        1. record_live_event(sig)
+        2. record_rpc_call('getTransaction', sig)  -> verifies and consumes permit
+        3. fetch_transaction(sig)                  -> called strictly after permit
+        4. Match admitted observation & parse Criterion B -> save to DB & CSV
         """
+        # Step 1: Record live event
+        self.record_live_event(signature)
+
+        # Step 2: Verification of single-use authorization permit
+        self.record_rpc_call("getTransaction", signature=signature)
+
+        # Step 3: Fetch transaction strictly after permit
+        tx_resp = self.fetch_transaction(signature)
+        if not tx_resp:
+            return None
+
+        # Step 4: Match to admitted observation if oid/pool/creator not provided
         if oid is None or pool is None or creator is None:
             conn = db.connect(self.db_path)
             obs_rows = conn.execute(
@@ -566,32 +614,7 @@ class Cohort4Collector:
             pool = matched["pool"]
             creator = matched["pool_creator"]
 
-        return self.process_live_withdraw_event(
-            signature=signature,
-            tx_resp=tx_resp,
-            oid=oid,
-            pool=pool,
-            creator=creator,
-        )
-
-    def process_live_withdraw_event(
-        self,
-        signature: str,
-        tx_resp: dict,
-        oid: int,
-        pool: str,
-        creator: str,
-    ) -> dict | None:
-        """Process live WebSocket Withdraw event under single-use authorization guard.
-
-        Full path:
-        1. WebSocket event arrives -> record_live_event(signature)
-        2. getTransaction authorization verified -> record_rpc_call('getTransaction', signature=signature)
-        3. Parse transaction -> extract creator_lp_pre/post and Criterion B metrics
-        4. Commit to cohort4_drain_verifications DB table and CSV
-        """
-        self.record_live_event(signature)
-        self.record_rpc_call("getTransaction", signature=signature)
+        # Step 5: Parse and save drain artifact to SQLite and CSV
         return self.record_drain_artifact(
             oid=oid,
             pool=pool,

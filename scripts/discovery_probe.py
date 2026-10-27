@@ -210,8 +210,6 @@ class DiscoveryProbe:
     def handle_ws_message(
         self,
         msg: str | dict,
-        http_client: httpx.Client | None = None,
-        tx_data: dict | None = None,
     ) -> dict | None:
         """Process incoming WebSocket message for testing or runtime event dispatch."""
         if isinstance(msg, str):
@@ -228,14 +226,22 @@ class DiscoveryProbe:
         logs = result_val.get("logs", [])
         err = result_val.get("err")
 
-        if not signature or not logs or err is not None:
+        if not signature or not logs:
             return None
 
-        if any("Instruction: Withdraw" in l for l in logs):
+        # Save raw discovery event BEFORE any filtering
+        raw_record = {
+            "received_at": time.time(),
+            "signature": signature,
+            "slot": params.get("result", {}).get("context", {}).get("slot"),
+            "err": err,
+            "logs": logs,
+        }
+        log_raw_discovery_event(self.raw_events_file, raw_record)
+
+        if err is None and any("Instruction: Withdraw" in l for l in logs):
             if self.on_withdraw_notification:
-                tx_info = tx_data or (self.fetch_transaction(http_client, signature) if http_client else None)
-                if tx_info:
-                    return self.on_withdraw_notification(signature, tx_info)
+                return self.on_withdraw_notification(signature)
         return None
 
     def parse_initialize_instruction(self, tx_data: dict) -> dict | None:
@@ -430,15 +436,7 @@ class DiscoveryProbe:
                             if not signature or not logs:
                                 continue
 
-                            # Check for Stream A: live Raydium CPMM Withdraw instruction
-                            if err is None and any("Instruction: Withdraw" in l for l in logs):
-                                if self.on_withdraw_notification:
-                                    tx_info = self.fetch_transaction(http_client, signature)
-                                    if tx_info:
-                                        self.on_withdraw_notification(signature, tx_info)
-                                continue
-
-                            # Task 8.1: Save raw discovery event BEFORE any filtering
+                            # Task 8.1 / Amendment 3: Save raw discovery event BEFORE any filtering
                             raw_record = {
                                 "received_at": time.time(),
                                 "signature": signature,
@@ -447,6 +445,12 @@ class DiscoveryProbe:
                                 "logs": logs,
                             }
                             log_raw_discovery_event(self.raw_events_file, raw_record)
+
+                            # Check for Stream A: live Raydium CPMM Withdraw instruction
+                            if err is None and any("Instruction: Withdraw" in l for l in logs):
+                                if self.on_withdraw_notification:
+                                    self.on_withdraw_notification(signature)
+                                continue
 
                             if err is not None:
                                 if self.db_path:

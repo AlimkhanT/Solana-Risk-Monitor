@@ -959,6 +959,11 @@ def test_simulated_ws_withdraw_message_records_to_db(tmp_path: Path):
         audit_cohort4_dir=audit_dir,
         drain_csv_path=drain_csv,
     )
+    discovery_dir = tmp_path / "discovery"
+    discovery_dir.mkdir(parents=True, exist_ok=True)
+    collector.discovery_probe.output_dir = discovery_dir
+    collector.discovery_probe.raw_events_file = discovery_dir / "raw_fee_account_events.jsonl"
+    collector.discovery_probe.events_file = discovery_dir / "events.jsonl"
 
     # 1. Setup admitted pool in observations
     actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
@@ -1005,14 +1010,47 @@ def test_simulated_ws_withdraw_message_records_to_db(tmp_path: Path):
         },
     }
 
-    # 3. Deliver message through probe.handle_ws_message
-    res_rec = collector.discovery_probe.handle_ws_message(simulated_ws_msg, tx_data=sample_tx)
+    # 3. Instrument mock fetch_transaction to track exact invocation order
+    call_log = []
+
+    orig_record_live = collector.record_live_event
+    def mock_record_live(sig):
+        call_log.append(("record_live_event", sig))
+        return orig_record_live(sig)
+    collector.record_live_event = mock_record_live
+
+    orig_record_rpc = collector.record_rpc_call
+    def mock_record_rpc(method, signature=None):
+        call_log.append(("record_rpc_call", method, signature))
+        return orig_record_rpc(method, signature=signature)
+    collector.record_rpc_call = mock_record_rpc
+
+    def mock_fetch(sig):
+        call_log.append(("fetch_transaction", sig))
+        # Strictly assert that fetch_transaction is called AFTER permit is authorized & consumed
+        assert ("record_live_event", sig) in call_log
+        assert ("record_rpc_call", "getTransaction", sig) in call_log
+        assert call_log.index(("record_live_event", sig)) < call_log.index(("fetch_transaction", sig))
+        assert call_log.index(("record_rpc_call", "getTransaction", sig)) < call_log.index(("fetch_transaction", sig))
+        return sample_tx
+
+    collector.fetch_transaction = mock_fetch
+
+    # 4. Deliver message through probe.handle_ws_message (passing ONLY WS message, no tx_data)
+    res_rec = collector.discovery_probe.handle_ws_message(simulated_ws_msg)
     assert res_rec is not None
     assert res_rec["observation_id"] == oid
     assert res_rec["signature"] == live_sig
     assert res_rec["criterion_b_passed"] == 1
 
-    # 4. Confirm row exists in cohort4_drain_verifications DB table
+    # Verify exact call order: record_live_event -> record_rpc_call -> fetch_transaction
+    assert call_log == [
+        ("record_live_event", live_sig),
+        ("record_rpc_call", "getTransaction", live_sig),
+        ("fetch_transaction", live_sig),
+    ]
+
+    # 5. Confirm row exists in cohort4_drain_verifications DB table
     conn = db.connect(db_file)
     db_rows = conn.execute(
         "SELECT * FROM cohort4_drain_verifications WHERE observation_id = ?", (oid,)
@@ -1026,4 +1064,66 @@ def test_simulated_ws_withdraw_message_records_to_db(tmp_path: Path):
 
     # Zero backfill invariant holds
     assert collector.rpc_backfill_events_count == 0
+
+
+def test_raw_fee_account_events_contains_withdraw_entry(tmp_path: Path):
+    """Verify that raw_fee_account_events.jsonl records raw log entries for Withdraw events
+    before any instruction filtering or branching occurs.
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "cohort4_drain_verification.csv"
+    discovery_dir = tmp_path / "discovery"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-28T18:00:00Z",
+        end_utc="2026-10-29T18:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+    )
+    # Ensure probe uses tmp discovery dir
+    collector.discovery_probe.output_dir = discovery_dir
+    collector.discovery_probe.raw_events_file = discovery_dir / "raw_fee_account_events.jsonl"
+    discovery_dir.mkdir(parents=True, exist_ok=True)
+
+    withdraw_sig = "3WithdrawRawJsonlCaptureSignature999999999999999999999999999999999999999999999999"
+    simulated_ws_msg = {
+        "jsonrpc": "2.0",
+        "method": "logsNotification",
+        "params": {
+            "result": {
+                "context": {"slot": 302001000},
+                "value": {
+                    "signature": withdraw_sig,
+                    "logs": [
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                        "Program log: Instruction: Withdraw",
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                    ],
+                    "err": None,
+                },
+            }
+        },
+    }
+
+    # Deliver message
+    collector.discovery_probe.handle_ws_message(simulated_ws_msg)
+
+    # Verify raw_fee_account_events.jsonl exists and contains the withdraw event
+    raw_file = collector.discovery_probe.raw_events_file
+    assert raw_file.exists()
+    raw_lines = [json.loads(line) for line in raw_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    matched = [r for r in raw_lines if r["signature"] == withdraw_sig]
+    assert len(matched) == 1
+    record = matched[0]
+    assert record["slot"] == 302001000
+    assert record["err"] is None
+    assert any("Instruction: Withdraw" in l for l in record["logs"])
+    assert "received_at" in record
 
