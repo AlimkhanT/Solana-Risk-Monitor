@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -80,7 +81,54 @@ def test_refuse_launch_outside_window(tmp_path: Path):
 
 
 def test_cli_refuses_launch_outside_window():
-    """Verify CLI exits with non-zero code when launched outside authorized window."""
+    """Verify CLI exits with non-zero code when launched outside authorized window (deterministic fixed time)."""
+    env_override = {**os.environ, "COHORT4_ALLOW_TIME_OVERRIDE": "1"}
+
+    # 1. Test before window start
+    cmd_before = [
+        sys.executable,
+        "scripts/run_cohort4_collector.py",
+        "--db",
+        "data/monitor.sqlite3",
+        "--rpc-url",
+        "https://mainnet.helius-rpc.com/?api-key=mock",
+        "--start-utc",
+        "2026-10-26T18:00:00Z",
+        "--end-utc",
+        "2026-10-27T06:00:00Z",
+        "--now-utc",
+        "2026-10-26T17:59:59Z",
+    ]
+    res_before = subprocess.run(cmd_before, capture_output=True, text=True, env=env_override)
+    assert res_before.returncode != 0
+    assert "Launch rejected: Current time" in res_before.stderr
+    assert "BEFORE authorized window start" in res_before.stderr
+
+    # 2. Test after window end
+    cmd_after = [
+        sys.executable,
+        "scripts/run_cohort4_collector.py",
+        "--db",
+        "data/monitor.sqlite3",
+        "--rpc-url",
+        "https://mainnet.helius-rpc.com/?api-key=mock",
+        "--start-utc",
+        "2026-10-26T18:00:00Z",
+        "--end-utc",
+        "2026-10-27T06:00:00Z",
+        "--now-utc",
+        "2026-10-27T06:00:01Z",
+    ]
+    res_after = subprocess.run(cmd_after, capture_output=True, text=True, env=env_override)
+    assert res_after.returncode != 0
+    assert "Launch rejected: Current time" in res_after.stderr
+    assert "AFTER authorized window end" in res_after.stderr
+
+
+def test_now_utc_rejected_without_env_override():
+    """Verify --now-utc time override is strictly rejected unless COHORT4_ALLOW_TIME_OVERRIDE=1."""
+    env = dict(os.environ)
+    env.pop("COHORT4_ALLOW_TIME_OVERRIDE", None)
     cmd = [
         sys.executable,
         "scripts/run_cohort4_collector.py",
@@ -92,11 +140,12 @@ def test_cli_refuses_launch_outside_window():
         "2026-10-26T18:00:00Z",
         "--end-utc",
         "2026-10-27T06:00:00Z",
+        "--now-utc",
+        "2026-10-26T18:01:00Z",
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, env=env)
     assert res.returncode != 0
-    assert "Launch rejected: Current time" in res.stderr
-    assert "BEFORE authorized window start" in res.stderr
+    assert "COHORT4_ALLOW_TIME_OVERRIDE=1" in res.stderr
 
 
 def test_zero_rpc_backfill_events_count_invariant(tmp_path: Path):
@@ -692,6 +741,28 @@ def test_amendment1_outcome_taxonomy():
     assert res7["conformity_ratio"] == 0.0
     assert "механизм не наблюдался" in res7["reason"]
 
+    # 8. Post-Cohort 4 rule: k_b is NOT_MEASURED with N < 30 -> INSUFFICIENT_SAMPLE
+    res8 = classify_cohort4_outcome(n_admitted=27, k_drained=11, k_b="NOT_MEASURED", incomplete_count=4)
+    assert res8["classification"] == "INSUFFICIENT_SAMPLE"
+    assert res8["k_b"] == "NOT_MEASURED"
+    assert res8["primary_rate"] == "NOT_MEASURED"
+    assert res8["conformity_ratio"] == "NOT_MEASURED"
+
+    # 9. Post-Cohort 4 rule: k_b is NOT_MEASURED with N >= 30 -> MEASUREMENT_INCOMPLETE (NOT REPLICATION_REFUTED)
+    res9 = classify_cohort4_outcome(n_admitted=50, k_drained=25, k_b="NOT_MEASURED")
+    assert res9["classification"] == "MEASUREMENT_INCOMPLETE"
+    assert res9["mechanism_status"] == "NOT_MEASURED"
+    assert res9["rate_status"] == "NOT_MEASURED"
+    assert res9["classification"] != "REPLICATION_REFUTED"
+
+    # 10. Amendment 3 rule: k_unverified / k_drained > 0.10 -> MEASUREMENT_INCOMPLETE
+    # e.g., 5 unverified out of 20 drained = 25% > 10%
+    res10 = classify_cohort4_outcome(n_admitted=50, k_drained=20, k_b=15, k_unverified=5)
+    assert res10["classification"] == "MEASUREMENT_INCOMPLETE"
+    assert res10["mechanism_status"] == "MEASUREMENT_INCOMPLETE"
+    assert res10["unverified_ratio"] == 0.25
+    assert "exceeds pre-registered threshold <= 10.0%" in res10["reason"]
+
 
 def test_preflight_does_not_create_db_rows(tmp_path: Path):
     """Amendment 2 Provision 4: --preflight connects, subscribes, and creates 0 rows in any DB table."""
@@ -746,4 +817,112 @@ def test_preflight_does_not_create_db_rows(tmp_path: Path):
         with summary_file.open("r", encoding="utf-8") as f:
             summary_data = json.load(f)
         assert summary_data.get("status") != "IN_PROGRESS"
+
+
+def test_integration_full_live_drain_capture_pipeline(tmp_path: Path):
+    """Full-path integration test for live drain verification (Amendment 3):
+    WebSocket event -> getTransaction (single-use permit guard) -> creator_lp_pre/post extraction
+    -> cohort4_drain_verifications DB table & CSV persistence.
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "cohort4_drain_verification.csv"
+
+    start_str = "2026-10-26T18:00:00Z"
+    end_str = "2026-10-27T06:00:00Z"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc=start_str,
+        end_utc=end_str,
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+    )
+
+    # 1. Setup observation in DB with pool_creator
+    conn = db.connect(db_file)
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_addr = "pool_live_test_123"
+    oid = 101
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (?, 'target_mint_101', ?, 1729600000, 3600, 60, '1000000', ?, 'cohort_4_live_websocket')",
+        (oid, pool_addr, actual_creator),
+    )
+    conn.commit()
+    conn.close()
+
+    # Load canonical withdraw sample transaction from Cohort 2 audit (Pool 11)
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    with sample_file.open("r", encoding="utf-8") as f:
+        sample_tx = json.load(f)
+
+    # 2. Simulate arrival of live WebSocket event from Stream A (CPMM program)
+    live_sig = "5WLiveDrainSignature11111111111111111111111111111111111111111111111111111111111111111111111"
+
+    # Invariant check: before live event, getTransaction for live_sig is strictly forbidden
+    with pytest.raises(PermissionError) as exc_info:
+        collector.record_rpc_call("getTransaction", signature=live_sig)
+    assert "getTransaction is forbidden without a preceding live WebSocket event" in str(exc_info.value)
+    assert collector.rpc_backfill_events_count == 0
+
+    # 3. Live WebSocket event arrives -> record_live_event(signature)
+    collector.record_live_event(live_sig)
+    assert live_sig in collector.permitted_live_signatures
+
+    # 4. Under single-use authorization guard, call record_rpc_call('getTransaction', signature=live_sig)
+    collector.record_rpc_call("getTransaction", signature=live_sig)
+    # Single-use permit is consumed
+    assert live_sig not in collector.permitted_live_signatures
+    # Zero backfill invariant holds
+    assert collector.rpc_backfill_events_count == 0
+
+    # 5. Extract creator_lp_pre/post and Criterion B metrics and record artifact
+    rec = collector.record_drain_artifact(
+        oid=oid,
+        pool=pool_addr,
+        creator=actual_creator,
+        sig=live_sig,
+        tx_resp=sample_tx,
+    )
+    assert rec is not None
+    assert rec["observation_id"] == oid
+    assert rec["creator_lp_pre"] == 5044463665576
+    assert rec["creator_lp_post"] == 0
+    assert rec["creator_lp_share_pre"] >= 0.90
+    assert rec["lp_burned"] == 5044463665576
+    assert rec["criterion_b_passed"] == 1
+
+    # 6. Verify row persisted in cohort4_drain_verifications DB table
+    conn = db.connect(db_file)
+    rows = conn.execute("SELECT * FROM cohort4_drain_verifications WHERE observation_id = ?", (oid,)).fetchall()
+    assert len(rows) == 1
+    db_row = dict(rows[0])
+    assert db_row["signature"] == live_sig
+    assert db_row["creator_lp_pre"] == 5044463665576
+    assert db_row["creator_lp_post"] == 0
+    assert db_row["criterion_b_passed"] == 1
+    assert db_row["both_vault_deltas_negative"] == 1
+    conn.close()
+
+    # 7. Verify audit JSON artifact written to disk
+    expected_json_path = audit_dir / f"pool_{oid}" / f"withdraw_{live_sig}.json"
+    assert expected_json_path.exists()
+
+    # 8. Verify CSV record committed
+    assert drain_csv.exists()
+    with drain_csv.open("r", encoding="utf-8") as cf:
+        csv_records = list(csv.DictReader(cf))
+    assert len(csv_records) == 1
+    assert csv_records[0]["signature"] == live_sig
+    assert csv_records[0]["criterion_b_passed"] == "1"
+
+    # 9. Verify single-use permit cannot be reused (replay is rejected)
+    with pytest.raises(PermissionError):
+        collector.record_rpc_call("getTransaction", signature=live_sig)
+    assert collector.rpc_backfill_events_count == 0
 

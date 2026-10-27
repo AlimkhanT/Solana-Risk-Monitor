@@ -86,6 +86,7 @@ class Cohort4Collector:
         pool_ceiling: int | None = None,
         session_summary_path: Path | None = None,
         drain_csv_path: Path | None = None,
+        audit_cohort4_dir: Path | None = None,
     ):
         self.db_path = db_path
         self.rpc_url = rpc_url
@@ -106,7 +107,7 @@ class Cohort4Collector:
         )
         self.raw_dir = self.db_path.parent / "raw"
         self.raw_dir.mkdir(parents=True, exist_ok=True)
-        self.audit_cohort4_dir = ROOT_DIR / "data" / "tx_audit" / "cohort4"
+        self.audit_cohort4_dir = audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
         self.audit_cohort4_dir.mkdir(parents=True, exist_ok=True)
 
         self._stop_requested = threading.Event()
@@ -370,10 +371,13 @@ class Cohort4Collector:
                 "SELECT count(*), sum(criterion_b_passed) FROM cohort4_drain_verifications"
             ).fetchone()
             drain_verifications_count = drain_rows[0] or 0
-            criterion_b_passed_count = drain_rows[1] or 0
+            if drain_verifications_count == 0:
+                criterion_b_passed_count = "NOT_MEASURED"
+            else:
+                criterion_b_passed_count = drain_rows[1] if drain_rows[1] is not None else 0
         else:
             drain_verifications_count = 0
-            criterion_b_passed_count = 0
+            criterion_b_passed_count = "NOT_MEASURED"
 
         conn.close()
 
@@ -524,6 +528,32 @@ class Cohort4Collector:
             f"share={parsed['creator_lp_share_pre']}, Criterion B={parsed['criterion_b_passed']})"
         )
         return record
+
+    def process_live_withdraw_event(
+        self,
+        signature: str,
+        tx_resp: dict,
+        oid: int,
+        pool: str,
+        creator: str,
+    ) -> dict | None:
+        """Process live WebSocket Withdraw event under single-use authorization guard.
+
+        Full path:
+        1. WebSocket event arrives -> record_live_event(signature)
+        2. getTransaction authorization verified -> record_rpc_call('getTransaction', signature=signature)
+        3. Parse transaction -> extract creator_lp_pre/post and Criterion B metrics
+        4. Commit to cohort4_drain_verifications DB table and CSV
+        """
+        self.record_live_event(signature)
+        self.record_rpc_call("getTransaction", signature=signature)
+        return self.record_drain_artifact(
+            oid=oid,
+            pool=pool,
+            creator=creator,
+            sig=signature,
+            tx_resp=tx_resp,
+        )
 
     def _save_drain_transaction(self, oid: int, pool: str, creator: str, client: httpx.Client):
         """Fetch and persist the withdraw transaction JSON for RESERVE_DROP_90 pool."""
@@ -784,6 +814,7 @@ def main():
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
     parser.add_argument("--start-utc", default="2026-10-26T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-10-26T18:00:00Z)")
     parser.add_argument("--end-utc", default="2026-10-27T06:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-10-27T06:00:00Z)")
+    parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
     parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
 
@@ -791,6 +822,15 @@ def main():
     if not args.rpc_url:
         print("Error: HELIUS_RPC_URL not configured.", file=sys.stderr)
         sys.exit(1)
+
+    if args.now_utc is not None:
+        if os.environ.get("COHORT4_ALLOW_TIME_OVERRIDE") != "1":
+            print(
+                "ERROR: Time override via --now-utc is forbidden in production runs. "
+                "Must set COHORT4_ALLOW_TIME_OVERRIDE=1 to enable for testing.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     try:
         collector = Cohort4Collector(
@@ -804,7 +844,8 @@ def main():
         if args.preflight:
             ok = collector.run_preflight()
             sys.exit(0 if ok else 1)
-        collector.validate_execution_window()
+        test_now = parse_iso_utc(args.now_utc) if args.now_utc else None
+        collector.validate_execution_window(now=test_now)
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)

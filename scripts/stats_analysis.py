@@ -555,6 +555,7 @@ def load_cohort_data(
     db_path: Path,
     mint_cache_path: Path | None = None,
     include_quarantined: bool = False,
+    cohort_filter: list[str] | tuple[str, ...] | None = None,
 ) -> list[ObservationData]:
     """Load all observations, snapshots, label results, and mint metadata from database and cache."""
     conn = sqlite3.connect(str(db_path))
@@ -590,11 +591,17 @@ def load_cohort_data(
 
     if include_quarantined:
         where_sql = ""
+        params: tuple = ()
+    elif cohort_filter is not None:
+        placeholders = ",".join("?" for _ in cohort_filter)
+        where_sql = f"WHERE o.cohort_label IN ({placeholders}) AND COALESCE(o.exclude_from_horizon_stats, 0) == 0"
+        params = tuple(cohort_filter)
     else:
         where_sql = (
-            "WHERE (o.cohort_label IS NULL OR o.cohort_label NOT IN ('cohort_3_backfill_late', 'cohort_4_pre_window_aborted')) "
+            "WHERE (o.cohort_label IS NULL OR o.cohort_label IN ('cohort_1_manual_pilot', 'cohort_2_live_websocket')) "
             "AND COALESCE(o.exclude_from_horizon_stats, 0) == 0"
         )
+        params = ()
 
     obs_rows = cur.execute(
         f"""
@@ -603,7 +610,8 @@ def load_cohort_data(
         LEFT JOIN discoveries d ON o.discovery_id = d.id
         {where_sql}
         ORDER BY o.id
-        """
+        """,
+        params,
     ).fetchall()
     cohort: list[ObservationData] = []
 
@@ -1883,33 +1891,80 @@ def format_analysis_report(
 def classify_cohort4_outcome(
     n_admitted: int,
     k_drained: int,
-    k_b: int,
+    k_b: int | str | None,
     incomplete_count: int = 0,
     k_b_incomplete: int = 0,
+    k_unverified: int = 0,
 ) -> dict[str, Any]:
-    """Pre-registered outcome classification matrix for Cohort 4 replication.
+    """Pre-registered outcome classification matrix for Cohort 4/5 replication.
 
-    Enforces Amendment 1 provisions:
+    Enforces Amendment 1 & 3 provisions:
     - N < 30 -> INSUFFICIENT_SAMPLE
-    - Primary denominator: all admitted pools (k_b / n_admitted)
-    - Sensitivity analysis: excluding incomplete snapshots
-    - Criterion B conformity ratio (k_b / k_drained):
-      - 100%: REPLICATED_WITHIN_BOUNDS if rate in [0.45, 0.85] else RATE_DRIFT
-      - [90%, 100%): PARTIAL_SUPPORT
-      - < 90%: REPLICATION_REFUTED
+    - If k_b is NOT_MEASURED (or None):
+      - If N < 30 -> INSUFFICIENT_SAMPLE (k_B = NOT_MEASURED)
+      - If N >= 30 -> MEASUREMENT_INCOMPLETE (cannot classify mechanism without measurements)
+    - If k_unverified / k_drained > 0.10 -> MEASUREMENT_INCOMPLETE (unverified tolerance exceeded)
+    - If k_b is numeric:
+      - Primary denominator: all admitted pools (k_b / n_admitted)
+      - Sensitivity analysis: excluding incomplete snapshots
+      - Criterion B conformity ratio (k_b / k_drained):
+        - 100%: REPLICATED_WITHIN_BOUNDS if rate in [0.45, 0.85] else RATE_DRIFT
+        - [90%, 100%): PARTIAL_SUPPORT
+        - < 90%: REPLICATION_REFUTED
     """
+    is_not_measured = k_b == "NOT_MEASURED" or k_b is None
+
     if n_admitted < 30:
         return {
             "classification": "INSUFFICIENT_SAMPLE",
             "n_admitted": n_admitted,
             "k_drained": k_drained,
+            "k_b": "NOT_MEASURED" if is_not_measured else k_b,
+            "k_unverified": k_unverified,
+            "primary_rate": "NOT_MEASURED" if is_not_measured else (round(k_b / n_admitted, 4) if n_admitted > 0 else 0.0),
+            "conformity_ratio": "NOT_MEASURED" if is_not_measured else (round(k_b / k_drained, 4) if k_drained > 0 else 0.0),
+            "sensitivity_rate": "NOT_MEASURED" if is_not_measured else 0.0,
+            "n_complete": max(0, n_admitted - incomplete_count),
+            "incomplete_count": incomplete_count,
+            "reason": f"Sample size N={n_admitted} < minimum pre-registered N=30"
+            + ("; k_B is NOT_MEASURED" if is_not_measured else ""),
+        }
+
+    if is_not_measured:
+        return {
+            "classification": "MEASUREMENT_INCOMPLETE",
+            "mechanism_status": "NOT_MEASURED",
+            "rate_status": "NOT_MEASURED",
+            "n_admitted": n_admitted,
+            "k_drained": k_drained,
+            "k_b": "NOT_MEASURED",
+            "k_unverified": k_unverified,
+            "primary_rate": "NOT_MEASURED",
+            "conformity_ratio": "NOT_MEASURED",
+            "sensitivity_rate": "NOT_MEASURED",
+            "n_complete": max(0, n_admitted - incomplete_count),
+            "incomplete_count": incomplete_count,
+            "reason": "Criterion B (k_B) is NOT_MEASURED: live drain transaction verifications were not captured. Mechanism cannot be classified.",
+        }
+
+    # Check unverified drain ratio tolerance (Amendment 3: <= 10.0%, otherwise MEASUREMENT_INCOMPLETE)
+    if k_drained > 0 and (k_unverified / k_drained) > 0.10:
+        p4_tmp = round(k_b / n_admitted, 4) if isinstance(k_b, (int, float)) and n_admitted > 0 else 0.0
+        return {
+            "classification": "MEASUREMENT_INCOMPLETE",
+            "mechanism_status": "MEASUREMENT_INCOMPLETE",
+            "rate_status": "WITHIN_BOUNDS" if 0.45 <= p4_tmp <= 0.85 else "RATE_DRIFT",
+            "n_admitted": n_admitted,
+            "k_drained": k_drained,
             "k_b": k_b,
-            "primary_rate": round(k_b / n_admitted, 4) if n_admitted > 0 else 0.0,
-            "conformity_ratio": round(k_b / k_drained, 4) if k_drained > 0 else 0.0,
+            "k_unverified": k_unverified,
+            "unverified_ratio": round(k_unverified / k_drained, 4),
+            "primary_rate": p4_tmp,
+            "conformity_ratio": "NOT_MEASURED",
             "sensitivity_rate": 0.0,
             "n_complete": max(0, n_admitted - incomplete_count),
             "incomplete_count": incomplete_count,
-            "reason": f"Sample size N={n_admitted} < minimum pre-registered N=30",
+            "reason": f"Unverified drain ratio {k_unverified / k_drained:.1%} exceeds pre-registered threshold <= 10.0% (session measurement incomplete)",
         }
 
     p4 = k_b / n_admitted
@@ -1928,6 +1983,7 @@ def classify_cohort4_outcome(
             "n_admitted": n_admitted,
             "k_drained": 0,
             "k_b": 0,
+            "k_unverified": 0,
             "primary_rate": 0.0,
             "conformity_ratio": 0.0,
             "sensitivity_rate": 0.0,
