@@ -266,10 +266,51 @@ Adopted and frozen prior to rescheduled data collection:
 
 ---
 
+## 11. AMENDMENT 3 (2026-10-27, COHORT 4 FREEZE & COHORT 5 LIVE DRAIN PROTOCOL)
+
+Adopted and frozen prior to Cohort 5 data collection:
+
+1. **Cohort 4 Accounting & Status (Frozen)**:
+   - Cohort 4 intake concluded on 2026-10-27 with $N_4 = 27$ admitted pools ($27 < 30$), resulting in primary outcome **`INSUFFICIENT_SAMPLE`**.
+   - Live drain verification artifacts were not captured ($k_B = \text{NOT\_MEASURED}$) due to an evaluation-guard bypass (`is_evaluated` guard).
+   - In accordance with methodological standards, Cohort 4 data, labels, and outcome remain frozen and are **not altered retrospectively**.
+
+2. **Authorized Intake Window for Cohort 5**:
+   - Intake window: **`2026-10-28T18:00:00Z` .. `2026-10-29T06:00:00Z`** (12-hour intake, up to 24-hour total session including horizon completion).
+   - Start tolerance: `session_start_utc <= 2026-10-28T18:05:00Z` (dynamically computed as `start_utc + 5 minutes`).
+   - Launch outside start tolerance strictly rejects launch without retroactive window shifting.
+
+3. **Live Drain Capture from Stream A (CPMM Program)**:
+   - Live intake architecture captures `Withdraw` events directly from WebSocket Stream A (`RAYDIUM_CPMM_PROGRAM_ID`).
+   - `record_live_event(signature)` binds and grants a single-use authorization for `getTransaction`.
+   - `getTransaction` executes strictly under single-use authorization for registered live signatures. Zero RPC backfill calls (`getSignaturesForAddress` remains prohibited).
+   - Drain artifact recording (`creator_lp_pre`, `creator_lp_post`, `lp_burned`, etc.) is fully decoupled from `label_results` evaluation, guaranteeing live persistence to `cohort4_drain_verifications` and CSV immediately upon event arrival.
+
+4. **`UNVERIFIED` State for Drained Pools & Tolerance Threshold**:
+   - Drained pools experiencing physical reserve drops $\ge 90.0\%$ (`POOL_RESERVE_DROP_90`) without a matching live captured withdrawal are explicitly classified in mechanism analysis as **`UNVERIFIED`**.
+   - Pre-registered tolerance threshold:
+     $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{drained}}} \le 10.0\%$$
+   - If $\text{unverified\_ratio} > 10.0\%$, the session measurement is compromised $\implies \textbf{MEASUREMENT\_INCOMPLETE}$.
+   - If $\text{unverified\_ratio} \le 10.0\%$, mechanism classification proceeds on verified pools.
+
+5. **Tooling & Test Time-Override Restriction**:
+   - The `--now-utc` parameter is restricted exclusively to testing environments where `COHORT4_ALLOW_TIME_OVERRIDE=1` is explicitly set. Production launches without this variable reject the parameter.
+
+6. **Core Protocol Invariance**:
+   - Reserve drop threshold: $\ge 90.0\%$ (unchanged).
+   - Monitoring horizon: 60 minutes from baseline (unchanged).
+   - Replication bounds: $[45\%, 85\%]$ (unchanged).
+   - Criteria A and B definitions (unchanged).
+   - Cohort 2 frozen baseline: $20/30$ `WITHDRAW_BY_CREATOR` (unchanged).
+   - Outcome precedence hierarchy in §6.3 (unchanged).
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before data collection (with Amendments 1 & 2).
-- Cohort 4 collection not started.
+- Protocol frozen before Cohort 5 data collection (with Amendments 1, 2 & 3).
+- Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
+- Cohort 5 collection not started.
 - Cohort 2 remains frozen baseline (20/30 WITHDRAW_BY_CREATOR).
 - Cohort 3 remains QUARANTINE.
 - Any RPC backfill event triggers immediate cohort quarantine.
