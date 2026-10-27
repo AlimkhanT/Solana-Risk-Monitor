@@ -1992,7 +1992,8 @@ def classify_cohort4_outcome(
             "reason": "k_drained = 0: механизм не наблюдался; rate p4 = 0.0% yields RATE_DRIFT",
         }
 
-    conformity = (k_b / k_drained)
+    k_verified = k_drained - k_unverified
+    conformity = (k_b / k_verified) if k_verified > 0 else 0.0
 
     # Step 2: Independent mechanism classification
     if conformity < 0.90:
@@ -2033,6 +2034,8 @@ def classify_cohort4_outcome(
         "n_admitted": n_admitted,
         "k_drained": k_drained,
         "k_b": k_b,
+        "k_unverified": k_unverified,
+        "k_verified": k_verified,
         "primary_rate": round(p4, 4),
         "conformity_ratio": round(conformity, 4),
         "sensitivity_rate": round(p4_sensitivity, 4),

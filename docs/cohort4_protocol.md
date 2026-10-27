@@ -276,8 +276,9 @@ Adopted and frozen prior to Cohort 5 data collection:
    - In accordance with methodological standards, Cohort 4 data, labels, and outcome remain frozen and are **not altered retrospectively**.
 
 2. **Authorized Intake Window for Cohort 5**:
-   - Intake window: **`2026-10-28T18:00:00Z` .. `2026-10-29T06:00:00Z`** (12-hour intake, up to 24-hour total session including horizon completion).
+   - Intake window: **`2026-10-28T18:00:00Z` .. `2026-10-29T18:00:00Z`** (24-hour intake window, plus 60 minutes for monitoring horizon completion).
    - Start tolerance: `session_start_utc <= 2026-10-28T18:05:00Z` (dynamically computed as `start_utc + 5 minutes`).
+   - Rationale: In Cohort 4, a 12-hour intake window yielded $N_4 = 27$ admitted pools ($27 < 30$), resulting in `INSUFFICIENT_SAMPLE`. Extending the intake window to 24 hours directly mitigates the risk of repeat under-sampling due to natural arrival rate variance, without altering replication bounds $[45\%, 85\%]$, criteria, or definitions.
    - Launch outside start tolerance strictly rejects launch without retroactive window shifting.
 
 3. **Live Drain Capture from Stream A (CPMM Program)**:
@@ -286,12 +287,18 @@ Adopted and frozen prior to Cohort 5 data collection:
    - `getTransaction` executes strictly under single-use authorization for registered live signatures. Zero RPC backfill calls (`getSignaturesForAddress` remains prohibited).
    - Drain artifact recording (`creator_lp_pre`, `creator_lp_post`, `lp_burned`, etc.) is fully decoupled from `label_results` evaluation, guaranteeing live persistence to `cohort4_drain_verifications` and CSV immediately upon event arrival.
 
-4. **`UNVERIFIED` State for Drained Pools & Tolerance Threshold**:
+4. **`UNVERIFIED` State for Drained Pools & Conformity Denominator**:
    - Drained pools experiencing physical reserve drops $\ge 90.0\%$ (`POOL_RESERVE_DROP_90`) without a matching live captured withdrawal are explicitly classified in mechanism analysis as **`UNVERIFIED`**.
    - Pre-registered tolerance threshold:
      $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{drained}}} \le 10.0\%$$
    - If $\text{unverified\_ratio} > 10.0\%$, the session measurement is compromised $\implies \textbf{MEASUREMENT\_INCOMPLETE}$.
-   - If $\text{unverified\_ratio} \le 10.0\%$, mechanism classification proceeds on verified pools.
+   - If $\text{unverified\_ratio} \le 10.0\%$, the mechanism conformity ratio is computed strictly over verified drained pools:
+     $$k_{\text{verified}} = k_{\text{drained}} - k_{\text{unverified}}$$
+     $$\text{conformity\_ratio} = \frac{k_B}{k_{\text{verified}}}$$
+   - Replication conformity evaluation:
+     - $100\%$ conformity ($k_B = k_{\text{verified}}$) $\implies$ Mechanism confirmed.
+     - $[90\%, 100\%)$ conformity $\implies \textbf{PARTIAL\_SUPPORT}$.
+     - $< 90\%$ conformity $\implies \textbf{REPLICATION\_REFUTED}$.
 
 5. **Tooling & Test Time-Override Restriction**:
    - The `--now-utc` parameter is restricted exclusively to testing environments where `COHORT4_ALLOW_TIME_OVERRIDE=1` is explicitly set. Production launches without this variable reject the parameter.

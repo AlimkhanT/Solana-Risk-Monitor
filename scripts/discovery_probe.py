@@ -19,6 +19,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import certifi
@@ -111,6 +112,7 @@ class DiscoveryProbe:
         require_wsol: bool = True,
         filter_fee_account: bool = True,
         db_path: str | Path | None = None,
+        on_withdraw_notification: Any = None,
     ):
         verify_program_constants()
         self.http_url = rpc_url
@@ -131,6 +133,7 @@ class DiscoveryProbe:
         self.target_events = target_events
         self.max_duration_seconds = max_duration_seconds
         self.require_wsol = require_wsol
+        self.on_withdraw_notification = on_withdraw_notification
 
         # Counters
         self.started_at: float = 0.0
@@ -203,6 +206,37 @@ class DiscoveryProbe:
         except Exception as e:
             self.log_error("FETCH_EXCEPTION", f"{type(e).__name__}: {str(e)}")
             return None
+
+    def handle_ws_message(
+        self,
+        msg: str | dict,
+        http_client: httpx.Client | None = None,
+        tx_data: dict | None = None,
+    ) -> dict | None:
+        """Process incoming WebSocket message for testing or runtime event dispatch."""
+        if isinstance(msg, str):
+            try:
+                data = json.loads(msg)
+            except Exception:
+                return None
+        else:
+            data = msg
+
+        params = data.get("params") or {}
+        result_val = params.get("result", {}).get("value", {})
+        signature = result_val.get("signature")
+        logs = result_val.get("logs", [])
+        err = result_val.get("err")
+
+        if not signature or not logs or err is not None:
+            return None
+
+        if any("Instruction: Withdraw" in l for l in logs):
+            if self.on_withdraw_notification:
+                tx_info = tx_data or (self.fetch_transaction(http_client, signature) if http_client else None)
+                if tx_info:
+                    return self.on_withdraw_notification(signature, tx_info)
+        return None
 
     def parse_initialize_instruction(self, tx_data: dict) -> dict | None:
         """Parse pool initialization instruction to extract pool_state, token_0_mint, token_1_mint."""
@@ -394,6 +428,14 @@ class DiscoveryProbe:
                             err = result_val.get("err")
 
                             if not signature or not logs:
+                                continue
+
+                            # Check for Stream A: live Raydium CPMM Withdraw instruction
+                            if err is None and any("Instruction: Withdraw" in l for l in logs):
+                                if self.on_withdraw_notification:
+                                    tx_info = self.fetch_transaction(http_client, signature)
+                                    if tx_info:
+                                        self.on_withdraw_notification(signature, tx_info)
                                 continue
 
                             # Task 8.1: Save raw discovery event BEFORE any filtering

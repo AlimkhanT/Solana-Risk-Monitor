@@ -763,6 +763,15 @@ def test_amendment1_outcome_taxonomy():
     assert res10["unverified_ratio"] == 0.25
     assert "exceeds pre-registered threshold <= 10.0%" in res10["reason"]
 
+    # 11. Amendment 3 rule: conformity_ratio = k_B / k_verified where k_verified = k_drained - k_unverified
+    # e.g., k_drained = 30, k_unverified = 3 (10% <= 10%), k_b = 27 -> k_verified = 27 -> conformity_ratio = 27/27 = 1.0 (CONFIRMED)
+    # p4 = 27/50 = 54% in [45%, 85%] -> REPLICATED_WITHIN_BOUNDS
+    res11 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=27, k_unverified=3)
+    assert res11["classification"] == "REPLICATED_WITHIN_BOUNDS"
+    assert res11["k_verified"] == 27
+    assert res11["conformity_ratio"] == 1.0
+    assert res11["mechanism_status"] == "CONFIRMED"
+
 
 def test_preflight_does_not_create_db_rows(tmp_path: Path):
     """Amendment 2 Provision 4: --preflight connects, subscribes, and creates 0 rows in any DB table."""
@@ -924,5 +933,97 @@ def test_integration_full_live_drain_capture_pipeline(tmp_path: Path):
     # 9. Verify single-use permit cannot be reused (replay is rejected)
     with pytest.raises(PermissionError):
         collector.record_rpc_call("getTransaction", signature=live_sig)
+    assert collector.rpc_backfill_events_count == 0
+
+
+def test_simulated_ws_withdraw_message_records_to_db(tmp_path: Path):
+    """Verify that simulating an incoming Stream A WebSocket message with Withdraw
+    triggers DiscoveryProbe -> on_stream_a_withdraw_notification -> process_live_withdraw_event
+    and persists a record to cohort4_drain_verifications in SQLite.
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "cohort4_drain_verification.csv"
+
+    start_str = "2026-10-28T18:00:00Z"
+    end_str = "2026-10-29T18:00:00Z"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc=start_str,
+        end_utc=end_str,
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+    )
+
+    # 1. Setup admitted pool in observations
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_addr = "pool_simulated_ws_456"
+    oid = 42
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (?, 'target_mint_42', ?, 1729600000, 3600, 60, '1000000', ?, 'cohort_4_live_websocket')",
+        (oid, pool_addr, actual_creator),
+    )
+    conn.commit()
+    conn.close()
+
+    # Load canonical withdraw sample transaction
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    with sample_file.open("r", encoding="utf-8") as f:
+        sample_tx = json.load(f)
+
+    # Ensure transaction message accountKeys includes our pool_addr
+    res = sample_tx.get("result") or sample_tx
+    tx = res.get("transaction") or {}
+    msg = tx.get("message") or {}
+    msg["accountKeys"].append({"pubkey": pool_addr, "signer": False, "writable": True})
+
+    live_sig = "4WSigStreamAWithdrawNotification999999999999999999999999999999999999999999999999999"
+
+    # 2. Simulate raw WebSocket message from Stream A mentioning Raydium CPMM Program
+    simulated_ws_msg = {
+        "jsonrpc": "2.0",
+        "method": "logsNotification",
+        "params": {
+            "result": {
+                "value": {
+                    "signature": live_sig,
+                    "logs": [
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                        "Program log: Instruction: Withdraw",
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                    ],
+                    "err": None,
+                }
+            }
+        },
+    }
+
+    # 3. Deliver message through probe.handle_ws_message
+    res_rec = collector.discovery_probe.handle_ws_message(simulated_ws_msg, tx_data=sample_tx)
+    assert res_rec is not None
+    assert res_rec["observation_id"] == oid
+    assert res_rec["signature"] == live_sig
+    assert res_rec["criterion_b_passed"] == 1
+
+    # 4. Confirm row exists in cohort4_drain_verifications DB table
+    conn = db.connect(db_file)
+    db_rows = conn.execute(
+        "SELECT * FROM cohort4_drain_verifications WHERE observation_id = ?", (oid,)
+    ).fetchall()
+    assert len(db_rows) == 1
+    assert db_rows[0]["signature"] == live_sig
+    assert db_rows[0]["creator_lp_pre"] == 5044463665576
+    assert db_rows[0]["creator_lp_post"] == 0
+    assert db_rows[0]["criterion_b_passed"] == 1
+    conn.close()
+
+    # Zero backfill invariant holds
     assert collector.rpc_backfill_events_count == 0
 

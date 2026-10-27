@@ -152,6 +152,7 @@ class Cohort4Collector:
             max_duration_seconds=int((self.end_utc - self.start_utc).total_seconds()) + 3600,
             filter_fee_account=True,
             db_path=self.db_path,
+            on_withdraw_notification=self.on_stream_a_withdraw_notification,
         )
 
     def record_live_event(self, signature: str) -> None:
@@ -529,6 +530,50 @@ class Cohort4Collector:
         )
         return record
 
+    def on_stream_a_withdraw_notification(
+        self,
+        signature: str,
+        tx_resp: dict,
+        oid: int | None = None,
+        pool: str | None = None,
+        creator: str | None = None,
+    ) -> dict | None:
+        """Handler for live Stream A WebSocket notifications mentioning Instruction: Withdraw.
+
+        Matches transaction to admitted observation and delegates to process_live_withdraw_event.
+        """
+        if oid is None or pool is None or creator is None:
+            conn = db.connect(self.db_path)
+            obs_rows = conn.execute(
+                "SELECT id, pool, pool_creator FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+            ).fetchall()
+            conn.close()
+
+            res = tx_resp.get("result") or tx_resp
+            tx = res.get("transaction") or {}
+            msg = tx.get("message") or {}
+            raw_keys = msg.get("accountKeys") or []
+            account_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+
+            matched = None
+            for obs in obs_rows:
+                if obs["pool"] in account_keys:
+                    matched = obs
+                    break
+            if not matched:
+                return None
+            oid = matched["id"]
+            pool = matched["pool"]
+            creator = matched["pool_creator"]
+
+        return self.process_live_withdraw_event(
+            signature=signature,
+            tx_resp=tx_resp,
+            oid=oid,
+            pool=pool,
+            creator=creator,
+        )
+
     def process_live_withdraw_event(
         self,
         signature: str,
@@ -812,8 +857,8 @@ def main():
     parser.add_argument("--db", type=Path, default=Path("data/monitor.sqlite3"))
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
-    parser.add_argument("--start-utc", default="2026-10-26T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-10-26T18:00:00Z)")
-    parser.add_argument("--end-utc", default="2026-10-27T06:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-10-27T06:00:00Z)")
+    parser.add_argument("--start-utc", default="2026-10-28T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-10-28T18:00:00Z)")
+    parser.add_argument("--end-utc", default="2026-10-29T18:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-10-29T18:00:00Z)")
     parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
     parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
