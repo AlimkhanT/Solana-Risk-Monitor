@@ -556,6 +556,8 @@ def load_cohort_data(
     mint_cache_path: Path | None = None,
     include_quarantined: bool = False,
     cohort_filter: list[str] | tuple[str, ...] | None = None,
+    min_started_at: float | None = None,
+    max_started_at: float | None = None,
 ) -> list[ObservationData]:
     """Load all observations, snapshots, label results, and mint metadata from database and cache."""
     conn = sqlite3.connect(str(db_path))
@@ -589,19 +591,31 @@ def load_cohort_data(
 
     raw_baselines = load_raw_baselines()
 
+    conditions: list[str] = []
+    params_list: list[Any] = []
+
     if include_quarantined:
-        where_sql = ""
-        params: tuple = ()
+        pass
     elif cohort_filter is not None:
         placeholders = ",".join("?" for _ in cohort_filter)
-        where_sql = f"WHERE o.cohort_label IN ({placeholders}) AND COALESCE(o.exclude_from_horizon_stats, 0) == 0"
-        params = tuple(cohort_filter)
+        conditions.append(f"o.cohort_label IN ({placeholders})")
+        conditions.append("COALESCE(o.exclude_from_horizon_stats, 0) == 0")
+        params_list.extend(cohort_filter)
     else:
-        where_sql = (
-            "WHERE (o.cohort_label IS NULL OR o.cohort_label IN ('cohort_1_manual_pilot', 'cohort_2_live_websocket')) "
-            "AND COALESCE(o.exclude_from_horizon_stats, 0) == 0"
+        conditions.append(
+            "(o.cohort_label IS NULL OR o.cohort_label IN ('cohort_1_manual_pilot', 'cohort_2_live_websocket'))"
         )
-        params = ()
+        conditions.append("COALESCE(o.exclude_from_horizon_stats, 0) == 0")
+
+    if min_started_at is not None:
+        conditions.append("o.started_at >= ?")
+        params_list.append(float(min_started_at))
+    if max_started_at is not None:
+        conditions.append("o.started_at <= ?")
+        params_list.append(float(max_started_at))
+
+    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    params = tuple(params_list)
 
     obs_rows = cur.execute(
         f"""

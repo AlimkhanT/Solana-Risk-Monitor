@@ -332,8 +332,13 @@ class Cohort4Collector:
         conn = db.connect(self.db_path)
         cur = conn.cursor()
 
+        start_ts = self.start_utc.timestamp()
+        end_ts = self.end_utc.timestamp()
+
         cohort4_obs = cur.execute(
-            "SELECT id, pool, pool_creator, started_at, baseline_raw, failed_start FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+            "SELECT id, pool, pool_creator, started_at, baseline_raw, failed_start FROM observations "
+            "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+            (start_ts, end_ts),
         ).fetchall()
         admitted_count = len(cohort4_obs)
 
@@ -369,7 +374,10 @@ class Cohort4Collector:
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
         if "cohort4_drain_verifications" in tables:
             drain_rows = cur.execute(
-                "SELECT count(*), sum(criterion_b_passed) FROM cohort4_drain_verifications"
+                "SELECT count(*), sum(dv.criterion_b_passed) FROM cohort4_drain_verifications dv "
+                "JOIN observations o ON o.id = dv.observation_id "
+                "WHERE o.cohort_label = 'cohort_4_live_websocket' AND o.started_at >= ? AND o.started_at <= ?",
+                (start_ts, end_ts),
             ).fetchone()
             drain_verifications_count = drain_rows[0] or 0
             if drain_verifications_count == 0:
@@ -591,9 +599,13 @@ class Cohort4Collector:
 
         # Step 4: Match to admitted observation if oid/pool/creator not provided
         if oid is None or pool is None or creator is None:
+            start_ts = self.start_utc.timestamp()
+            end_ts = self.end_utc.timestamp()
             conn = db.connect(self.db_path)
             obs_rows = conn.execute(
-                "SELECT id, pool, pool_creator FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+                "SELECT id, pool, pool_creator FROM observations "
+                "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                (start_ts, end_ts),
             ).fetchall()
             conn.close()
 
@@ -727,9 +739,14 @@ class Cohort4Collector:
                 )
                 conn.commit()
 
-                # Check current admitted count for cohort 4
+                start_ts = self.start_utc.timestamp()
+                end_ts = self.end_utc.timestamp()
+
+                # Check current admitted count for active session window
                 cohort4_admitted_count = conn.execute(
-                    "SELECT count(*) FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+                    "SELECT count(*) FROM observations "
+                    "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                    (start_ts, end_ts),
                 ).fetchone()[0]
 
                 # Watch queue pacing: check closed windows and admit pending pools if under ceiling
@@ -788,7 +805,9 @@ class Cohort4Collector:
 
                 # Check for completed horizons & evaluate labels & save drain artifacts
                 cohort4_obs = conn.execute(
-                    "SELECT id, pool, pool_creator, started_at, horizon_s, baseline_raw FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+                    "SELECT id, pool, pool_creator, started_at, horizon_s, baseline_raw FROM observations "
+                    "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                    (start_ts, end_ts),
                 ).fetchall()
                 evaluated_cohort4 = 0
 

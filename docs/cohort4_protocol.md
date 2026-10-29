@@ -313,11 +313,34 @@ Adopted and frozen prior to Cohort 5 data collection:
 
 ---
 
+## 12. COHORT 5 POST-SESSION TOOLING DEVIATION NOTE (2026-10-29)
+
+Recorded upon completion of the Cohort 5 session (`COMPLETED`, `2026-10-29T18:00:10Z`, `rpc_backfill_events_count = 0`) prior to statistical outcome evaluation. All deviations below are documented strictly as **tooling deviations**; recorded database rows and raw data are **not altered retrospectively**:
+
+1. **Tooling Deviation (a) — Stream A Subscription Filter & Unmeasured Criterion B**:
+   - In `DiscoveryProbe.run()`, the runtime WebSocket subscription used `filter_mention = self.fee_account or RAYDIUM_CPMM_PROGRAM_ID`, sending a single `logsSubscribe` with `mentions: [RAYDIUM_POOL_CREATION_FEE_ACCOUNT]` (`DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8`).
+   - Because Raydium CPMM `Withdraw` transactions do not reference the pool creation fee account, live `Withdraw` notifications were never delivered over the WebSocket stream during the session.
+   - As a result, `drain_verifications_count = 0` across 26 drained pools in Cohort 5 ($17$ `POOL_RESERVE_DROP_90` + $9$ `EARLY_RUG`, or $17$ post-baseline `POOL_RESERVE_DROP_90`).
+   - Criterion B was not measured (`criterion_b_passed_count = NOT_MEASURED`), yielding $\text{unverified\_ratio} = 100.0\% > 10.0\%$ pre-registered tolerance threshold $\implies \textbf{MEASUREMENT\_INCOMPLETE}$ for mechanism classification.
+
+2. **Tooling Deviation (b) — Session Window Filtering in Collector & Analysis Counters**:
+   - Collector session summary accounting (`_update_session_summary`, runtime counters, and `Withdraw` observation matching) and `stats_analysis.load_cohort_data` filtered observations solely by `cohort_label = 'cohort_4_live_websocket'` without bounding `started_at`.
+   - Consequently, the raw session summary reported `admitted_pools_count = 77` ($27$ frozen Cohort 4 pools + $50$ new Cohort 5 pools) and `incomplete_snapshots_count = 15` ($4$ from Cohort 4 + $11$ from Cohort 5).
+   - The true Cohort 5 sample size $N_5 = 50$ is strictly defined by applying the pre-registered session intake window filter `started_at` $\in [\text{start\_utc}, \text{end\_utc}]$ (`2026-10-28T18:00:00Z` .. `2026-10-29T18:00:00Z`, i.e., `1793210400 <= started_at <= 1793296800`).
+
+3. **Tooling Deviation (c) — WebSocket Connection Telemetry**:
+   - Session WebSocket telemetry recorded: `reconnect_count = 17`, `total_downtime_seconds = 582.5`, `unobserved_gaps_count = 4`, and `estimated_missed_events = 1`.
+
+4. **Data Invariance**:
+   - Database tables (`observations`, `snapshots`, `label_results`, `cohort4_drain_verifications`) and raw artifacts are preserved as-is without retrospective modification.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen before Cohort 5 data collection (with Amendments 1, 2 & 3).
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
-- Cohort 5 collection not started.
+- Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 2 remains frozen baseline (20/30 WITHDRAW_BY_CREATOR).
 - Cohort 3 remains QUARANTINE.
 - Any RPC backfill event triggers immediate cohort quarantine.
@@ -327,4 +350,5 @@ Adopted and frozen prior to Cohort 5 data collection:
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
+
 

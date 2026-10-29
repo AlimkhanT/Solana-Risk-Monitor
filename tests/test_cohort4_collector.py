@@ -634,9 +634,9 @@ def test_intake_stops_after_end_utc_but_monitoring_continues(tmp_path: Path):
         session_summary_path=summary_file,
     )
 
-    # Insert one admitted pool at 05:50:00 UTC (started_at = 1729921800)
-    # Horizon 3600s closes at 06:50:00 UTC (1729925400)
-    start_t = 1729921800.0
+    # Insert one admitted pool at 05:50:00 UTC (inside 2026-10-25T18:00:00Z .. 2026-10-26T06:00:00Z window)
+    # Horizon 3600s closes at 06:50:00 UTC
+    start_t = parse_iso_utc("2026-10-26T05:50:00Z").timestamp()
     conn = db.connect(db_file)
     conn.execute(
         "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, cohort_label) "
@@ -972,7 +972,7 @@ def test_simulated_ws_withdraw_message_records_to_db(tmp_path: Path):
     conn = db.connect(db_file)
     conn.execute(
         "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
-        "VALUES (?, 'target_mint_42', ?, 1729600000, 3600, 60, '1000000', ?, 'cohort_4_live_websocket')",
+        "VALUES (?, 'target_mint_42', ?, 1793211300, 3600, 60, '1000000', ?, 'cohort_4_live_websocket')",
         (oid, pool_addr, actual_creator),
     )
     conn.commit()
@@ -1126,4 +1126,209 @@ def test_raw_fee_account_events_contains_withdraw_entry(tmp_path: Path):
     assert record["err"] is None
     assert any("Instruction: Withdraw" in l for l in record["logs"])
     assert "received_at" in record
+
+
+def test_window_filter_excludes_27_old_pools_in_summary_and_stats(tmp_path: Path):
+    """Verify that when the DB contains 27 old Cohort 4 rows plus new Cohort 5 rows,
+    both Cohort4Collector._update_session_summary() and stats_analysis.load_cohort_data()
+    count only the new rows inside [start_utc, end_utc].
+    """
+    from scripts.stats_analysis import load_cohort_data
+
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "cohort4_drain_verification.csv"
+
+    start_str = "2026-10-28T18:00:00Z"
+    end_str = "2026-10-29T18:00:00Z"
+    start_ts = 1793210400.0
+    end_ts = 1793296800.0
+
+    conn = db.connect(db_file)
+    # Insert 27 old rows from Cohort 4 window (2026-10-26 .. 2026-10-27)
+    for i in range(1, 28):
+        oid = 95 + i  # 96..122
+        old_ts = 1793040000.0 + i * 60.0
+        # Make 4 of the old pools have incomplete snapshots (failed_start=1)
+        failed_start = 1 if i <= 4 else 0
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, cohort_label) "
+            "VALUES (?, ?, ?, ?, 3600, 60, '10000000000', ?, 'cohort_4_live_websocket')",
+            (oid, f"old_mint_{oid}", f"old_pool_{oid}", old_ts, failed_start),
+        )
+
+    # Insert 5 new rows inside Cohort 5 window (2026-10-28T18:00:00Z .. 2026-10-29T18:00:00Z)
+    for j in range(1, 6):
+        oid = 122 + j  # 123..127
+        new_ts = start_ts + j * 300.0
+        # Make 2 of the new pools have incomplete snapshots (failed_start=1)
+        failed_start = 1 if j <= 2 else 0
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, cohort_label) "
+            "VALUES (?, ?, ?, ?, 3600, 60, '10000000000', ?, 'cohort_4_live_websocket')",
+            (oid, f"new_mint_{oid}", f"new_pool_{oid}", new_ts, failed_start),
+        )
+    conn.commit()
+    conn.close()
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc=start_str,
+        end_utc=end_str,
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+    )
+    collector.status = "COMPLETED"
+    collector._update_session_summary()
+    summary_data = json.loads(summary_file.read_text(encoding="utf-8"))
+
+    # Summary must reflect ONLY the 5 new rows, excluding the 27 old rows
+    assert summary_data["admitted_pools_count"] == 5
+    assert summary_data["incomplete_snapshots_count"] == 2
+
+    # stats_analysis.load_cohort_data with window bounds must return ONLY the 5 new rows
+    new_pools = load_cohort_data(
+        db_file,
+        cohort_filter=["cohort_4_live_websocket"],
+        min_started_at=start_ts,
+        max_started_at=end_ts,
+    )
+    all_pools = load_cohort_data(
+        db_file,
+        cohort_filter=["cohort_4_live_websocket"],
+    )
+
+    assert len(all_pools) == 32
+    assert len(new_pools) == 5
+    assert {r.id for r in new_pools} == {123, 124, 125, 126, 127}
+
+
+def test_real_subscribe_payloads_dual_stream_and_withdraw_handling(tmp_path: Path):
+    """Verify that DiscoveryProbe builds and sends two separate logsSubscribe payloads:
+    id=1 with mentions=[RAYDIUM_POOL_CREATION_FEE_ACCOUNT] for pool creation discovery, and
+    id=2 with mentions=[RAYDIUM_CPMM_PROGRAM_ID] (without fee_account) for Stream A Withdraw capture,
+    and dispatches Withdraw notifications while ignoring non-Withdraw notifications on id=2.
+    """
+    import asyncio
+    import unittest.mock as mock
+    from scripts.discovery_probe import (
+        RAYDIUM_CPMM_PROGRAM_ID,
+        RAYDIUM_POOL_CREATION_FEE_ACCOUNT,
+        DiscoveryProbe,
+    )
+
+    captured_withdraw_sigs: list[str] = []
+    probe = DiscoveryProbe(
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        output_dir=tmp_path / "discovery",
+        target_events=5,
+        on_withdraw_notification=lambda sig: captured_withdraw_sigs.append(sig),
+    )
+
+    payloads = probe.build_subscription_payloads()
+    assert len(payloads) == 2
+
+    sub1, sub2 = payloads[0], payloads[1]
+    assert sub1 == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "logsSubscribe",
+        "params": [
+            {"mentions": [RAYDIUM_POOL_CREATION_FEE_ACCOUNT]},
+            {"commitment": "confirmed"},
+        ],
+    }
+    assert sub2 == {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "logsSubscribe",
+        "params": [
+            {"mentions": [RAYDIUM_CPMM_PROGRAM_ID]},
+            {"commitment": "confirmed"},
+        ],
+    }
+    assert RAYDIUM_POOL_CREATION_FEE_ACCOUNT not in sub2["params"][0]["mentions"]
+    assert sub2["params"][0]["mentions"] == ["CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"]
+
+    # Also test inside DiscoveryProbe.run() with a mocked WebSocket connection
+    sent_payloads: list[dict] = []
+    withdraw_sig = "5StreamADualSubWithdrawSig99999999999999999999999999999999999999999999999999999999"
+    swap_sig = "5StreamADualSubSwapIgnoredSig9999999999999999999999999999999999999999999999999999"
+
+    ws_messages = [
+        json.dumps({"jsonrpc": "2.0", "result": 101, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 202, "id": 2}),
+        # Non-Withdraw notification on cpmm_sub_id (202) -> must be ignored
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 303000001},
+                    "value": {
+                        "signature": swap_sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: SwapBaseInput",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+        # Withdraw notification on cpmm_sub_id (202) without fee_account -> must be captured and dispatched
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 303000002},
+                    "value": {
+                        "signature": withdraw_sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Withdraw",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+    ]
+
+    class FakeWS:
+        def __init__(self):
+            self._idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, data: str):
+            sent_payloads.append(json.loads(data))
+
+        async def recv(self) -> str:
+            if self._idx < len(ws_messages):
+                msg = ws_messages[self._idx]
+                self._idx += 1
+                return msg
+            probe._stop_requested = True
+            raise TimeoutError()
+
+    with mock.patch("scripts.discovery_probe.websockets.connect", return_value=FakeWS()):
+        asyncio.run(probe.run())
+
+    assert sent_payloads == payloads
+    assert captured_withdraw_sigs == [withdraw_sig]
+
 

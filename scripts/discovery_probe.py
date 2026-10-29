@@ -330,6 +330,38 @@ class DiscoveryProbe:
             return self.wsol_events_found >= self.target_events
         return self.events_found >= self.target_events
 
+    def build_subscription_payloads(self) -> list[dict]:
+        """Build WebSocket logsSubscribe payloads.
+
+        - Stream B (Creation Fee Account or primary filter): id=1
+        - Stream A (Raydium CPMM Program ID for live Withdraw capture, without fee_account filter): id=2
+        """
+        filter_mention = self.fee_account or RAYDIUM_CPMM_PROGRAM_ID
+        payloads = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "logsSubscribe",
+                "params": [
+                    {"mentions": [filter_mention]},
+                    {"commitment": "confirmed"},
+                ],
+            }
+        ]
+        if self.on_withdraw_notification is not None and filter_mention != RAYDIUM_CPMM_PROGRAM_ID:
+            payloads.append(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "logsSubscribe",
+                    "params": [
+                        {"mentions": [RAYDIUM_CPMM_PROGRAM_ID]},
+                        {"commitment": "confirmed"},
+                    ],
+                }
+            )
+        return payloads
+
     async def run(self):
         self.started_at = time.time()
         masked_http = mask_url(self.http_url)
@@ -342,15 +374,7 @@ class DiscoveryProbe:
         filter_mention = self.fee_account or RAYDIUM_CPMM_PROGRAM_ID
         print(f"Filtering for: {filter_mention} {'(Creation Fee Account)' if self.fee_account else '(Program ID)'} + Instruction: Initialize")
 
-        sub_payload = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "logsSubscribe",
-            "params": [
-                {"mentions": [filter_mention]},
-                {"commitment": "confirmed"},
-            ],
-        }
+        sub_payloads = self.build_subscription_payloads()
 
         with httpx.Client(verify=certifi.where()) as http_client:
             drop_start: float | None = None
@@ -373,9 +397,20 @@ class DiscoveryProbe:
                         self.ws_url, ssl=ssl_ctx, ping_interval=20, ping_timeout=20
                     ) as ws:
                         self.ws_connections_count += 1
-                        await ws.send(json.dumps(sub_payload))
+                        fee_sub_id = None
+                        cpmm_sub_id = None
+                        for sub_p in sub_payloads:
+                            await ws.send(json.dumps(sub_p))
                         resp = await ws.recv()
                         print(f"Subscribed: {resp}")
+                        try:
+                            resp_json = json.loads(resp)
+                            if resp_json.get("id") == 1:
+                                fee_sub_id = resp_json.get("result")
+                            elif resp_json.get("id") == 2:
+                                cpmm_sub_id = resp_json.get("result")
+                        except Exception:
+                            pass
 
                         if drop_start is not None:
                             downtime = time.time() - drop_start
@@ -425,15 +460,28 @@ class DiscoveryProbe:
                             except Exception:
                                 continue
 
+                            if "id" in data and "result" in data and "params" not in data:
+                                if data.get("id") == 1:
+                                    fee_sub_id = data.get("result")
+                                elif data.get("id") == 2:
+                                    cpmm_sub_id = data.get("result")
+                                print(f"Subscribed: {msg}")
+                                continue
+
                             params = data.get("params")
                             if not params:
                                 continue
+                            sub_id = params.get("subscription")
                             result_val = params.get("result", {}).get("value", {})
                             signature = result_val.get("signature")
                             logs = result_val.get("logs", [])
                             err = result_val.get("err")
 
                             if not signature or not logs:
+                                continue
+
+                            is_withdraw = err is None and any("Instruction: Withdraw" in l for l in logs)
+                            if cpmm_sub_id is not None and sub_id == cpmm_sub_id and not is_withdraw:
                                 continue
 
                             # Task 8.1 / Amendment 3: Save raw discovery event BEFORE any filtering
@@ -447,7 +495,7 @@ class DiscoveryProbe:
                             log_raw_discovery_event(self.raw_events_file, raw_record)
 
                             # Check for Stream A: live Raydium CPMM Withdraw instruction
-                            if err is None and any("Instruction: Withdraw" in l for l in logs):
+                            if is_withdraw:
                                 if self.on_withdraw_notification:
                                     self.on_withdraw_notification(signature)
                                 continue
