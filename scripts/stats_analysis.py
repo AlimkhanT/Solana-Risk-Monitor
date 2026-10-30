@@ -1908,35 +1908,60 @@ def classify_cohort4_outcome(
     k_b: int | str | None,
     incomplete_count: int = 0,
     k_b_incomplete: int = 0,
-    k_unverified: int = 0,
+    k_unverified: int | None = None,
+    k_post_baseline: int | None = None,
+    k_early_rug: int = 0,
 ) -> dict[str, Any]:
-    """Pre-registered outcome classification matrix for Cohort 4/5 replication.
+    """Pre-registered outcome classification matrix for Cohort 4/5/6 replication (Amendment 4 Option 4B).
 
-    Enforces Amendment 1 & 3 provisions:
+    Enforces Amendment 1, 3 & 4 (Option 4B) provisions:
     - N < 30 -> INSUFFICIENT_SAMPLE
-    - If k_b is NOT_MEASURED (or None):
-      - If N < 30 -> INSUFFICIENT_SAMPLE (k_B = NOT_MEASURED)
-      - If N >= 30 -> MEASUREMENT_INCOMPLETE (cannot classify mechanism without measurements)
-    - If k_unverified / k_drained > 0.10 -> MEASUREMENT_INCOMPLETE (unverified tolerance exceeded)
-    - If k_b is numeric:
-      - Primary denominator: all admitted pools (k_b / n_admitted)
-      - Sensitivity analysis: excluding incomplete snapshots
-      - Criterion B conformity ratio (k_b / k_drained):
-        - 100%: REPLICATED_WITHIN_BOUNDS if rate in [0.45, 0.85] else RATE_DRIFT
-        - [90%, 100%): PARTIAL_SUPPORT
-        - < 90%: REPLICATION_REFUTED
+    - Mechanism verification scope (Criterion B, k_B, conformity, unverified_ratio <= 10%)
+      applies ONLY to post-baseline drains:
+        k_drained_verified_scope = k_post_baseline (pools with POOL_RESERVE_DROP_90 == POSITIVE).
+    - EARLY_RUG == POSITIVE pools (k_early_rug):
+      - Included in k_drained for overall drain frequency reporting;
+      - Marked UNVERIFIED_PRE_ADMISSION;
+      - Excluded from unverified_ratio denominator (k_post_baseline) and from k_verified;
+      - Reported separately via k_early_rug, early_rug_rate, and early_rug_share_of_drained.
+    - Primary metric: p4 = k_B / n_admitted (where k_B counts verified post-baseline drains only).
+      Exploratory overall drain rate (k_drained / n_admitted) is reported separately.
     """
     is_not_measured = k_b == "NOT_MEASURED" or k_b is None
+    explicit_post_scope = (k_post_baseline is not None) or (k_early_rug > 0)
+
+    if k_post_baseline is None:
+        k_post_baseline = max(0, k_drained - k_early_rug)
+    elif k_early_rug == 0 and k_drained > k_post_baseline:
+        k_early_rug = k_drained - k_post_baseline
+
+    if k_unverified is None:
+        if explicit_post_scope and not is_not_measured and isinstance(k_b, (int, float)):
+            k_unverified = max(0, k_post_baseline - int(k_b))
+        else:
+            k_unverified = 0
+
+    early_rug_status = "UNVERIFIED_PRE_ADMISSION" if k_early_rug > 0 else "NONE"
+    early_rug_rate = round(k_early_rug / n_admitted, 4) if n_admitted > 0 else 0.0
+    early_rug_share = round(k_early_rug / k_drained, 4) if k_drained > 0 else 0.0
+    exploratory_drain_rate = round(k_drained / n_admitted, 4) if n_admitted > 0 else 0.0
 
     if n_admitted < 30:
         return {
             "classification": "INSUFFICIENT_SAMPLE",
             "n_admitted": n_admitted,
             "k_drained": k_drained,
+            "k_post_baseline": k_post_baseline,
+            "k_drained_verified_scope": k_post_baseline,
+            "k_early_rug": k_early_rug,
+            "early_rug_status": early_rug_status,
+            "early_rug_rate": early_rug_rate,
+            "early_rug_share_of_drained": early_rug_share,
+            "exploratory_drain_rate": exploratory_drain_rate,
             "k_b": "NOT_MEASURED" if is_not_measured else k_b,
             "k_unverified": k_unverified,
             "primary_rate": "NOT_MEASURED" if is_not_measured else (round(k_b / n_admitted, 4) if n_admitted > 0 else 0.0),
-            "conformity_ratio": "NOT_MEASURED" if is_not_measured else (round(k_b / k_drained, 4) if k_drained > 0 else 0.0),
+            "conformity_ratio": "NOT_MEASURED" if is_not_measured else (round(k_b / k_post_baseline, 4) if k_post_baseline > 0 else 0.0),
             "sensitivity_rate": "NOT_MEASURED" if is_not_measured else 0.0,
             "n_complete": max(0, n_admitted - incomplete_count),
             "incomplete_count": incomplete_count,
@@ -1951,6 +1976,13 @@ def classify_cohort4_outcome(
             "rate_status": "NOT_MEASURED",
             "n_admitted": n_admitted,
             "k_drained": k_drained,
+            "k_post_baseline": k_post_baseline,
+            "k_drained_verified_scope": k_post_baseline,
+            "k_early_rug": k_early_rug,
+            "early_rug_status": early_rug_status,
+            "early_rug_rate": early_rug_rate,
+            "early_rug_share_of_drained": early_rug_share,
+            "exploratory_drain_rate": exploratory_drain_rate,
             "k_b": "NOT_MEASURED",
             "k_unverified": k_unverified,
             "primary_rate": "NOT_MEASURED",
@@ -1961,8 +1993,10 @@ def classify_cohort4_outcome(
             "reason": "Criterion B (k_B) is NOT_MEASURED: live drain transaction verifications were not captured. Mechanism cannot be classified.",
         }
 
-    # Check unverified drain ratio tolerance (Amendment 3: <= 10.0%, otherwise MEASUREMENT_INCOMPLETE)
-    if k_drained > 0 and (k_unverified / k_drained) > 0.10:
+    unverified_ratio = (k_unverified / k_post_baseline) if k_post_baseline > 0 else 0.0
+
+    # Check unverified drain ratio tolerance on post-baseline scope (Amendment 3 & 4B: <= 10.0%, otherwise MEASUREMENT_INCOMPLETE)
+    if k_post_baseline > 0 and unverified_ratio > 0.10:
         p4_tmp = round(k_b / n_admitted, 4) if isinstance(k_b, (int, float)) and n_admitted > 0 else 0.0
         return {
             "classification": "MEASUREMENT_INCOMPLETE",
@@ -1970,15 +2004,22 @@ def classify_cohort4_outcome(
             "rate_status": "WITHIN_BOUNDS" if 0.45 <= p4_tmp <= 0.85 else "RATE_DRIFT",
             "n_admitted": n_admitted,
             "k_drained": k_drained,
+            "k_post_baseline": k_post_baseline,
+            "k_drained_verified_scope": k_post_baseline,
+            "k_early_rug": k_early_rug,
+            "early_rug_status": early_rug_status,
+            "early_rug_rate": early_rug_rate,
+            "early_rug_share_of_drained": early_rug_share,
+            "exploratory_drain_rate": exploratory_drain_rate,
             "k_b": k_b,
             "k_unverified": k_unverified,
-            "unverified_ratio": round(k_unverified / k_drained, 4),
+            "unverified_ratio": round(unverified_ratio, 4),
             "primary_rate": p4_tmp,
             "conformity_ratio": "NOT_MEASURED",
             "sensitivity_rate": 0.0,
             "n_complete": max(0, n_admitted - incomplete_count),
             "incomplete_count": incomplete_count,
-            "reason": f"Unverified drain ratio {k_unverified / k_drained:.1%} exceeds pre-registered threshold <= 10.0% (session measurement incomplete)",
+            "reason": f"Unverified post-baseline drain ratio {unverified_ratio:.1%} ({k_unverified}/{k_post_baseline}) exceeds pre-registered threshold <= 10.0% (session measurement incomplete)",
         }
 
     p4 = k_b / n_admitted
@@ -1988,16 +2029,24 @@ def classify_cohort4_outcome(
     k_complete = k_b - k_b_incomplete
     p4_sensitivity = (k_complete / n_complete) if n_complete > 0 else 0.0
 
-    # Special case: k_drained == 0 (no reserve drops observed)
-    if k_drained == 0:
+    # Special case: k_post_baseline == 0 (no post-baseline reserve drops observed)
+    if k_post_baseline == 0:
         return {
             "classification": "RATE_DRIFT",
             "mechanism_status": "NOT_OBSERVED",
             "rate_status": "RATE_DRIFT",
             "n_admitted": n_admitted,
-            "k_drained": 0,
+            "k_drained": k_drained,
+            "k_post_baseline": 0,
+            "k_drained_verified_scope": 0,
+            "k_early_rug": k_early_rug,
+            "early_rug_status": early_rug_status,
+            "early_rug_rate": early_rug_rate,
+            "early_rug_share_of_drained": early_rug_share,
+            "exploratory_drain_rate": exploratory_drain_rate,
             "k_b": 0,
             "k_unverified": 0,
+            "unverified_ratio": 0.0,
             "primary_rate": 0.0,
             "conformity_ratio": 0.0,
             "sensitivity_rate": 0.0,
@@ -2006,7 +2055,7 @@ def classify_cohort4_outcome(
             "reason": "k_drained = 0: механизм не наблюдался; rate p4 = 0.0% yields RATE_DRIFT",
         }
 
-    k_verified = k_drained - k_unverified
+    k_verified = k_post_baseline - k_unverified
     conformity = (k_b / k_verified) if k_verified > 0 else 0.0
 
     # Step 2: Independent mechanism classification
@@ -2047,9 +2096,17 @@ def classify_cohort4_outcome(
         "rate_status": rate_status,
         "n_admitted": n_admitted,
         "k_drained": k_drained,
+        "k_post_baseline": k_post_baseline,
+        "k_drained_verified_scope": k_post_baseline,
+        "k_early_rug": k_early_rug,
+        "early_rug_status": early_rug_status,
+        "early_rug_rate": early_rug_rate,
+        "early_rug_share_of_drained": early_rug_share,
+        "exploratory_drain_rate": exploratory_drain_rate,
         "k_b": k_b,
         "k_unverified": k_unverified,
         "k_verified": k_verified,
+        "unverified_ratio": round(unverified_ratio, 4),
         "primary_rate": round(p4, 4),
         "conformity_ratio": round(conformity, 4),
         "sensitivity_rate": round(p4_sensitivity, 4),

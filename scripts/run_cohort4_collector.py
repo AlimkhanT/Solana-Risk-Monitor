@@ -555,7 +555,13 @@ class Cohort4Collector:
             drain_rows = cur.execute(
                 "SELECT count(*), sum(dv.criterion_b_passed) FROM cohort4_drain_verifications dv "
                 "JOIN observations o ON o.id = dv.observation_id "
-                "WHERE o.cohort_label = 'cohort_4_live_websocket' AND o.started_at >= ? AND o.started_at <= ?",
+                "WHERE o.cohort_label = 'cohort_4_live_websocket' "
+                "AND o.started_at >= ? AND o.started_at <= ? "
+                "AND COALESCE(o.failed_start, 0) = 0 "
+                "AND NOT EXISTS ("
+                "    SELECT 1 FROM label_results lr "
+                "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
+                ")",
                 (start_ts, end_ts),
             ).fetchone()
             drain_verifications_count = drain_rows[0] or 0
@@ -784,14 +790,20 @@ class Cohort4Collector:
         if not tx_resp:
             return None
 
-        # Step 4: Match to admitted observation if oid/pool/creator not provided
+        # Step 4: Match to admitted post-baseline observation if oid/pool/creator not provided
         if oid is None or pool is None or creator is None:
             start_ts = self.start_utc.timestamp()
             end_ts = self.end_utc.timestamp()
             conn = db.connect(self.db_path)
             obs_rows = conn.execute(
-                "SELECT id, pool, pool_creator FROM observations "
-                "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                "SELECT o.id, o.pool, o.pool_creator FROM observations o "
+                "WHERE o.cohort_label = 'cohort_4_live_websocket' "
+                "AND o.started_at >= ? AND o.started_at <= ? "
+                "AND COALESCE(o.failed_start, 0) = 0 "
+                "AND NOT EXISTS ("
+                "    SELECT 1 FROM label_results lr "
+                "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
+                ")",
                 (start_ts, end_ts),
             ).fetchall()
             conn.close()

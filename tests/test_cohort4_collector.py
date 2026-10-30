@@ -1965,3 +1965,173 @@ def test_classify_cohort4_outcome_k_drained_26_with_early_rug():
     assert res["k_drained"] == 26
     assert res["k_unverified"] == 26
     assert res["unverified_ratio"] == 1.0
+
+
+def test_amendment4_option_4b_post_baseline_verification_scope():
+    """Amendment 4 Option 4B:
+    1) k_drained=26, k_post_baseline=17, k_b=17, k_early_rug=9
+       => unverified_ratio = 0/17 = 0%, conformity = 1.0, k_verified = 17,
+          early_rug_status = UNVERIFIED_PRE_ADMISSION (excluded from 10% threshold).
+    2) k_drained=26, k_post_baseline=17, k_b=15, k_early_rug=9
+       => unverified_ratio = 2/17 = 11.8% > 10% => MEASUREMENT_INCOMPLETE.
+    """
+    # Case 1: 17/17 post-baseline verified, 9 EARLY_RUG excluded from unverified_ratio
+    res_ok = classify_cohort4_outcome(
+        n_admitted=50,
+        k_drained=26,
+        k_post_baseline=17,
+        k_b=17,
+        k_early_rug=9,
+    )
+    assert res_ok["k_drained"] == 26
+    assert res_ok["k_post_baseline"] == 17
+    assert res_ok["k_drained_verified_scope"] == 17
+    assert res_ok["k_early_rug"] == 9
+    assert res_ok["early_rug_status"] == "UNVERIFIED_PRE_ADMISSION"
+    assert res_ok["early_rug_rate"] == round(9 / 50, 4)
+    assert res_ok["early_rug_share_of_drained"] == round(9 / 26, 4)
+    assert res_ok["exploratory_drain_rate"] == round(26 / 50, 4)
+    assert res_ok["k_unverified"] == 0
+    assert res_ok["k_verified"] == 17
+    assert res_ok["unverified_ratio"] == 0.0
+    assert res_ok["conformity_ratio"] == 1.0
+    assert res_ok["mechanism_status"] == "CONFIRMED"
+    assert res_ok["primary_rate"] == round(17 / 50, 4)
+    assert res_ok["classification"] != "MEASUREMENT_INCOMPLETE"
+
+    # Case 2: 15/17 post-baseline verified (2 unverified out of 17 = 11.76% > 10%) -> MEASUREMENT_INCOMPLETE
+    res_inc = classify_cohort4_outcome(
+        n_admitted=50,
+        k_drained=26,
+        k_post_baseline=17,
+        k_b=15,
+        k_early_rug=9,
+    )
+    assert res_inc["k_drained"] == 26
+    assert res_inc["k_post_baseline"] == 17
+    assert res_inc["k_early_rug"] == 9
+    assert res_inc["early_rug_status"] == "UNVERIFIED_PRE_ADMISSION"
+    assert res_inc["k_unverified"] == 2
+    assert res_inc["unverified_ratio"] == round(2 / 17, 4)
+    assert res_inc["unverified_ratio"] > 0.10
+    assert res_inc["classification"] == "MEASUREMENT_INCOMPLETE"
+    assert res_inc["mechanism_status"] == "MEASUREMENT_INCOMPLETE"
+
+
+def test_smoke_early_rug_withdraw_does_not_break_post_baseline_counting(tmp_path: Path):
+    """Smoke scenario: Verify that Withdraw notifications for EARLY_RUG pools (either pre-admission
+    or admitted with failed_start=1 / EARLY_RUG == POSITIVE) do NOT corrupt post-baseline
+    drain_verifications_count, criterion_b_passed_count, or classify_cohort4_outcome metrics.
+    """
+    import copy
+
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "cohort4_drain_verification.csv"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-28T18:00:00Z",
+        end_utc="2026-10-29T18:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+    )
+
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    early_rug_pre_admit_pool = "PoolEarlyRugPreAdmit1111111111111111111111111"
+    early_rug_admitted_pool = "PoolEarlyRugAdmitted2222222222222222222222222"
+    post_baseline_drop90_pool = "PoolPostBaselineDrop9033333333333333333333333"
+
+    conn = db.connect(db_file)
+    # 1. Pre-admission pool: only in discoveries, not in observations
+    conn.execute(
+        "INSERT INTO discoveries(mint, pool, detected_at, source, pool_creator) VALUES (?, ?, ?, 'discovery_fee_account', ?)",
+        ("mint_pre_1", early_rug_pre_admit_pool, 1793211000.0, actual_creator),
+    )
+    # 2. Admitted EARLY_RUG pool: in observations with failed_start=1 and EARLY_RUG=POSITIVE
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, pool_creator, cohort_label) "
+        "VALUES (201, 'mint_early_201', ?, 1793211100.0, 3600, 60, '0', 1, ?, 'cohort_4_live_websocket')",
+        (early_rug_admitted_pool, actual_creator),
+    )
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+        "VALUES (201, 'EARLY_RUG', 'v2', 'POSITIVE', 'pool_died_before_horizon_start', 0)"
+    )
+    # 3. Admitted post-baseline POOL_RESERVE_DROP_90 pool: failed_start=0
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, pool_creator, cohort_label) "
+        "VALUES (202, 'mint_post_202', ?, 1793211200.0, 3600, 60, '10000000000', 0, ?, 'cohort_4_live_websocket')",
+        (post_baseline_drop90_pool, actual_creator),
+    )
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+        "VALUES (202, 'POOL_RESERVE_DROP_90', 'v2', 'POSITIVE', 'reserve_drop_99pct', 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    base_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+
+    def make_tx_for_pool(pool_pubkey: str) -> dict:
+        tx_copy = copy.deepcopy(base_tx)
+        res = tx_copy.get("result") or tx_copy
+        res["transaction"]["message"]["accountKeys"].append(
+            {"pubkey": pool_pubkey, "signer": False, "writable": True}
+        )
+        return tx_copy
+
+    sig_pre = "5EarlyRugPreAdmitWithdrawSig99999999999999999999999999999999999999999999999999999999"
+    sig_early = "5EarlyRugAdmittedWithdrawSig99999999999999999999999999999999999999999999999999999999"
+    sig_post = "5PostBaselineDrop90WithdrawSig999999999999999999999999999999999999999999999999999999"
+
+    tx_map = {
+        sig_pre: make_tx_for_pool(early_rug_pre_admit_pool),
+        sig_early: make_tx_for_pool(early_rug_admitted_pool),
+        sig_post: make_tx_for_pool(post_baseline_drop90_pool),
+    }
+    collector.fetch_transaction = lambda s: tx_map[s]
+
+    def make_ws_withdraw(sig: str) -> dict:
+        return {
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 307000001},
+                    "value": {
+                        "signature": sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Withdraw",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }
+
+    # Deliver Withdraw for pre-admission EARLY_RUG, admitted EARLY_RUG, and post-baseline DROP_90
+    res_pre = collector.discovery_probe.handle_ws_message(make_ws_withdraw(sig_pre), is_cpmm_stream=True)
+    res_early = collector.discovery_probe.handle_ws_message(make_ws_withdraw(sig_early), is_cpmm_stream=True)
+    res_post = collector.discovery_probe.handle_ws_message(make_ws_withdraw(sig_post), is_cpmm_stream=True)
+
+    assert res_pre is None
+    assert res_early is None
+    assert res_post is not None
+    assert res_post["observation_id"] == 202
+    assert res_post["criterion_b_passed"] == 1
+
+    collector._update_session_summary()
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary["drain_verifications_count"] == 1
+    assert summary["criterion_b_passed_count"] == 1
+    assert collector.rpc_backfill_events_count == 0
+

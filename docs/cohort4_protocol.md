@@ -336,34 +336,45 @@ Recorded upon completion of the Cohort 5 session (`COMPLETED`, `2026-10-29T18:00
 
 ---
 
-## 13. AMENDMENT 4 (2026-10-30, COHORT 6 PRE-INTAKE PROTOCOL & `k_drained` DEFINITION)
+## 13. AMENDMENT 4 (2026-10-30, COHORT 6 PRE-INTAKE PROTOCOL — OPTION 4B: POST-BASELINE VERIFICATION SCOPE)
 
-Adopted and frozen prior to Cohort 6 data collection:
+Adopted and frozen prior to Cohort 6 data collection (**Option 4B selected**):
 
-1. **Pre-Registered Definition of $k_{\text{drained}}$ and `EARLY_RUG` Pre-Admission `Withdraw` Rules**:
-   - For Cohort 6, the set of drained pools ($k_{\text{drained}}$) is defined as all admitted pools in the session window that satisfy **either** `POOL_RESERVE_DROP_90 == POSITIVE` **or** `EARLY_RUG == POSITIVE`:
-     $$k_{\text{drained}} = \left|\{i \in \text{Admitted}_6 : \text{POOL\_RESERVE\_DROP\_90}(i) = \text{POSITIVE} \lor \text{EARLY\_RUG}(i) = \text{POSITIVE}\}\right|$$
-   - Pools with `EARLY_RUG == POSITIVE` (where reserve drain occurred prior to the first horizon snapshot $t_0$, causing `POOL_RESERVE_DROP_90` to be marked `NOT_APPLICABLE` with `reason = 'pool_died_before_horizon_start'`) are accounted for separately in reporting and `reason` breakdowns, and are included in $k_{\text{drained}}$.
-   - **Structural Timing of `EARLY_RUG` vs. Window Admission (`admit_window`)**:
-     - Because `watch_pools` admits pools into `observations` only after the 1-minute discovery window closes (`admit_window`), an `EARLY_RUG` withdrawal frequently occurs during the $0\text{--}60\text{ s}$ interval *between* `Initialize` discovery ($t_{\text{init}}$, when the pool is recorded in `discoveries` and `fee_account_events`) and admission into `observations` ($t_0$).
-     - Under the current `process_live_withdraw_event` implementation (which matches `accountKeys` strictly against rows already present in `observations`), a live `Withdraw` arriving prior to `admit_window` insertion is discarded as unmatched, leaving that `EARLY_RUG` pool structurally `UNVERIFIED`.
-     - **Impact on the $\le 10.0\%$ `UNVERIFIED` Threshold**: In Cohort 5, `EARLY_RUG` accounted for $9/26 = 34.6\%$ of drained pools. If `EARLY_RUG` pools are included in the denominator of $\text{unverified\_ratio} = k_{\text{unverified}} / k_{\text{drained}}$ without pre-admission matching, structurally unverified `EARLY_RUG` pools alone will exceed the $10.0\%$ threshold and force `MEASUREMENT_INCOMPLETE` even when dual-stream WebSocket capture operates with zero drops.
-     - **Explicit Pre-Launch Resolution Options (Requires Explicit Selection Before Cohort 6 Launch)**:
-       - **Option 4A (Live Pre-Admission Buffer / `discoveries` Matching — Zero Backfill)**: Match incoming live `Withdraw` transactions against both `observations` and `discoveries` (registered at $t_{\text{init}}$); if the pool is in `discoveries` (`watch_queue`) awaiting minute-window closure, buffer the live verification artifact by `pool_address` and link `observation_id` in `cohort4_drain_verifications` immediately upon `admit_window` admission.
-       - **Option 4B (Post-Admission Denominator Partition)**: Keep `observations`-only matching, report `EARLY_RUG` separately as pre-admission drains, and evaluate the $\le 10.0\%$ `UNVERIFIED` operational threshold strictly over post-admission drains (`POOL_RESERVE_DROP_90 == POSITIVE`, where the `observations` row existed at the time of drain).
+1. **Post-Baseline Mechanism Verification Scope (`k_drained_verified_scope`)**:
+   - For Cohort 6, mechanism verification (Criterion B, $k_B$, conformity ratio, and the $\text{unverified\_ratio} \le 10.0\%$ operational threshold) applies **strictly and exclusively to post-baseline drains**:
+     $$k_{\text{drained\_verified\_scope}} = k_{\text{post\_baseline}} = \left|\{i \in \text{Admitted}_6 : \text{POOL\_RESERVE\_DROP\_90}(i) = \text{POSITIVE}\}\right|$$
+   - The unverified count $k_{\text{unverified}}$ is computed **only** over post-baseline drains (`POOL_RESERVE_DROP_90 == POSITIVE` without a live-captured `Withdraw` verification):
+     $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{post\_baseline}}} \le 10.0\%$$
+     $$k_{\text{verified}} = k_{\text{post\_baseline}} - k_{\text{unverified}}, \qquad \text{conformity\_ratio} = \frac{k_B}{k_{\text{verified}}}$$
+   - If $\text{unverified\_ratio} > 10.0\%$, the session is classified as $\textbf{MEASUREMENT\_INCOMPLETE}$.
 
-2. **Dual-Subscription Event Deduplication (`BoundedSignatureLRU`) & CPMM Raw-Log Filtering**:
+2. **`EARLY_RUG` Accounting (`UNVERIFIED_PRE_ADMISSION`)**:
+   - Pools with `EARLY_RUG == POSITIVE` ($k_{\text{early\_rug}}$, where reserve drain occurred prior to the first horizon snapshot $t_0$, before or during window admission via `admit_window`):
+     - **Are included** in $k_{\text{drained}} = k_{\text{post\_baseline}} + k_{\text{early\_rug}}$ for reporting overall drain frequency;
+     - Are explicitly tagged **`UNVERIFIED_PRE_ADMISSION`**;
+     - **Do NOT enter** the denominator of $\text{unverified\_ratio}$ ($k_{\text{post\_baseline}}$), **do NOT enter** $k_{\text{verified}}$, and **do NOT enter** $k_B$ (any `Withdraw` associated with an `EARLY_RUG` pool is excluded from post-baseline $k_B$ / $k_{\text{verified}}$ counts);
+     - Are reported separately in cohort summaries and statistical reports via $k_{\text{early\_rug}}$ and their proportions ($k_{\text{early\_rug}} / N_6$ and $k_{\text{early\_rug}} / k_{\text{drained}}$).
+
+3. **Primary Metric ($p_4$) vs. Exploratory Total Drain Rate**:
+   - **Primary replication metric**:
+     $$p_4 = \frac{k_B}{N_6}$$
+     where $k_B$ counts **only** verified post-baseline drains (`POOL_RESERVE_DROP_90 == POSITIVE` passing Criterion B), evaluated against the pre-registered replication bounds $[45.0\%, 85.0\%]$.
+   - **Exploratory total drain rate**:
+     $$p_{\text{total\_drain, exploratory}} = \frac{k_{\text{post\_baseline}} + k_{\text{early\_rug}}}{N_6} = \frac{k_{\text{drained}}}{N_6}$$
+     is reported strictly as a separate exploratory metric and does not govern primary outcome classification.
+
+4. **Dual-Subscription Event Deduplication (`BoundedSignatureLRU`) & CPMM Raw-Log Filtering**:
    - `DiscoveryProbe` subscribes simultaneously to Stream B (`mentions: [RAYDIUM_POOL_CREATION_FEE_ACCOUNT]`, `id=1`) for pool creation discovery and Stream A (`mentions: [RAYDIUM_CPMM_PROGRAM_ID]`, `id=2`, without `fee_account` filter) for live `Withdraw` capture.
    - Signature deduplication sets (`processed_signatures`, `processed_withdraw_signatures`, and `raw_logged_signatures`) use a bounded LRU structure (`BoundedSignatureLRU`, capacity $50{,}000$ signatures) to prevent unbounded memory growth over 24-hour sessions.
    - **Race-Safe Stream Separation**: Non-`Withdraw` notifications arriving on the CPMM subscription (`id=2`)—specifically `Initialize` notifications that arrive on `id=2` before their duplicate arrives on the fee-account subscription (`id=1`)—are **never** added to `processed_signatures`. Only fee-stream notifications (`id=1`) and valid `Withdraw` notifications populate discovery deduplication, guaranteeing that an `Initialize` arriving first on `id=2` never suppresses pool discovery on `id=1`.
    - **CPMM Raw JSONL Filtering**: On the fee-account stream (`id=1`), all notifications are persisted to `raw_fee_account_events.jsonl`. On the CPMM program stream (`id=2`), **only** notifications containing `Instruction: Withdraw` or `Instruction: Initialize` are written to `raw_fee_account_events.jsonl` (deduplicated via `raw_logged_signatures`); all other CPMM instructions (such as `Swap`) increment `cpmm_other_notifications_count` without bloating `raw_fee_account_events.jsonl`.
 
-3. **Unmatched `Withdraw` RPC Load & Pre-Fetch Matching Architecture**:
-   - Under global `logsSubscribe(mentions=[RAYDIUM_CPMM_PROGRAM_ID])`, Solana `logsNotification` payloads provide only `signature`, `logs`, and `err` (Raydium CPMM `Withdraw` logs do not print the pool pubkey in text logs). Consequently, `process_live_withdraw_event` currently consumes a single-use live permit (`record_live_event` $\to$ `record_rpc_call("getTransaction", sig)` $\to$ `fetch_transaction(sig)`) for every mainnet Raydium CPMM `Withdraw` and then filters by matching `accountKeys` against admitted `observations` (returning `None` for unmatched pools).
+5. **Unmatched `Withdraw` RPC Load & Pre-Fetch Matching Architecture**:
+   - Under global `logsSubscribe(mentions=[RAYDIUM_CPMM_PROGRAM_ID])`, Solana `logsNotification` payloads provide only `signature`, `logs`, and `err` (Raydium CPMM `Withdraw` logs do not print the pool pubkey in text logs). Consequently, `process_live_withdraw_event` consumes a single-use live permit (`record_live_event` $\to$ `record_rpc_call("getTransaction", sig)` $\to$ `fetch_transaction(sig)`) for every mainnet Raydium CPMM `Withdraw` and then filters by matching `accountKeys` against admitted post-baseline `observations` (returning `None` for unmatched or `EARLY_RUG` pools).
    - **24-Hour Load Estimate**: Across all Raydium CPMM pools on Solana mainnet, `Instruction: Withdraw` occurs approximately $500\text{--}2{,}500$ times per 24 hours ($\approx 0.35\text{--}1.7\text{ calls/min}$, costing $500\text{--}2{,}500$ RPC credits/day, with `rpc_backfill_events_count = 0`).
-   - **Pre-Fetch Matching Design (If Pre-`getTransaction` Filtering Is Required)**: Replace or supplement global CPMM `Withdraw` triggering with per-pool `logsSubscribe(mentions=[pool_address])` opened dynamically when a pool is discovered/admitted (max $50\text{--}70$ concurrent active subscriptions, unsubscribed when the pool's 60-minute horizon completes). Because each subscription ID is bound to a known cohort `pool_address`, any notification containing `Instruction: Withdraw` is matched to its cohort pool *before* calling `getTransaction`, reducing 24-hour `Withdraw` `getTransaction` calls from $\sim 500\text{--}2{,}500$ to $\le 30\text{--}50$ ($>95\%$ reduction).
+   - **Pre-Fetch Matching Design (If Pre-`getTransaction` Filtering Is Required)**: Replace or supplement global CPMM `Withdraw` triggering with per-pool `logsSubscribe(mentions=[pool_address])` opened dynamically when a pool is discovered/admitted (max $50\text{--}70$ concurrent active subscriptions, unsubscribed when the pool's 60-minute horizon completes).
 
-4. **Dual-Stream Preflight (`--preflight`), Live Withdraw Smoke Test (`--smoke-withdraw`), and Reconnect Telemetry**:
+6. **Dual-Stream Preflight (`--preflight`), Live Withdraw Smoke Test (`--smoke-withdraw`), and Reconnect Telemetry**:
    - `--preflight` verifies that both `logsSubscribe` requests (`id=1` and `id=2`) are transmitted, both subscription confirmations are received (`Stream A discovery: OK`, `Stream A withdraw: OK`), and the connection remains open, with 0 database writes.
    - `--smoke-withdraw` provides a standalone manual diagnostic mode (isolated from the production database using a temporary SQLite/CSV path unless explicitly overridden) that subscribes to both streams, awaits a live `Instruction: Withdraw` notification (up to 15 minutes), verifies single-use permit ordering (`record_live_event` $\to$ `record_rpc_call` $\to$ `fetch_transaction`), and logs the parsed LP fields (`creator_lp_pre`, `creator_lp_post`, `criterion_b_passed`).
    - Reconnect attempts apply exponential backoff with random jitter; reaching `max_consecutive_reconnect_failures` transitions session status to `DEGRADED`. Heartbeat and session summary record `reconnect_count`, `total_downtime_seconds`, `unobserved_gaps_count`, `estimated_missed_events`, and `cpmm_other_notifications_count`.
@@ -372,14 +383,17 @@ Adopted and frozen prior to Cohort 6 data collection:
 
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3 & 4).
+- Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3 & 4 — Option 4B).
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
-- Cohort 6 pre-registered `k_drained` definition: `POOL_RESERVE_DROP_90 == POSITIVE` OR `EARLY_RUG == POSITIVE` (`EARLY_RUG` reported separately in reason, included in `k_drained`).
+- Cohort 6 pre-registered Option 4B scope:
+  - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
+  - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
+  - Primary metric: `p4 = k_B / N6` (verified post-baseline drains only); exploratory total drain `(DROP_90 + EARLY_RUG) / N6` reported separately.
 - Cohort 2 remains frozen baseline (20/30 WITHDRAW_BY_CREATOR).
 - Cohort 3 remains QUARANTINE.
 - Any RPC backfill event triggers immediate cohort quarantine.
-- Primary endpoint: proportion of drained pools (`k_drained`) explained by Withdraw signed by creator-dominant LP.
+- Primary endpoint: proportion of admitted pools (`p4 = k_B / N6`) with post-baseline drain verified as Withdraw signed by creator-dominant LP.
 - Primary replication bounds: [45%, 85%].
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
