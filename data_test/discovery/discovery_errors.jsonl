@@ -46,3 +46,24 @@
 {"utc_time": "2026-10-27T03:53:31.695791+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.69s", "downtime_s": 2.69}
 {"utc_time": "2026-10-27T04:14:21.866096+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
 {"utc_time": "2026-10-27T04:14:24.579919+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.72s", "downtime_s": 2.72}
+{"utc_time": "2026-10-28T18:34:08.107130+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-28T18:34:10.652130+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.55s", "downtime_s": 2.55}
+{"utc_time": "2026-10-28T21:00:32.975410+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-28T21:00:36.110936+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.14s", "downtime_s": 3.14}
+{"utc_time": "2026-10-28T22:09:56.003282+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-28T22:09:58.615539+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.61s", "downtime_s": 2.61}
+{"utc_time": "2026-10-29T02:28:10.138393+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-10-29T02:28:22.176520+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #2, backoff 4.0s)", "downtime_s": 12.04}
+{"utc_time": "2026-10-29T02:28:36.210833+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #3, backoff 8.0s)", "downtime_s": 26.07}
+{"utc_time": "2026-10-29T02:28:54.243792+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #4, backoff 16.0s)", "downtime_s": 44.11}
+{"utc_time": "2026-10-29T02:29:20.273815+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #5, backoff 30.0s)", "downtime_s": 70.14}
+{"utc_time": "2026-10-29T02:30:00.308600+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #6, backoff 30.0s)", "downtime_s": 110.17}
+{"utc_time": "2026-10-29T02:30:40.334489+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #7, backoff 30.0s)", "downtime_s": 150.2}
+{"utc_time": "2026-10-29T02:31:20.369329+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #8, backoff 30.0s)", "downtime_s": 190.23}
+{"utc_time": "2026-10-29T02:32:20.402568+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #9, backoff 30.0s)", "downtime_s": 250.26}
+{"utc_time": "2026-10-29T02:33:20.436351+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #10, backoff 30.0s)", "downtime_s": 310.3}
+{"utc_time": "2026-10-29T02:34:20.470516+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #11, backoff 30.0s)", "downtime_s": 370.33}
+{"utc_time": "2026-10-29T02:35:20.503767+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #12, backoff 30.0s)", "downtime_s": 430.37}
+{"utc_time": "2026-10-29T02:36:20.546053+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #13, backoff 30.0s)", "downtime_s": 490.41}
+{"utc_time": "2026-10-29T02:37:13.835116+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #14, backoff 30.0s)", "downtime_s": 543.7}
+{"utc_time": "2026-10-29T02:37:44.346512+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 574.21s", "downtime_s": 574.21}
