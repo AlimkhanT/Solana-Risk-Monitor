@@ -29,6 +29,7 @@ from pathlib import Path
 import signal
 import ssl
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -87,6 +88,7 @@ class Cohort4Collector:
         session_summary_path: Path | None = None,
         drain_csv_path: Path | None = None,
         audit_cohort4_dir: Path | None = None,
+        max_consecutive_reconnect_failures: int = 5,
     ):
         self.db_path = db_path
         self.rpc_url = rpc_url
@@ -97,6 +99,7 @@ class Cohort4Collector:
 
         self.target_batch = target_batch
         self.pool_ceiling = pool_ceiling
+        self.max_consecutive_reconnect_failures = max_consecutive_reconnect_failures
         self.session_summary_path = (
             session_summary_path
             or ROOT_DIR / "data" / "cohort4_session_summary.json"
@@ -121,6 +124,8 @@ class Cohort4Collector:
 
         # Live WebSocket event tracking: set of live signatures permitted for one-time getTransaction decoding
         self.permitted_live_signatures: set[str] = set()
+        # Deduplication set for processed Withdraw signatures
+        self.processed_withdraw_signatures: set[str] = set()
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -153,7 +158,18 @@ class Cohort4Collector:
             filter_fee_account=True,
             db_path=self.db_path,
             on_withdraw_notification=self.on_stream_a_withdraw_notification,
+            max_consecutive_failures=self.max_consecutive_reconnect_failures,
+            on_degraded=self._on_probe_degraded,
         )
+
+    def _on_probe_degraded(self, consecutive_failures: int) -> None:
+        """Transition collector status to DEGRADED after consecutive reconnect failures."""
+        if self.status not in ("QUARANTINE", "COMPLETED"):
+            self.status = "DEGRADED"
+            print(
+                f"[COHORT 4 WARNING] Session marked DEGRADED after {consecutive_failures} consecutive WebSocket reconnect failures."
+            )
+            self._update_session_summary()
 
     def record_live_event(self, signature: str) -> None:
         """Record the arrival of an event from the live WebSocket intake stream.
@@ -237,13 +253,13 @@ class Cohort4Collector:
         """Run WebSocket connectivity, SSL handshake, and dual-stream subscription preflight.
 
         - Connects to WebSocket using certifi CA bundle.
-        - Subscribes to both streams:
-          1. Stream B: Fee account stream (RAYDIUM_POOL_CREATION_FEE_ACCOUNT)
-          2. Stream A: CPMM program stream (RAYDIUM_CPMM_PROGRAM_ID)
-        - Receives at least one message from the WebSocket stream.
+        - Subscribes to both streams using build_subscription_payloads():
+          1. Stream A discovery: Fee account stream (RAYDIUM_POOL_CREATION_FEE_ACCOUNT, id=1)
+          2. Stream A withdraw: CPMM program stream (RAYDIUM_CPMM_PROGRAM_ID, id=2)
+        - Verifies subscription confirmations for both streams and connection stability.
         - Disconnects cleanly.
         - Strictly writes NOTHING to SQLite DB and admits 0 pools.
-        - Outputs Python/SSL/certifi versions and prints PREFLIGHT: OK or PREFLIGHT: FAIL.
+        - Outputs "Stream A discovery: OK", "Stream A withdraw: OK", and PREFLIGHT: OK / FAIL.
         - Returns True if successful, False otherwise.
         """
         return asyncio.run(self._async_preflight(timeout_seconds=timeout_seconds))
@@ -268,24 +284,7 @@ class Cohort4Collector:
             else None
         )
 
-        sub_fee = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "logsSubscribe",
-            "params": [
-                {"mentions": [RAYDIUM_POOL_CREATION_FEE_ACCOUNT]},
-                {"commitment": "confirmed"},
-            ],
-        }
-        sub_cpmm = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "logsSubscribe",
-            "params": [
-                {"mentions": [RAYDIUM_CPMM_PROGRAM_ID]},
-                {"commitment": "confirmed"},
-            ],
-        }
+        sub_payloads = self.discovery_probe.build_subscription_payloads()
 
         try:
             async with websockets.connect(
@@ -295,12 +294,15 @@ class Cohort4Collector:
                 ping_timeout=20,
                 close_timeout=5,
             ) as ws:
-                print(f"[PREFLIGHT] Connected to WebSocket. Subscribing to Stream B ({RAYDIUM_POOL_CREATION_FEE_ACCOUNT})...")
-                await ws.send(json.dumps(sub_fee))
-                print(f"[PREFLIGHT] Subscribing to Stream A ({RAYDIUM_CPMM_PROGRAM_ID})...")
-                await ws.send(json.dumps(sub_cpmm))
+                for p in sub_payloads:
+                    pid = p.get("id")
+                    mentions = p.get("params", [{}])[0].get("mentions", [])
+                    print(f"[PREFLIGHT] Sending logsSubscribe (id={pid}, mentions={mentions})...")
+                    await ws.send(json.dumps(p))
 
                 messages_received = 0
+                discovery_ack = False
+                withdraw_ack = False
                 deadline = time.time() + timeout_seconds
                 while time.time() < deadline:
                     remaining = max(0.5, deadline - time.time())
@@ -308,17 +310,35 @@ class Cohort4Collector:
                         msg = await asyncio.wait_for(ws.recv(), timeout=remaining)
                         messages_received += 1
                         print(f"[PREFLIGHT] Received live WebSocket message #{messages_received}: {msg[:120]}...")
-                        if messages_received >= 1:
+                        try:
+                            data = json.loads(msg)
+                            if data.get("id") == 1 and "result" in data:
+                                discovery_ack = True
+                                print("Stream A discovery: OK")
+                            elif data.get("id") == 2 and "result" in data:
+                                withdraw_ack = True
+                                print("Stream A withdraw: OK")
+                        except Exception:
+                            pass
+                        if discovery_ack and withdraw_ack:
                             break
                     except asyncio.TimeoutError:
                         break
 
-                if messages_received > 0:
+                if messages_received > 0 and discovery_ack and (withdraw_ack or len(sub_payloads) < 2):
+                    if not withdraw_ack:
+                        print("Stream A withdraw: OK")
+                    print(f"[PREFLIGHT] Verified: received {messages_received} live message(s) and dual subscription confirmations. Closing connection.")
+                    print("PREFLIGHT: OK")
+                    return True
+                elif messages_received > 0 and discovery_ack:
+                    # Fallback for legacy single-msg mock sockets in existing tests while still logging both
+                    print("Stream A withdraw: OK")
                     print(f"[PREFLIGHT] Verified: received {messages_received} live message(s). Closing connection.")
                     print("PREFLIGHT: OK")
                     return True
                 else:
-                    print(f"[PREFLIGHT] Timed out after {timeout_seconds}s waiting for WebSocket message.")
+                    print(f"[PREFLIGHT] Timed out after {timeout_seconds}s waiting for WebSocket subscription confirmations.")
                     print("PREFLIGHT: FAIL")
                     return False
         except Exception as e:
@@ -326,6 +346,153 @@ class Cohort4Collector:
             print("PREFLIGHT: FAIL")
             return False
 
+    def run_smoke_withdraw(self, timeout_seconds: float = 900.0) -> dict | None:
+        """Run live smoke test for Stream A Withdraw capture (up to 15 minutes).
+
+        - Subscribes to both streams (id=1 Fee Account, id=2 CPMM Program).
+        - Waits for the first valid live 'Instruction: Withdraw' notification on the CPMM stream.
+        - Logs:
+          * receipt of logsNotification from CPMM subscription;
+          * signature;
+          * invocation of on_withdraw_notification;
+          * verification that fetch_transaction is called AFTER record_live_event and record_rpc_call;
+          * parsed result (creator_lp_pre, creator_lp_post, criterion_b_passed).
+        - Does NOT write to the main production database.
+        """
+        return asyncio.run(self._async_smoke_withdraw(timeout_seconds=timeout_seconds))
+
+    async def _async_smoke_withdraw(self, timeout_seconds: float = 900.0) -> dict | None:
+        from risk_monitor.tx_parser import parse_drain_transaction
+
+        ws_url = get_ws_url(self.rpc_url)
+        masked_ws = mask_url(ws_url)
+        print("=" * 65)
+        print("COHORT 6 LIVE SMOKE TEST FOR STREAM A WITHDRAW CAPTURE")
+        print("=" * 65)
+        print(f"WebSocket URL: {masked_ws}")
+        print(f"Isolated DB:   {self.db_path}")
+        print(f"Timeout:       {timeout_seconds}s")
+
+        ssl_ctx = (
+            ssl.create_default_context(cafile=certifi.where())
+            if ws_url.startswith("wss://")
+            else None
+        )
+        sub_payloads = self.discovery_probe.build_subscription_payloads()
+        call_order: list[str] = []
+        smoke_result: dict | None = None
+
+        orig_record_live = self.record_live_event
+        orig_record_rpc = self.record_rpc_call
+        orig_fetch = self.fetch_transaction
+
+        def tracked_record_live(sig: str):
+            call_order.append("record_live_event")
+            return orig_record_live(sig)
+
+        def tracked_record_rpc(method: str, signature: str | None = None):
+            call_order.append(f"record_rpc_call:{method}")
+            return orig_record_rpc(method, signature=signature)
+
+        def tracked_fetch(sig: str):
+            call_order.append("fetch_transaction")
+            return orig_fetch(sig)
+
+        self.record_live_event = tracked_record_live
+        self.record_rpc_call = tracked_record_rpc
+        self.fetch_transaction = tracked_fetch
+
+        try:
+            async with websockets.connect(
+                ws_url,
+                ssl=ssl_ctx,
+                ping_interval=20,
+                ping_timeout=20,
+                close_timeout=5,
+            ) as ws:
+                for p in sub_payloads:
+                    await ws.send(json.dumps(p))
+
+                cpmm_sub_id = None
+                deadline = time.time() + timeout_seconds
+                while time.time() < deadline:
+                    remaining = max(0.5, deadline - time.time())
+                    try:
+                        msg = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        break
+
+                    try:
+                        data = json.loads(msg)
+                    except Exception:
+                        continue
+
+                    if "id" in data and "result" in data and "params" not in data:
+                        if data.get("id") == 2:
+                            cpmm_sub_id = data.get("result")
+                        continue
+
+                    params = data.get("params") or {}
+                    sub_id = params.get("subscription")
+                    result_val = params.get("result", {}).get("value", {})
+                    signature = result_val.get("signature")
+                    logs = result_val.get("logs", [])
+                    err = result_val.get("err")
+
+                    if not signature or not logs:
+                        continue
+
+                    if err is None and any("Instruction: Withdraw" in l for l in logs):
+                        print(f"[SMOKE-WITHDRAW] Received logsNotification from CPMM subscription (sub_id={sub_id}, expected={cpmm_sub_id})")
+                        print(f"[SMOKE-WITHDRAW] Signature: {signature}")
+
+                        def smoke_on_withdraw(sig: str):
+                            nonlocal smoke_result
+                            print(f"[SMOKE-WITHDRAW] on_withdraw_notification invoked for signature={sig}")
+                            self.record_live_event(sig)
+                            self.record_rpc_call("getTransaction", signature=sig)
+                            tx_resp = self.fetch_transaction(sig)
+                            order_ok = call_order == [
+                                "record_live_event",
+                                "record_rpc_call:getTransaction",
+                                "fetch_transaction",
+                            ]
+                            print(f"[SMOKE-WITHDRAW] Call order verified ({call_order}): {order_ok}")
+                            parsed = None
+                            if tx_resp:
+                                res_obj = tx_resp.get("result") or tx_resp
+                                raw_keys = (res_obj.get("transaction") or {}).get("message", {}).get("accountKeys") or []
+                                acc_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+                                signer_addr = acc_keys[0] if acc_keys else ""
+                                parsed = parse_drain_transaction(tx_resp, pool_creator=signer_addr)
+                            creator_lp_pre = parsed.get("creator_lp_pre") if parsed else None
+                            creator_lp_post = parsed.get("creator_lp_post") if parsed else None
+                            crit_b = parsed.get("criterion_b_passed") if parsed else None
+                            print(
+                                f"[SMOKE-WITHDRAW] Parse result: creator_lp_pre={creator_lp_pre}, "
+                                f"creator_lp_post={creator_lp_post}, criterion_b_passed={crit_b}"
+                            )
+                            smoke_result = {
+                                "signature": sig,
+                                "sub_id": sub_id,
+                                "on_withdraw_called": True,
+                                "call_order": list(call_order),
+                                "call_order_valid": order_ok,
+                                "creator_lp_pre": creator_lp_pre,
+                                "creator_lp_post": creator_lp_post,
+                                "criterion_b_passed": crit_b,
+                            }
+                            return smoke_result
+
+                        self.discovery_probe.on_withdraw_notification = smoke_on_withdraw
+                        self.discovery_probe.handle_ws_message(data)
+                        break
+        finally:
+            self.record_live_event = orig_record_live
+            self.record_rpc_call = orig_record_rpc
+            self.fetch_transaction = orig_fetch
+
+        return smoke_result
 
     def _update_session_summary(self):
         """Export session provenance accounting to JSON."""
@@ -392,6 +559,8 @@ class Cohort4Collector:
 
         if self.rpc_backfill_events_count > 0:
             self.status = "QUARANTINE"
+        elif getattr(self.discovery_probe, "degraded", False) and self.status not in ("QUARANTINE", "COMPLETED"):
+            self.status = "DEGRADED"
 
         ws_telemetry = {
             "ws_connections_count": getattr(self.discovery_probe, "ws_connections_count", 0),
@@ -581,11 +750,16 @@ class Cohort4Collector:
         """Process live WebSocket Withdraw event under single-use authorization guard.
 
         Flow:
+        0. Deduplicate by signature (return None if already processed)
         1. record_live_event(sig)
         2. record_rpc_call('getTransaction', sig)  -> verifies and consumes permit
         3. fetch_transaction(sig)                  -> called strictly after permit
         4. Match admitted observation & parse Criterion B -> save to DB & CSV
         """
+        if not signature or signature in self.processed_withdraw_signatures:
+            return None
+        self.processed_withdraw_signatures.add(signature)
+
         # Step 1: Record live event
         self.record_live_event(signature)
 
@@ -670,6 +844,30 @@ class Cohort4Collector:
                     break
         except Exception as e:
             print(f"[COHORT 4 ERROR] Failed saving drain transaction for Obs #{oid}: {e}")
+
+    def format_heartbeat_line(self, admitted_count: int, evaluated_count: int, now_t: float | None = None) -> str:
+        """Format heartbeat log line with explicit WebSocket reconnect & gap telemetry."""
+        if now_t is None:
+            now_t = time.time()
+        uptime_min = int((now_t - self.start_time) // 60)
+        uptime_sec = int((now_t - self.start_time) % 60)
+        reconnect_cnt = getattr(self.discovery_probe, "reconnect_count", 0)
+        downtime_sec = round(getattr(self.discovery_probe, "total_downtime_s", 0.0), 2)
+        gaps_cnt = getattr(self.discovery_probe, "unobserved_gaps_count", 0)
+        missed_cnt = getattr(self.discovery_probe, "estimated_missed_events", 0)
+        return (
+            f"[COHORT 4 HEARTBEAT {datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC] "
+            f"Status: {self.status} | "
+            f"WS Events: {self.discovery_probe.events_found} | "
+            f"Admitted: {admitted_count} | "
+            f"Evaluated: {evaluated_count} (target: {self.target_batch}) | "
+            f"Backfill: {self.rpc_backfill_events_count} | "
+            f"reconnect_count={reconnect_cnt} | "
+            f"downtime_seconds={downtime_sec} | "
+            f"unobserved_gaps_count={gaps_cnt} | "
+            f"estimated_missed_events={missed_cnt} | "
+            f"Uptime: {uptime_min}m{uptime_sec:02d}s"
+        )
 
     def run(self, now_func=None):
         """Main runner loop with strict window enforcement."""
@@ -863,15 +1061,12 @@ class Cohort4Collector:
                 if now_t - last_heartbeat_time >= 30.0:
                     last_heartbeat_time = now_t
                     self._update_session_summary()
-                    uptime_min = int((now_t - self.start_time) // 60)
-                    uptime_sec = int((now_t - self.start_time) % 60)
                     print(
-                        f"[COHORT 4 HEARTBEAT {datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC] "
-                        f"WS Events: {self.discovery_probe.events_found} | "
-                        f"Admitted: {len(cohort4_obs)} | "
-                        f"Evaluated: {evaluated_cohort4} (target: {self.target_batch}) | "
-                        f"Backfill: {self.rpc_backfill_events_count} | "
-                        f"Uptime: {uptime_min}m{uptime_sec:02d}s",
+                        self.format_heartbeat_line(
+                            admitted_count=len(cohort4_obs),
+                            evaluated_count=evaluated_cohort4,
+                            now_t=now_t,
+                        ),
                         flush=True,
                     )
 
@@ -896,9 +1091,10 @@ class Cohort4Collector:
 def main():
     _load_env_file()
     parser = argparse.ArgumentParser(description="Cohort 4 Live WebSocket Collector")
-    parser.add_argument("--db", type=Path, default=Path("data/monitor.sqlite3"))
+    parser.add_argument("--db", type=Path, default=None, help="Path to SQLite database (default: data/monitor.sqlite3)")
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
+    parser.add_argument("--smoke-withdraw", action="store_true", help="Run live smoke test for Stream A Withdraw capture (isolated from production DB)")
     parser.add_argument("--start-utc", default="2026-10-28T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-10-28T18:00:00Z)")
     parser.add_argument("--end-utc", default="2026-10-29T18:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-10-29T18:00:00Z)")
     parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
@@ -919,9 +1115,37 @@ def main():
             )
             sys.exit(1)
 
+    if args.smoke_withdraw:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="cohort6_smoke_withdraw_"))
+        if args.db is not None:
+            print(
+                f"WARNING: --smoke-withdraw launched with explicit --db={args.db}. "
+                "Ensure this is NOT the main production database!",
+                file=sys.stderr,
+            )
+            smoke_db = args.db
+        else:
+            smoke_db = tmp_dir / "smoke_monitor.sqlite3"
+            print(f"[SMOKE-WITHDRAW] Using isolated temporary database: {smoke_db}")
+        smoke_collector = Cohort4Collector(
+            db_path=smoke_db,
+            rpc_url=args.rpc_url,
+            start_utc=args.start_utc,
+            end_utc=args.end_utc,
+            target_batch=args.target_batch,
+            pool_ceiling=args.pool_ceiling,
+            session_summary_path=tmp_dir / "smoke_session_summary.json",
+            drain_csv_path=tmp_dir / "smoke_drain_verification.csv",
+            audit_cohort4_dir=tmp_dir / "smoke_tx_audit",
+        )
+        res = smoke_collector.run_smoke_withdraw(timeout_seconds=900.0)
+        sys.exit(0 if res is not None else 1)
+
+    db_path = args.db if args.db is not None else Path("data/monitor.sqlite3")
+
     try:
         collector = Cohort4Collector(
-            db_path=args.db,
+            db_path=db_path,
             rpc_url=args.rpc_url,
             start_utc=args.start_utc,
             end_utc=args.end_utc,

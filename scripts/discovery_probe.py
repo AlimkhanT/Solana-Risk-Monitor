@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import os
+import random
 import signal
 import ssl
 import sys
@@ -113,6 +114,8 @@ class DiscoveryProbe:
         filter_fee_account: bool = True,
         db_path: str | Path | None = None,
         on_withdraw_notification: Any = None,
+        max_consecutive_failures: int = 5,
+        on_degraded: Callable[[int], None] | None = None,
     ):
         verify_program_constants()
         self.http_url = rpc_url
@@ -134,6 +137,13 @@ class DiscoveryProbe:
         self.max_duration_seconds = max_duration_seconds
         self.require_wsol = require_wsol
         self.on_withdraw_notification = on_withdraw_notification
+        self.max_consecutive_failures = max_consecutive_failures
+        self.on_degraded = on_degraded
+
+        # Deduplication & state
+        self.processed_signatures: set[str] = set()
+        self.degraded: bool = False
+        self.consecutive_failures: int = 0
 
         # Counters
         self.started_at: float = 0.0
@@ -159,6 +169,12 @@ class DiscoveryProbe:
         self.delays: list[float] = []
         self._stop_requested: bool = False
         self.total_downtime_s: float = 0.0
+
+    def compute_reconnect_backoff(self, attempt: int) -> float:
+        """Compute exponential reconnect backoff with random jitter."""
+        base = min(30.0, 2.0 * (2 ** min(max(0, attempt - 1), 4)))
+        jitter = random.uniform(0.0, 0.25 * base)
+        return round(base + jitter, 2)
 
     def log_error(self, err_type: str, details: str, downtime_s: float | None = None):
         record = {
@@ -229,7 +245,12 @@ class DiscoveryProbe:
         if not signature or not logs:
             return None
 
-        # Save raw discovery event BEFORE any filtering
+        # Deduplicate by signature across dual subscriptions
+        if signature in self.processed_signatures:
+            return None
+        self.processed_signatures.add(signature)
+
+        # Save raw discovery event BEFORE any instruction filtering
         raw_record = {
             "received_at": time.time(),
             "signature": signature,
@@ -439,7 +460,7 @@ class DiscoveryProbe:
                                 except Exception:
                                     pass
                             drop_start = None
-                        consecutive_failures = 0
+                        self.consecutive_failures = 0
 
                         while not self.target_reached and not self._stop_requested:
                             if time.time() - self.started_at >= self.max_duration_seconds:
@@ -453,7 +474,6 @@ class DiscoveryProbe:
 
                             msg_bytes = msg.encode("utf-8") if isinstance(msg, str) else msg
                             self.ws_bytes_received += len(msg_bytes)
-                            self.logs_notifications += 1
 
                             try:
                                 data = json.loads(msg)
@@ -481,10 +501,13 @@ class DiscoveryProbe:
                                 continue
 
                             is_withdraw = err is None and any("Instruction: Withdraw" in l for l in logs)
-                            if cpmm_sub_id is not None and sub_id == cpmm_sub_id and not is_withdraw:
-                                continue
 
-                            # Task 8.1 / Amendment 3: Save raw discovery event BEFORE any filtering
+                            # Deduplicate by signature across dual subscriptions (Stream A + Stream B)
+                            if signature in self.processed_signatures:
+                                continue
+                            self.processed_signatures.add(signature)
+
+                            # Task 8.1 / Amendment 3: Save raw discovery event BEFORE any instruction filtering
                             raw_record = {
                                 "received_at": time.time(),
                                 "signature": signature,
@@ -499,6 +522,12 @@ class DiscoveryProbe:
                                 if self.on_withdraw_notification:
                                     self.on_withdraw_notification(signature)
                                 continue
+
+                            # Ignore non-Withdraw messages arriving on the CPMM subscription (Stream A)
+                            if cpmm_sub_id is not None and sub_id == cpmm_sub_id:
+                                continue
+
+                            self.logs_notifications += 1
 
                             if err is not None:
                                 if self.db_path:
@@ -731,12 +760,16 @@ class DiscoveryProbe:
                         drop_start = time.time()
                     self.connection_drops += 1
                     self.reconnect_count += 1
-                    consecutive_failures += 1
-                    backoff = min(30.0, 2.0 * (2 ** min(consecutive_failures - 1, 4)))
+                    self.consecutive_failures += 1
+                    if self.consecutive_failures >= self.max_consecutive_failures:
+                        self.degraded = True
+                        if self.on_degraded:
+                            self.on_degraded(self.consecutive_failures)
+                    backoff = self.compute_reconnect_backoff(self.consecutive_failures)
                     current_downtime = time.time() - drop_start
                     self.log_error(
                         "WS_CLOSED",
-                        f"Code {e.code}: {e.reason} (attempt #{consecutive_failures}, backoff {backoff}s)",
+                        f"Code {e.code}: {e.reason} (attempt #{self.consecutive_failures}, backoff {backoff}s)",
                         downtime_s=current_downtime,
                     )
                     print(
@@ -749,12 +782,16 @@ class DiscoveryProbe:
                         drop_start = time.time()
                     self.connection_drops += 1
                     self.reconnect_count += 1
-                    consecutive_failures += 1
-                    backoff = min(30.0, 2.0 * (2 ** min(consecutive_failures - 1, 4)))
+                    self.consecutive_failures += 1
+                    if self.consecutive_failures >= self.max_consecutive_failures:
+                        self.degraded = True
+                        if self.on_degraded:
+                            self.on_degraded(self.consecutive_failures)
+                    backoff = self.compute_reconnect_backoff(self.consecutive_failures)
                     current_downtime = time.time() - drop_start
                     self.log_error(
                         "WS_EXCEPTION",
-                        f"{type(e).__name__}: {str(e)} (attempt #{consecutive_failures}, backoff {backoff}s)",
+                        f"{type(e).__name__}: {str(e)} (attempt #{self.consecutive_failures}, backoff {backoff}s)",
                         downtime_s=current_downtime,
                     )
                     print(

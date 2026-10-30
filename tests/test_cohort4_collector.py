@@ -1332,3 +1332,418 @@ def test_real_subscribe_payloads_dual_stream_and_withdraw_handling(tmp_path: Pat
     assert captured_withdraw_sigs == [withdraw_sig]
 
 
+def test_duplicate_ws_withdraw_message_deduped_single_db_row_and_single_fetch(tmp_path: Path):
+    """Task 1: Verify that when the same WebSocket Withdraw message is delivered twice
+    (e.g. from dual subscriptions), DiscoveryProbe and process_live_withdraw_event deduplicate
+    by signature: exactly 1 row in cohort4_drain_verifications and 1 fetch_transaction call.
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "cohort4_drain_verification.csv"
+    discovery_dir = tmp_path / "discovery"
+    discovery_dir.mkdir(parents=True, exist_ok=True)
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-28T18:00:00Z",
+        end_utc="2026-10-29T18:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+    )
+    collector.discovery_probe.output_dir = discovery_dir
+    collector.discovery_probe.raw_events_file = discovery_dir / "raw_fee_account_events.jsonl"
+
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_addr = "pool_dedup_ws_789"
+    oid = 150
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (?, 'target_mint_150', ?, 1793211300, 3600, 60, '1000000', ?, 'cohort_4_live_websocket')",
+        (oid, pool_addr, actual_creator),
+    )
+    conn.commit()
+    conn.close()
+
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    with sample_file.open("r", encoding="utf-8") as f:
+        sample_tx = json.load(f)
+    res = sample_tx.get("result") or sample_tx
+    res["transaction"]["message"]["accountKeys"].append({"pubkey": pool_addr, "signer": False, "writable": True})
+
+    dup_sig = "5DupWithdrawSig999999999999999999999999999999999999999999999999999999999999999999999"
+    ws_msg = {
+        "jsonrpc": "2.0",
+        "method": "logsNotification",
+        "params": {
+            "result": {
+                "context": {"slot": 304000001},
+                "value": {
+                    "signature": dup_sig,
+                    "logs": [
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                        "Program log: Instruction: Withdraw",
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                    ],
+                    "err": None,
+                },
+            }
+        },
+    }
+
+    fetch_calls = []
+
+    def mock_fetch(sig):
+        fetch_calls.append(sig)
+        return sample_tx
+
+    collector.fetch_transaction = mock_fetch
+
+    # 1. Deliver the exact same WS message twice through DiscoveryProbe.handle_ws_message
+    r1 = collector.discovery_probe.handle_ws_message(ws_msg)
+    r2 = collector.discovery_probe.handle_ws_message(ws_msg)
+    assert r1 is not None
+    assert r2 is None
+
+    # 2. Also call process_live_withdraw_event directly a second time with the same signature
+    r3 = collector.process_live_withdraw_event(dup_sig)
+    assert r3 is None
+
+    # Exactly 1 fetch_transaction call
+    assert len(fetch_calls) == 1
+    assert fetch_calls == [dup_sig]
+
+    # Exactly 1 row in cohort4_drain_verifications
+    conn = db.connect(db_file)
+    rows = conn.execute(
+        "SELECT * FROM cohort4_drain_verifications WHERE observation_id = ?", (oid,)
+    ).fetchall()
+    conn.close()
+    assert len(rows) == 1
+    assert rows[0]["signature"] == dup_sig
+
+
+def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path):
+    """Task 2: Verify that a CPMM stream message without 'Instruction: Withdraw'
+    does NOT invoke on_withdraw_notification, is saved to raw_fee_account_events.jsonl,
+    and does not break Initialize discovery on Stream B.
+    """
+    import asyncio
+    import unittest.mock as mock
+    from scripts.discovery_probe import DiscoveryProbe
+
+    discovery_dir = tmp_path / "discovery"
+    discovery_dir.mkdir(parents=True, exist_ok=True)
+    withdraw_calls: list[str] = []
+
+    probe = DiscoveryProbe(
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        output_dir=discovery_dir,
+        target_events=5,
+        on_withdraw_notification=lambda sig: withdraw_calls.append(sig),
+    )
+
+    swap_sig = "5CpmmSwapOnlySig99999999999999999999999999999999999999999999999999999999999999999999"
+    failed_withdraw_sig = "5CpmmFailedWithdrawSig9999999999999999999999999999999999999999999999999999999999999"
+
+    ws_messages = [
+        json.dumps({"jsonrpc": "2.0", "result": 101, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 202, "id": 2}),
+        # CPMM Swap message on subscription 202 (err is None, no Withdraw)
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 304000010},
+                    "value": {
+                        "signature": swap_sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: SwapBaseInput",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+        # CPMM Withdraw with err != None -> must NOT call on_withdraw_notification, but saved in raw
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 304000011},
+                    "value": {
+                        "signature": failed_withdraw_sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Withdraw",
+                        ],
+                        "err": {"InstructionError": [0, "Custom"]},
+                    },
+                },
+            },
+        }),
+    ]
+
+    class FakeWS:
+        def __init__(self):
+            self._idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, data: str):
+            pass
+
+        async def recv(self) -> str:
+            if self._idx < len(ws_messages):
+                msg = ws_messages[self._idx]
+                self._idx += 1
+                return msg
+            probe._stop_requested = True
+            raise TimeoutError()
+
+    with mock.patch("scripts.discovery_probe.websockets.connect", return_value=FakeWS()):
+        asyncio.run(probe.run())
+
+    # Neither non-Withdraw nor failed Withdraw should trigger on_withdraw_notification
+    assert withdraw_calls == []
+
+    # Both must be recorded in raw_fee_account_events.jsonl
+    assert probe.raw_events_file.exists()
+    raw_records = [
+        json.loads(line)
+        for line in probe.raw_events_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    recorded_sigs = [r["signature"] for r in raw_records]
+    assert swap_sig in recorded_sigs
+    assert failed_withdraw_sig in recorded_sigs
+
+
+def test_smoke_withdraw_and_preflight_dual_subscriptions(tmp_path: Path, capsys):
+    """Tasks 3 & 4: Verify --preflight sends both subscribe payloads, receives confirmations
+    for both id=1 and id=2, logs 'Stream A discovery: OK' and 'Stream A withdraw: OK' with 0 DB rows,
+    and run_smoke_withdraw captures a live Withdraw in isolated storage without touching main DB.
+    """
+    import unittest.mock as mock
+
+    main_db = tmp_path / "main_monitor.sqlite3"
+    _init_test_db(main_db)
+    smoke_db = tmp_path / "smoke_monitor.sqlite3"
+    _init_test_db(smoke_db)
+
+    collector = Cohort4Collector(
+        db_path=smoke_db,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-28T18:00:00Z",
+        end_utc="2026-10-29T18:00:00Z",
+        session_summary_path=tmp_path / "smoke_summary.json",
+        drain_csv_path=tmp_path / "smoke_drain.csv",
+        audit_cohort4_dir=tmp_path / "smoke_audit",
+    )
+
+    sent_preflight = []
+    preflight_msgs = [
+        json.dumps({"jsonrpc": "2.0", "result": 111, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 222, "id": 2}),
+    ]
+
+    class PreflightWS:
+        def __init__(self):
+            self._idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, data: str):
+            sent_preflight.append(json.loads(data))
+
+        async def recv(self) -> str:
+            if self._idx < len(preflight_msgs):
+                m = preflight_msgs[self._idx]
+                self._idx += 1
+                return m
+            raise asyncio.TimeoutError()
+
+    import asyncio
+    with mock.patch("websockets.connect", return_value=PreflightWS()):
+        ok = collector.run_preflight(timeout_seconds=2.0)
+
+    assert ok is True
+    assert len(sent_preflight) == 2
+    assert sent_preflight[0]["id"] == 1
+    assert sent_preflight[1]["id"] == 2
+    assert RAYDIUM_POOL_CREATION_FEE_ACCOUNT not in sent_preflight[1]["params"][0]["mentions"]
+
+    captured_out = capsys.readouterr().out
+    assert "Stream A discovery: OK" in captured_out
+    assert "Stream A withdraw: OK" in captured_out
+    assert "PREFLIGHT: OK" in captured_out
+
+    # Now test run_smoke_withdraw
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    sample_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+    smoke_sig = "5SmokeWithdrawLiveSig9999999999999999999999999999999999999999999999999999999999999999"
+
+    smoke_ws_msgs = [
+        json.dumps({"jsonrpc": "2.0", "result": 111, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 222, "id": 2}),
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 222,
+                "result": {
+                    "context": {"slot": 305000001},
+                    "value": {
+                        "signature": smoke_sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Withdraw",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+    ]
+
+    class SmokeWS:
+        def __init__(self):
+            self._idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, data: str):
+            pass
+
+        async def recv(self) -> str:
+            if self._idx < len(smoke_ws_msgs):
+                m = smoke_ws_msgs[self._idx]
+                self._idx += 1
+                return m
+            raise asyncio.TimeoutError()
+
+    collector.fetch_transaction = lambda sig: sample_tx
+    with mock.patch("websockets.connect", return_value=SmokeWS()):
+        smoke_res = collector.run_smoke_withdraw(timeout_seconds=5.0)
+
+    assert smoke_res is not None
+    assert smoke_res["signature"] == smoke_sig
+    assert smoke_res["on_withdraw_called"] is True
+    assert smoke_res["call_order_valid"] is True
+    assert smoke_res["call_order"] == [
+        "record_live_event",
+        "record_rpc_call:getTransaction",
+        "fetch_transaction",
+    ]
+    assert smoke_res["creator_lp_pre"] == 5044463665576
+    assert smoke_res["creator_lp_post"] == 0
+    assert smoke_res["criterion_b_passed"] is True
+
+    # Verify main_db has 0 rows in observations and cohort4_drain_verifications
+    conn = db.connect(main_db)
+    assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM cohort4_drain_verifications").fetchone()[0] == 0
+    conn.close()
+
+
+def test_reconnect_backoff_and_degraded_status_after_consecutive_failures(tmp_path: Path):
+    """Task 5: Simulate repeated WebSocket connection drops and verify:
+    - reconnect_count increments on each drop;
+    - after N consecutive failures (max_consecutive_reconnect_failures), collector status
+      transitions to DEGRADED (not silent stop) and summary records DEGRADED;
+    - heartbeat line includes reconnect_count, downtime_seconds, unobserved_gaps_count,
+      and estimated_missed_events.
+    """
+    import asyncio
+    import unittest.mock as mock
+
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort4_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-28T18:00:00Z",
+        end_utc="2026-10-29T18:00:00Z",
+        session_summary_path=summary_file,
+        max_consecutive_reconnect_failures=3,
+    )
+    collector.status = "IN_PROGRESS"
+    collector.discovery_probe.output_dir = tmp_path / "discovery"
+    collector.discovery_probe.errors_file = tmp_path / "discovery" / "discovery_errors.jsonl"
+    (tmp_path / "discovery").mkdir(parents=True, exist_ok=True)
+
+    attempts = 0
+
+    def failing_connect(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts >= 3:
+            # Stop loop after reaching 3rd consecutive failure
+            collector.discovery_probe._stop_requested = True
+        raise ConnectionResetError(f"Simulated WS drop #{attempts}")
+
+    async def fast_sleep(_delay):
+        return None
+
+    with mock.patch("scripts.discovery_probe.websockets.connect", side_effect=failing_connect):
+        with mock.patch("scripts.discovery_probe.asyncio.sleep", side_effect=fast_sleep):
+            asyncio.run(collector.discovery_probe.run())
+
+    assert collector.discovery_probe.reconnect_count == 3
+    assert collector.discovery_probe.consecutive_failures == 3
+    assert collector.discovery_probe.degraded is True
+    assert collector.status == "DEGRADED"
+
+    summary_data = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary_data["status"] == "DEGRADED"
+    assert summary_data["websocket_telemetry"]["reconnect_count"] == 3
+
+    hb = collector.format_heartbeat_line(admitted_count=10, evaluated_count=5)
+    assert "Status: DEGRADED" in hb
+    assert "reconnect_count=3" in hb
+    assert "downtime_seconds=" in hb
+    assert "unobserved_gaps_count=" in hb
+    assert "estimated_missed_events=" in hb
+
+
+def test_classify_cohort4_outcome_k_drained_26_with_early_rug():
+    """Task 6: Verify classify_cohort4_outcome with k_drained=26 (17 DROP_90 + 9 EARLY_RUG),
+    k_b=0, k_unverified=26 yields MEASUREMENT_INCOMPLETE.
+    """
+    res = classify_cohort4_outcome(
+        n_admitted=50,
+        k_drained=26,
+        k_b=0,
+        k_unverified=26,
+        incomplete_count=11,
+    )
+    assert res["classification"] == "MEASUREMENT_INCOMPLETE"
+    assert res["mechanism_status"] == "MEASUREMENT_INCOMPLETE"
+    assert res["k_drained"] == 26
+    assert res["k_unverified"] == 26
+    assert res["unverified_ratio"] == 1.0

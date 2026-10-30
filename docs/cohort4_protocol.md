@@ -336,19 +336,42 @@ Recorded upon completion of the Cohort 5 session (`COMPLETED`, `2026-10-29T18:00
 
 ---
 
+## 13. AMENDMENT 4 (2026-10-30, COHORT 6 PRE-INTAKE PROTOCOL & `k_drained` DEFINITION)
+
+Adopted and frozen prior to Cohort 6 data collection:
+
+1. **Pre-Registered Definition of $k_{\text{drained}}$ and `EARLY_RUG` Accounting for Cohort 6**:
+   - For Cohort 6, the set of drained pools ($k_{\text{drained}}$) is explicitly defined prior to data intake as all admitted pools in the session window that satisfy **either** `POOL_RESERVE_DROP_90 == POSITIVE` **or** `EARLY_RUG == POSITIVE`:
+     $$k_{\text{drained}} = \left|\{i \in \text{Admitted}_6 : \text{POOL\_RESERVE\_DROP\_90}(i) = \text{POSITIVE} \lor \text{EARLY\_RUG}(i) = \text{POSITIVE}\}\right|$$
+   - Pools with `EARLY_RUG == POSITIVE` (where reserve drain occurred prior to the first horizon snapshot $t_0$, causing `POOL_RESERVE_DROP_90` to be marked `NOT_APPLICABLE` with `reason = 'pool_died_before_horizon_start'`) are accounted for separately in reporting and `reason` breakdowns, but are **included** in $k_{\text{drained}}$ for live drain verification (`UNVERIFIED` ratio and Criterion B conformity denominator $k_{\text{verified}} = k_{\text{drained}} - k_{\text{unverified}}$).
+
+2. **Dual-Subscription Event Deduplication & CPMM Stream Filtering**:
+   - `DiscoveryProbe` subscribes simultaneously to Stream B (`mentions: [RAYDIUM_POOL_CREATION_FEE_ACCOUNT]`, `id=1`) for pool creation discovery and Stream A (`mentions: [RAYDIUM_CPMM_PROGRAM_ID]`, `id=2`, without `fee_account` filter) for live `Withdraw` capture.
+   - All incoming WebSocket `logsNotification` messages are deduplicated by `signature` at the `DiscoveryProbe` level (`processed_signatures`) and guarded against duplicate execution in `process_live_withdraw_event` (`processed_withdraw_signatures`).
+   - All raw notifications from both streams are persisted to `raw_fee_account_events.jsonl` before instruction filtering; non-`Withdraw` notifications from the CPMM stream (`id=2`) are ignored after raw logging, preserving the closed discovery funnel for `Initialize` events on Stream B (`id=1`).
+
+3. **Dual-Stream Preflight (`--preflight`) & Live Withdraw Smoke Test (`--smoke-withdraw`)**:
+   - `--preflight` verifies that both `logsSubscribe` requests (`id=1` and `id=2`) are transmitted, both subscription confirmations are received (`Stream A discovery: OK`, `Stream A withdraw: OK`), and the connection remains open, with 0 database writes.
+   - `--smoke-withdraw` provides a standalone manual diagnostic mode (isolated from the production database using a temporary SQLite/CSV path unless explicitly overridden) that subscribes to both streams, awaits a live `Instruction: Withdraw` notification (up to 15 minutes), verifies single-use permit ordering (`record_live_event` $\to$ `record_rpc_call` $\to$ `fetch_transaction`), and logs the parsed LP fields (`creator_lp_pre`, `creator_lp_post`, `criterion_b_passed`).
+
+4. **WebSocket Reconnect Backoff with Jitter & `DEGRADED` Session Status**:
+   - Reconnect attempts apply exponential backoff with random jitter.
+   - If consecutive reconnect failures reach the pre-configured threshold (`max_consecutive_reconnect_failures`), the session status transitions to `DEGRADED` (logged in heartbeat and session summary) rather than failing silently.
+   - Heartbeat logs explicitly report `reconnect_count`, `downtime_seconds`, `unobserved_gaps_count`, and `estimated_missed_events`.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before Cohort 5 data collection (with Amendments 1, 2 & 3).
+- Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3 & 4).
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
+- Cohort 6 pre-registered `k_drained` definition: `POOL_RESERVE_DROP_90 == POSITIVE` OR `EARLY_RUG == POSITIVE` (`EARLY_RUG` reported separately in reason, included in `k_drained`).
 - Cohort 2 remains frozen baseline (20/30 WITHDRAW_BY_CREATOR).
 - Cohort 3 remains QUARANTINE.
 - Any RPC backfill event triggers immediate cohort quarantine.
-- Primary endpoint: proportion of RESERVE_DROP_90 pools
-  explained by Withdraw signed by creator-dominant LP.
+- Primary endpoint: proportion of drained pools (`k_drained`) explained by Withdraw signed by creator-dominant LP.
 - Primary replication bounds: [45%, 85%].
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
-
-
