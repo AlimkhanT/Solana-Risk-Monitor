@@ -18,6 +18,7 @@ import signal
 import ssl
 import sys
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -44,6 +45,30 @@ from risk_monitor.discovery import (
     parse_fee_account_transaction,
     DiscoveryFunnelCounters,
 )
+
+
+class BoundedSignatureLRU:
+    """Bounded LRU set for signature deduplication to prevent unbounded memory growth."""
+
+    def __init__(self, maxsize: int = 50_000):
+        self.maxsize = max(1, int(maxsize))
+        self._store: OrderedDict[str, None] = OrderedDict()
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        return key in self._store
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    def add(self, key: str) -> None:
+        if key in self._store:
+            self._store.move_to_end(key)
+            return
+        self._store[key] = None
+        while len(self._store) > self.maxsize:
+            self._store.popitem(last=False)
 
 
 def load_env_file():
@@ -116,6 +141,7 @@ class DiscoveryProbe:
         on_withdraw_notification: Any = None,
         max_consecutive_failures: int = 5,
         on_degraded: Callable[[int], None] | None = None,
+        signature_lru_maxsize: int = 50_000,
     ):
         verify_program_constants()
         self.http_url = rpc_url
@@ -140,8 +166,10 @@ class DiscoveryProbe:
         self.max_consecutive_failures = max_consecutive_failures
         self.on_degraded = on_degraded
 
-        # Deduplication & state
-        self.processed_signatures: set[str] = set()
+        # Bounded LRU deduplication sets & state
+        self.processed_signatures = BoundedSignatureLRU(maxsize=signature_lru_maxsize)
+        self.processed_withdraw_signatures = BoundedSignatureLRU(maxsize=signature_lru_maxsize)
+        self.raw_logged_signatures = BoundedSignatureLRU(maxsize=signature_lru_maxsize)
         self.degraded: bool = False
         self.consecutive_failures: int = 0
 
@@ -150,6 +178,7 @@ class DiscoveryProbe:
         self.events_found: int = 0
         self.wsol_events_found: int = 0
         self.logs_notifications: int = 0
+        self.cpmm_other_notifications_count: int = 0
         self.initialize_candidates: int = 0
         self.fee_account_non_init_events: int = 0
         self.migrations_detected: int = 0
@@ -226,6 +255,7 @@ class DiscoveryProbe:
     def handle_ws_message(
         self,
         msg: str | dict,
+        is_cpmm_stream: bool = False,
     ) -> dict | None:
         """Process incoming WebSocket message for testing or runtime event dispatch."""
         if isinstance(msg, str):
@@ -245,22 +275,60 @@ class DiscoveryProbe:
         if not signature or not logs:
             return None
 
-        # Deduplicate by signature across dual subscriptions
-        if signature in self.processed_signatures:
+        has_withdraw_log = any("Instruction: Withdraw" in l for l in logs)
+        has_init_log = any("Instruction: Initialize" in l for l in logs)
+        is_valid_withdraw = err is None and has_withdraw_log
+
+        if is_cpmm_stream:
+            # On CPMM stream: save raw JSONL ONLY for Withdraw and Initialize; count others
+            if has_withdraw_log or has_init_log:
+                if signature not in self.raw_logged_signatures:
+                    self.raw_logged_signatures.add(signature)
+                    raw_record = {
+                        "received_at": time.time(),
+                        "signature": signature,
+                        "slot": params.get("result", {}).get("context", {}).get("slot"),
+                        "err": err,
+                        "logs": logs,
+                    }
+                    log_raw_discovery_event(self.raw_events_file, raw_record)
+            else:
+                self.cpmm_other_notifications_count += 1
+                return None
+
+            # Do NOT add non-Withdraw CPMM messages to processed_signatures so fee-stream Initialize is not dropped!
+            if is_valid_withdraw:
+                if signature in self.processed_withdraw_signatures or signature in self.processed_signatures:
+                    return None
+                self.processed_withdraw_signatures.add(signature)
+                self.processed_signatures.add(signature)
+                if self.on_withdraw_notification:
+                    return self.on_withdraw_notification(signature)
             return None
-        self.processed_signatures.add(signature)
 
-        # Save raw discovery event BEFORE any instruction filtering
-        raw_record = {
-            "received_at": time.time(),
-            "signature": signature,
-            "slot": params.get("result", {}).get("context", {}).get("slot"),
-            "err": err,
-            "logs": logs,
-        }
-        log_raw_discovery_event(self.raw_events_file, raw_record)
+        # Default / Fee stream handling
+        if is_valid_withdraw:
+            if signature in self.processed_withdraw_signatures or signature in self.processed_signatures:
+                return None
+            self.processed_withdraw_signatures.add(signature)
+            self.processed_signatures.add(signature)
+        else:
+            if signature in self.processed_signatures:
+                return None
+            self.processed_signatures.add(signature)
 
-        if err is None and any("Instruction: Withdraw" in l for l in logs):
+        if signature not in self.raw_logged_signatures:
+            self.raw_logged_signatures.add(signature)
+            raw_record = {
+                "received_at": time.time(),
+                "signature": signature,
+                "slot": params.get("result", {}).get("context", {}).get("slot"),
+                "err": err,
+                "logs": logs,
+            }
+            log_raw_discovery_event(self.raw_events_file, raw_record)
+
+        if is_valid_withdraw:
             if self.on_withdraw_notification:
                 return self.on_withdraw_notification(signature)
         return None
@@ -500,31 +568,73 @@ class DiscoveryProbe:
                             if not signature or not logs:
                                 continue
 
-                            is_withdraw = err is None and any("Instruction: Withdraw" in l for l in logs)
+                            is_cpmm_sub = cpmm_sub_id is not None and sub_id == cpmm_sub_id
+                            has_withdraw_log = any("Instruction: Withdraw" in l for l in logs)
+                            has_init_log = any("Instruction: Initialize" in l for l in logs)
+                            is_valid_withdraw = err is None and has_withdraw_log
 
-                            # Deduplicate by signature across dual subscriptions (Stream A + Stream B)
-                            if signature in self.processed_signatures:
+                            if is_cpmm_sub:
+                                # On CPMM subscription (Stream A): only persist Withdraw and Initialize to raw JSONL
+                                if has_withdraw_log or has_init_log:
+                                    if signature not in self.raw_logged_signatures:
+                                        self.raw_logged_signatures.add(signature)
+                                        raw_record = {
+                                            "received_at": time.time(),
+                                            "signature": signature,
+                                            "slot": params.get("result", {}).get("context", {}).get("slot"),
+                                            "err": err,
+                                            "logs": logs,
+                                        }
+                                        log_raw_discovery_event(self.raw_events_file, raw_record)
+                                else:
+                                    self.cpmm_other_notifications_count += 1
+                                    continue
+
+                                # Dispatch valid Withdraw, deduplicated via processed_withdraw_signatures.
+                                # Do NOT add non-Withdraw CPMM messages (e.g. Initialize) to processed_signatures,
+                                # otherwise an Initialize arriving on CPMM before the fee-account stream would be dropped!
+                                if is_valid_withdraw:
+                                    if (
+                                        signature in self.processed_withdraw_signatures
+                                        or signature in self.processed_signatures
+                                    ):
+                                        continue
+                                    self.processed_withdraw_signatures.add(signature)
+                                    self.processed_signatures.add(signature)
+                                    if self.on_withdraw_notification:
+                                        self.on_withdraw_notification(signature)
                                 continue
-                            self.processed_signatures.add(signature)
+
+                            # Fee-account / primary discovery subscription (Stream B)
+                            if is_valid_withdraw:
+                                if (
+                                    signature in self.processed_withdraw_signatures
+                                    or signature in self.processed_signatures
+                                ):
+                                    continue
+                                self.processed_withdraw_signatures.add(signature)
+                                self.processed_signatures.add(signature)
+                            else:
+                                if signature in self.processed_signatures:
+                                    continue
+                                self.processed_signatures.add(signature)
 
                             # Task 8.1 / Amendment 3: Save raw discovery event BEFORE any instruction filtering
-                            raw_record = {
-                                "received_at": time.time(),
-                                "signature": signature,
-                                "slot": params.get("result", {}).get("context", {}).get("slot"),
-                                "err": err,
-                                "logs": logs,
-                            }
-                            log_raw_discovery_event(self.raw_events_file, raw_record)
+                            if signature not in self.raw_logged_signatures:
+                                self.raw_logged_signatures.add(signature)
+                                raw_record = {
+                                    "received_at": time.time(),
+                                    "signature": signature,
+                                    "slot": params.get("result", {}).get("context", {}).get("slot"),
+                                    "err": err,
+                                    "logs": logs,
+                                }
+                                log_raw_discovery_event(self.raw_events_file, raw_record)
 
                             # Check for Stream A: live Raydium CPMM Withdraw instruction
-                            if is_withdraw:
+                            if is_valid_withdraw:
                                 if self.on_withdraw_notification:
                                     self.on_withdraw_notification(signature)
-                                continue
-
-                            # Ignore non-Withdraw messages arriving on the CPMM subscription (Stream A)
-                            if cpmm_sub_id is not None and sub_id == cpmm_sub_id:
                                 continue
 
                             self.logs_notifications += 1

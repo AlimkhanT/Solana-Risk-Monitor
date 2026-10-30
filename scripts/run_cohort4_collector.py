@@ -53,6 +53,7 @@ from risk_monitor.clients.jupiter import JupiterClient
 from risk_monitor.clients.solana_rpc import SolanaRpc
 from risk_monitor.collector import run_observation_step, watch_pools
 from scripts.discovery_probe import (
+    BoundedSignatureLRU,
     DiscoveryProbe,
     RAYDIUM_POOL_CREATION_FEE_ACCOUNT,
     RAYDIUM_CPMM_PROGRAM_ID,
@@ -88,6 +89,7 @@ class Cohort4Collector:
         session_summary_path: Path | None = None,
         drain_csv_path: Path | None = None,
         audit_cohort4_dir: Path | None = None,
+        discovery_output_dir: Path | None = None,
         max_consecutive_reconnect_failures: int = 5,
     ):
         self.db_path = db_path
@@ -124,8 +126,8 @@ class Cohort4Collector:
 
         # Live WebSocket event tracking: set of live signatures permitted for one-time getTransaction decoding
         self.permitted_live_signatures: set[str] = set()
-        # Deduplication set for processed Withdraw signatures
-        self.processed_withdraw_signatures: set[str] = set()
+        # Bounded LRU deduplication set for processed Withdraw signatures
+        self.processed_withdraw_signatures = BoundedSignatureLRU(maxsize=50_000)
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -149,10 +151,18 @@ class Cohort4Collector:
         ).fetchone()[0]
         conn.close()
 
+        default_prod_db = (ROOT_DIR / "data" / "monitor.sqlite3").resolve()
+        if discovery_output_dir is not None:
+            resolved_discovery_dir = discovery_output_dir
+        elif self.db_path.resolve() == default_prod_db:
+            resolved_discovery_dir = ROOT_DIR / "data_test" / "discovery"
+        else:
+            resolved_discovery_dir = self.db_path.parent / "discovery"
+
         # Discovery probe instance (STRICTLY live WebSocket only)
         self.discovery_probe = DiscoveryProbe(
             rpc_url=self.rpc_url,
-            output_dir=ROOT_DIR / "data_test" / "discovery",
+            output_dir=resolved_discovery_dir,
             target_events=self.pool_ceiling or self.target_batch,
             max_duration_seconds=int((self.end_utc - self.start_utc).total_seconds()) + 3600,
             filter_fee_account=True,
@@ -485,7 +495,9 @@ class Cohort4Collector:
                             return smoke_result
 
                         self.discovery_probe.on_withdraw_notification = smoke_on_withdraw
-                        self.discovery_probe.handle_ws_message(data)
+                        self.discovery_probe.handle_ws_message(
+                            data, is_cpmm_stream=(cpmm_sub_id is not None and sub_id == cpmm_sub_id)
+                        )
                         break
         finally:
             self.record_live_event = orig_record_live
@@ -569,6 +581,7 @@ class Cohort4Collector:
             "total_downtime_seconds": round(getattr(self.discovery_probe, "total_downtime_s", 0.0), 2),
             "unobserved_gaps_count": getattr(self.discovery_probe, "unobserved_gaps_count", 0),
             "estimated_missed_events": getattr(self.discovery_probe, "estimated_missed_events", 0),
+            "cpmm_other_notifications_count": getattr(self.discovery_probe, "cpmm_other_notifications_count", 0),
         }
 
         summary_data = {

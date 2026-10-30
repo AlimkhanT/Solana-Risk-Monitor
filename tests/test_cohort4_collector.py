@@ -1428,9 +1428,11 @@ def test_duplicate_ws_withdraw_message_deduped_single_db_row_and_single_fetch(tm
 
 
 def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path):
-    """Task 2: Verify that a CPMM stream message without 'Instruction: Withdraw'
-    does NOT invoke on_withdraw_notification, is saved to raw_fee_account_events.jsonl,
-    and does not break Initialize discovery on Stream B.
+    """Task 2: Verify that on the CPMM stream:
+    - only Withdraw and Initialize messages are saved to raw_fee_account_events.jsonl;
+    - other CPMM messages (e.g. Swap) are NOT written to raw_fee_account_events.jsonl and
+      only increment cpmm_other_notifications_count;
+    - non-Withdraw and failed Withdraw do NOT invoke on_withdraw_notification.
     """
     import asyncio
     import unittest.mock as mock
@@ -1448,12 +1450,13 @@ def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path
     )
 
     swap_sig = "5CpmmSwapOnlySig99999999999999999999999999999999999999999999999999999999999999999999"
+    init_sig = "5CpmmInitOnlySig99999999999999999999999999999999999999999999999999999999999999999999"
     failed_withdraw_sig = "5CpmmFailedWithdrawSig9999999999999999999999999999999999999999999999999999999999999"
 
     ws_messages = [
         json.dumps({"jsonrpc": "2.0", "result": 101, "id": 1}),
         json.dumps({"jsonrpc": "2.0", "result": 202, "id": 2}),
-        # CPMM Swap message on subscription 202 (err is None, no Withdraw)
+        # CPMM Swap message on subscription 202 -> NOT saved to raw JSONL, counted in cpmm_other_notifications_count
         json.dumps({
             "jsonrpc": "2.0",
             "method": "logsNotification",
@@ -1473,7 +1476,7 @@ def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path
                 },
             },
         }),
-        # CPMM Withdraw with err != None -> must NOT call on_withdraw_notification, but saved in raw
+        # CPMM Initialize message on subscription 202 -> saved to raw JSONL, ignored for withdraw
         json.dumps({
             "jsonrpc": "2.0",
             "method": "logsNotification",
@@ -1481,6 +1484,26 @@ def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path
                 "subscription": 202,
                 "result": {
                     "context": {"slot": 304000011},
+                    "value": {
+                        "signature": init_sig,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Initialize",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+        # CPMM Withdraw with err != None -> must NOT call on_withdraw_notification, but saved in raw JSONL
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 304000012},
                     "value": {
                         "signature": failed_withdraw_sig,
                         "logs": [
@@ -1520,8 +1543,9 @@ def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path
 
     # Neither non-Withdraw nor failed Withdraw should trigger on_withdraw_notification
     assert withdraw_calls == []
+    assert probe.cpmm_other_notifications_count == 1
 
-    # Both must be recorded in raw_fee_account_events.jsonl
+    # Only Initialize and Withdraw are recorded in raw_fee_account_events.jsonl; Swap is excluded
     assert probe.raw_events_file.exists()
     raw_records = [
         json.loads(line)
@@ -1529,8 +1553,202 @@ def test_cpmm_non_withdraw_message_saved_to_raw_jsonl_and_ignored(tmp_path: Path
         if line.strip()
     ]
     recorded_sigs = [r["signature"] for r in raw_records]
-    assert swap_sig in recorded_sigs
+    assert swap_sig not in recorded_sigs
+    assert init_sig in recorded_sigs
     assert failed_withdraw_sig in recorded_sigs
+
+
+def test_cpmm_initialize_before_fee_initialize_registers_pool_once(tmp_path: Path):
+    """Critical Dedup Fix Test: Verify that when an Initialize notification arrives FIRST on the
+    CPMM subscription (id=2 / sub_id=202) and SECOND on the fee-account subscription (id=1 / sub_id=101),
+    the CPMM copy does NOT poison processed_signatures, and the pool is discovered and registered
+    in SQLite exactly once.
+    """
+    import asyncio
+    import unittest.mock as mock
+    from scripts.discovery_probe import DiscoveryProbe
+
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    discovery_dir = tmp_path / "discovery"
+    discovery_dir.mkdir(parents=True, exist_ok=True)
+
+    probe = DiscoveryProbe(
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        output_dir=discovery_dir,
+        target_events=5,
+        filter_fee_account=True,
+        db_path=db_file,
+        on_withdraw_notification=lambda _sig: None,
+    )
+
+    init_sig = "5RaceCpmmBeforeFeeInitSig9999999999999999999999999999999999999999999999999999999999"
+    pool_addr = "PoolCpmmFirstRace777777777777777777777777777"
+    target_mint = "MintCpmmFirstRace777777777777777777777777777"
+    creator_addr = "CreatorCpmmFirstRace777777777777777777777777"
+
+    init_logs = [
+        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+        "Program log: Instruction: Initialize",
+        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+    ]
+
+    ws_messages = [
+        json.dumps({"jsonrpc": "2.0", "result": 101, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 202, "id": 2}),
+        # 1. Initialize arrives FIRST on CPMM subscription (sub_id=202)
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 306000001},
+                    "value": {
+                        "signature": init_sig,
+                        "logs": init_logs,
+                        "err": None,
+                    },
+                },
+            },
+        }),
+        # 2. Same Initialize arrives SECOND on Fee-Account subscription (sub_id=101)
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 101,
+                "result": {
+                    "context": {"slot": 306000001},
+                    "value": {
+                        "signature": init_sig,
+                        "logs": init_logs,
+                        "err": None,
+                    },
+                },
+            },
+        }),
+        # 3. Duplicate on Fee-Account subscription (sub_id=101) -> must be ignored as duplicate
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 101,
+                "result": {
+                    "context": {"slot": 306000001},
+                    "value": {
+                        "signature": init_sig,
+                        "logs": init_logs,
+                        "err": None,
+                    },
+                },
+            },
+        }),
+    ]
+
+    class FakeWS:
+        def __init__(self):
+            self._idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, data: str):
+            pass
+
+        async def recv(self) -> str:
+            if self._idx < len(ws_messages):
+                msg = ws_messages[self._idx]
+                self._idx += 1
+                return msg
+            probe._stop_requested = True
+            raise TimeoutError()
+
+    fetch_calls: list[str] = []
+
+    def fake_fetch(_http_client, sig: str):
+        fetch_calls.append(sig)
+        return {"slot": 306000001, "blockTime": 1793215000, "transaction": {}, "meta": {"err": None}}
+
+    fake_parsed = {
+        "slot": 306000001,
+        "block_time": 1793215000,
+        "payer": creator_addr,
+        "pool_creator": creator_addr,
+        "pool_address": pool_addr,
+        "token_0_mint": "So11111111111111111111111111111111111111112",
+        "token_1_mint": target_mint,
+        "target_mint": target_mint,
+        "is_cpmm_wsol": True,
+        "instruction_name": "initialize",
+        "discriminator": "afaf6d1f0d989bed",
+        "is_migration": False,
+        "funnel_stage": "ADMITTED",
+        "exclusion_reason": None,
+    }
+
+    probe.fetch_transaction = fake_fetch
+
+    with mock.patch("scripts.discovery_probe.websockets.connect", return_value=FakeWS()):
+        with mock.patch("scripts.discovery_probe.parse_fee_account_transaction", return_value=fake_parsed):
+            asyncio.run(probe.run())
+
+    # Pool must be fetched and registered exactly once
+    assert fetch_calls == [init_sig]
+    assert probe.logs_notifications == 1
+    assert probe.events_found == 1
+    assert probe.wsol_events_found == 1
+
+    conn = db.connect(db_file)
+    disc_rows = conn.execute("SELECT * FROM discoveries WHERE pool = ?", (pool_addr,)).fetchall()
+    wq_rows = conn.execute("SELECT * FROM watch_queue WHERE pool = ?", (pool_addr,)).fetchall()
+    fae_rows = conn.execute("SELECT * FROM fee_account_events WHERE signature = ?", (init_sig,)).fetchall()
+    conn.close()
+
+    assert len(disc_rows) == 1
+    assert len(wq_rows) == 1
+    assert len(fae_rows) == 1
+
+    # Raw JSONL should also have recorded the signature once
+    raw_lines = [
+        json.loads(line)
+        for line in probe.raw_events_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [r["signature"] for r in raw_lines] == [init_sig]
+
+
+def test_bounded_signature_lru_eviction(tmp_path: Path):
+    """Verify BoundedSignatureLRU caps memory growth at maxsize and evicts oldest signatures."""
+    from scripts.discovery_probe import BoundedSignatureLRU, DiscoveryProbe
+
+    lru = BoundedSignatureLRU(maxsize=3)
+    lru.add("sig1")
+    lru.add("sig2")
+    lru.add("sig3")
+    assert len(lru) == 3
+    assert "sig1" in lru
+
+    # Refresh sig1 so sig2 becomes the oldest
+    lru.add("sig1")
+    lru.add("sig4")
+    assert len(lru) == 3
+    assert "sig1" in lru
+    assert "sig2" not in lru
+    assert "sig3" in lru
+    assert "sig4" in lru
+
+    probe = DiscoveryProbe(
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        output_dir=tmp_path / "discovery",
+    )
+    assert isinstance(probe.processed_signatures, BoundedSignatureLRU)
+    assert probe.processed_signatures.maxsize == 50_000
+    assert isinstance(probe.processed_withdraw_signatures, BoundedSignatureLRU)
+    assert probe.processed_withdraw_signatures.maxsize == 50_000
 
 
 def test_smoke_withdraw_and_preflight_dual_subscriptions(tmp_path: Path, capsys):
