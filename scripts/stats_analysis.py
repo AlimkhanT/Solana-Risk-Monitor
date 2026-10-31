@@ -1906,15 +1906,19 @@ def classify_cohort4_outcome(
     n_admitted: int,
     k_drained: int,
     k_b: int | str | None,
+    k_post_baseline: int,
+    k_early_rug: int,
     incomplete_count: int = 0,
     k_b_incomplete: int = 0,
-    k_unverified: int | None = None,
-    k_post_baseline: int | None = None,
-    k_early_rug: int = 0,
+    k_unverified: int = 0,
 ) -> dict[str, Any]:
     """Pre-registered outcome classification matrix for Cohort 4/5/6 replication (Amendment 4 Option 4B).
 
-    Enforces Amendment 1, 3 & 4 (Option 4B) provisions:
+    Enforces Amendment 1, 3 & 4 (Option 4B) provisions with strict input validation:
+    - k_post_baseline and k_early_rug are mandatory explicit parameters (no auto-inference).
+    - Raises ValueError if k_post_baseline + k_early_rug != k_drained.
+    - Raises ValueError if k_unverified < 0 or k_unverified > k_post_baseline.
+    - Raises ValueError if k_b is numeric and k_b > k_verified (where k_verified = k_post_baseline - k_unverified).
     - N < 30 -> INSUFFICIENT_SAMPLE
     - Mechanism verification scope (Criterion B, k_B, conformity, unverified_ratio <= 10%)
       applies ONLY to post-baseline drains:
@@ -1927,19 +1931,38 @@ def classify_cohort4_outcome(
     - Primary metric: p4 = k_B / n_admitted (where k_B counts verified post-baseline drains only).
       Exploratory overall drain rate (k_drained / n_admitted) is reported separately.
     """
+    for name, val in (
+        ("n_admitted", n_admitted),
+        ("k_drained", k_drained),
+        ("k_post_baseline", k_post_baseline),
+        ("k_early_rug", k_early_rug),
+        ("k_unverified", k_unverified),
+    ):
+        if val is None or isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {val!r}")
+
+    if k_post_baseline + k_early_rug != k_drained:
+        raise ValueError(
+            f"Inconsistent drain counts: k_post_baseline ({k_post_baseline}) + "
+            f"k_early_rug ({k_early_rug}) != k_drained ({k_drained})"
+        )
+
+    if k_unverified > k_post_baseline:
+        raise ValueError(
+            f"Inconsistent unverified count: k_unverified ({k_unverified}) > k_post_baseline ({k_post_baseline})"
+        )
+
+    k_verified = k_post_baseline - k_unverified
     is_not_measured = k_b == "NOT_MEASURED" or k_b is None
-    explicit_post_scope = (k_post_baseline is not None) or (k_early_rug > 0)
 
-    if k_post_baseline is None:
-        k_post_baseline = max(0, k_drained - k_early_rug)
-    elif k_early_rug == 0 and k_drained > k_post_baseline:
-        k_early_rug = k_drained - k_post_baseline
-
-    if k_unverified is None:
-        if explicit_post_scope and not is_not_measured and isinstance(k_b, (int, float)):
-            k_unverified = max(0, k_post_baseline - int(k_b))
-        else:
-            k_unverified = 0
+    if not is_not_measured:
+        if isinstance(k_b, bool) or not isinstance(k_b, (int, float)) or k_b < 0:
+            raise ValueError(f"k_b must be a non-negative number or 'NOT_MEASURED', got {k_b!r}")
+        if k_b > k_verified:
+            raise ValueError(
+                f"Inconsistent Criterion B count: k_b ({k_b}) > k_verified ({k_verified} = "
+                f"k_post_baseline {k_post_baseline} - k_unverified {k_unverified})"
+            )
 
     early_rug_status = "UNVERIFIED_PRE_ADMISSION" if k_early_rug > 0 else "NONE"
     early_rug_rate = round(k_early_rug / n_admitted, 4) if n_admitted > 0 else 0.0

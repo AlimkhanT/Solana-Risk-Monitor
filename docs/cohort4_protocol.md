@@ -379,6 +379,16 @@ Adopted and frozen prior to Cohort 6 data collection (**Option 4B selected**):
    - `--smoke-withdraw` provides a standalone manual diagnostic mode (isolated from the production database using a temporary SQLite/CSV path unless explicitly overridden) that subscribes to both streams, awaits a live `Instruction: Withdraw` notification (up to 15 minutes), verifies single-use permit ordering (`record_live_event` $\to$ `record_rpc_call` $\to$ `fetch_transaction`), and logs the parsed LP fields (`creator_lp_pre`, `creator_lp_post`, `criterion_b_passed`).
    - Reconnect attempts apply exponential backoff with random jitter; reaching `max_consecutive_reconnect_failures` transitions session status to `DEGRADED`. Heartbeat and session summary record `reconnect_count`, `total_downtime_seconds`, `unobserved_gaps_count`, `estimated_missed_events`, and `cpmm_other_notifications_count`.
 
+### Cohort 6 Authorized Intake Window
+
+- **`start_utc`**: `2026-11-01T18:00:00Z`
+- **`end_utc`**: `2026-11-02T18:00:00Z` (24-hour intake window)
+- **`start tolerance`**: `start_utc + 5 minutes` (`2026-11-01T18:05:00Z`)
+- **Strict Window Enforcement**:
+  - Any launch attempted outside the authorized start tolerance (`now < start_utc` or `now > start_utc + 5 minutes`) is strictly rejected (`RuntimeError`), and the window is **never shifted**.
+- **Per-Cohort Session Summary Path**:
+  - Cohort 6 writes its session summary to a dedicated file (`data/cohort6_session_summary.json` by default via `--summary-path` / `session_summary_path`), preserving prior cohort summary files (`data/cohort4_session_summary.json`, `data/cohort5_session_summary_raw.json`) without overwrite.
+
 ---
 
 ## PRE_REGISTRATION_STATUS
@@ -386,6 +396,7 @@ Adopted and frozen prior to Cohort 6 data collection (**Option 4B selected**):
 - Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3 & 4 — Option 4B).
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
+- Cohort 6 Authorized Intake Window: `2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z` (24h intake, start tolerance `+5 minutes`, summary path `data/cohort6_session_summary.json`).
 - Cohort 6 pre-registered Option 4B scope:
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;

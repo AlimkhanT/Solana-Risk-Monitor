@@ -688,22 +688,30 @@ def test_intake_stops_after_end_utc_but_monitoring_continues(tmp_path: Path):
 def test_amendment1_outcome_taxonomy():
     """Amendment 1 Provision 4: Test pre-data outcome classification and sensitivity rules."""
     # 1. N < 30 -> INSUFFICIENT_SAMPLE
-    res1 = classify_cohort4_outcome(n_admitted=25, k_drained=18, k_b=18)
+    res1 = classify_cohort4_outcome(
+        n_admitted=25, k_drained=18, k_b=18, k_post_baseline=18, k_early_rug=0
+    )
     assert res1["classification"] == "INSUFFICIENT_SAMPLE"
 
     # 2. N >= 30, conformity 100%, rate in [45%, 85%] -> REPLICATED_WITHIN_BOUNDS
-    res2 = classify_cohort4_outcome(n_admitted=50, k_drained=35, k_b=35)
+    res2 = classify_cohort4_outcome(
+        n_admitted=50, k_drained=35, k_b=35, k_post_baseline=35, k_early_rug=0
+    )
     assert res2["classification"] == "REPLICATED_WITHIN_BOUNDS"
     assert res2["primary_rate"] == 0.70
     assert res2["conformity_ratio"] == 1.0
 
     # 3. N >= 30, conformity 100%, rate outside [45%, 85%] -> RATE_DRIFT
-    res3 = classify_cohort4_outcome(n_admitted=50, k_drained=15, k_b=15)
+    res3 = classify_cohort4_outcome(
+        n_admitted=50, k_drained=15, k_b=15, k_post_baseline=15, k_early_rug=0
+    )
     assert res3["classification"] == "RATE_DRIFT"
     assert res3["primary_rate"] == 0.30
 
     # 4. N >= 30, conformity in [90%, 100%) -> PARTIAL_SUPPORT
-    res4 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=28)
+    res4 = classify_cohort4_outcome(
+        n_admitted=50, k_drained=30, k_b=28, k_post_baseline=30, k_early_rug=0
+    )
     assert res4["classification"] == "PARTIAL_SUPPORT"
     assert res4["mechanism_status"] == "PARTIAL_SUPPORT"
     assert res4["rate_status"] == "WITHIN_BOUNDS"
@@ -711,14 +719,18 @@ def test_amendment1_outcome_taxonomy():
 
     # Precedence: PARTIAL_SUPPORT has precedence over RATE_DRIFT
     # Even if p4 = 18/50 = 36% (outside [45%, 85%]), 90% conformity yields PARTIAL_SUPPORT
-    res_partial_drift = classify_cohort4_outcome(n_admitted=50, k_drained=20, k_b=18)
+    res_partial_drift = classify_cohort4_outcome(
+        n_admitted=50, k_drained=20, k_b=18, k_post_baseline=20, k_early_rug=0
+    )
     assert res_partial_drift["mechanism_status"] == "PARTIAL_SUPPORT"
     assert res_partial_drift["rate_status"] == "RATE_DRIFT"
     assert res_partial_drift["classification"] == "PARTIAL_SUPPORT"
 
     # 5. N >= 30, conformity < 90% -> REPLICATION_REFUTED (Highest Priority)
     # Even if p4 = 25/50 = 50% is WITHIN_BOUNDS, conformity 25/30 = 83.3% < 90% refutes
-    res5 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=25)
+    res5 = classify_cohort4_outcome(
+        n_admitted=50, k_drained=30, k_b=25, k_post_baseline=30, k_early_rug=0
+    )
     assert res5["mechanism_status"] == "REPLICATION_REFUTED"
     assert res5["rate_status"] == "WITHIN_BOUNDS"
     assert res5["classification"] == "REPLICATION_REFUTED"
@@ -726,14 +738,22 @@ def test_amendment1_outcome_taxonomy():
 
     # 6. Sensitivity calculation excluding incomplete snapshots
     res6 = classify_cohort4_outcome(
-        n_admitted=50, k_drained=30, k_b=30, incomplete_count=2, k_b_incomplete=1
+        n_admitted=50,
+        k_drained=30,
+        k_b=30,
+        k_post_baseline=30,
+        k_early_rug=0,
+        incomplete_count=2,
+        k_b_incomplete=1,
     )
     assert res6["primary_rate"] == 0.60
     assert res6["sensitivity_rate"] == round(29 / 48, 4)
     assert res6["n_complete"] == 48
 
     # 7. Special case: k_drained == 0 (no reserve drops observed)
-    res7 = classify_cohort4_outcome(n_admitted=40, k_drained=0, k_b=0)
+    res7 = classify_cohort4_outcome(
+        n_admitted=40, k_drained=0, k_b=0, k_post_baseline=0, k_early_rug=0
+    )
     assert res7["classification"] == "RATE_DRIFT"
     assert res7["mechanism_status"] == "NOT_OBSERVED"
     assert res7["rate_status"] == "RATE_DRIFT"
@@ -742,31 +762,54 @@ def test_amendment1_outcome_taxonomy():
     assert "механизм не наблюдался" in res7["reason"]
 
     # 8. Post-Cohort 4 rule: k_b is NOT_MEASURED with N < 30 -> INSUFFICIENT_SAMPLE
-    res8 = classify_cohort4_outcome(n_admitted=27, k_drained=11, k_b="NOT_MEASURED", incomplete_count=4)
+    res8 = classify_cohort4_outcome(
+        n_admitted=27,
+        k_drained=11,
+        k_b="NOT_MEASURED",
+        k_post_baseline=11,
+        k_early_rug=0,
+        incomplete_count=4,
+    )
     assert res8["classification"] == "INSUFFICIENT_SAMPLE"
     assert res8["k_b"] == "NOT_MEASURED"
     assert res8["primary_rate"] == "NOT_MEASURED"
     assert res8["conformity_ratio"] == "NOT_MEASURED"
 
     # 9. Post-Cohort 4 rule: k_b is NOT_MEASURED with N >= 30 -> MEASUREMENT_INCOMPLETE (NOT REPLICATION_REFUTED)
-    res9 = classify_cohort4_outcome(n_admitted=50, k_drained=25, k_b="NOT_MEASURED")
+    res9 = classify_cohort4_outcome(
+        n_admitted=50, k_drained=25, k_b="NOT_MEASURED", k_post_baseline=25, k_early_rug=0
+    )
     assert res9["classification"] == "MEASUREMENT_INCOMPLETE"
     assert res9["mechanism_status"] == "NOT_MEASURED"
     assert res9["rate_status"] == "NOT_MEASURED"
     assert res9["classification"] != "REPLICATION_REFUTED"
 
-    # 10. Amendment 3 rule: k_unverified / k_drained > 0.10 -> MEASUREMENT_INCOMPLETE
-    # e.g., 5 unverified out of 20 drained = 25% > 10%
-    res10 = classify_cohort4_outcome(n_admitted=50, k_drained=20, k_b=15, k_unverified=5)
+    # 10. Amendment 3 rule: k_unverified / k_post_baseline > 0.10 -> MEASUREMENT_INCOMPLETE
+    # e.g., 5 unverified out of 20 post-baseline drained = 25% > 10%
+    res10 = classify_cohort4_outcome(
+        n_admitted=50,
+        k_drained=20,
+        k_b=15,
+        k_post_baseline=20,
+        k_early_rug=0,
+        k_unverified=5,
+    )
     assert res10["classification"] == "MEASUREMENT_INCOMPLETE"
     assert res10["mechanism_status"] == "MEASUREMENT_INCOMPLETE"
     assert res10["unverified_ratio"] == 0.25
     assert "exceeds pre-registered threshold <= 10.0%" in res10["reason"]
 
-    # 11. Amendment 3 rule: conformity_ratio = k_B / k_verified where k_verified = k_drained - k_unverified
-    # e.g., k_drained = 30, k_unverified = 3 (10% <= 10%), k_b = 27 -> k_verified = 27 -> conformity_ratio = 27/27 = 1.0 (CONFIRMED)
+    # 11. Amendment 3 rule: conformity_ratio = k_B / k_verified where k_verified = k_post_baseline - k_unverified
+    # e.g., k_post_baseline = 30, k_unverified = 3 (10% <= 10%), k_b = 27 -> k_verified = 27 -> conformity_ratio = 27/27 = 1.0 (CONFIRMED)
     # p4 = 27/50 = 54% in [45%, 85%] -> REPLICATED_WITHIN_BOUNDS
-    res11 = classify_cohort4_outcome(n_admitted=50, k_drained=30, k_b=27, k_unverified=3)
+    res11 = classify_cohort4_outcome(
+        n_admitted=50,
+        k_drained=30,
+        k_b=27,
+        k_post_baseline=30,
+        k_early_rug=0,
+        k_unverified=3,
+    )
     assert res11["classification"] == "REPLICATED_WITHIN_BOUNDS"
     assert res11["k_verified"] == 27
     assert res11["conformity_ratio"] == 1.0
@@ -1951,28 +1994,32 @@ def test_reconnect_backoff_and_degraded_status_after_consecutive_failures(tmp_pa
 
 def test_classify_cohort4_outcome_k_drained_26_with_early_rug():
     """Task 6: Verify classify_cohort4_outcome with k_drained=26 (17 DROP_90 + 9 EARLY_RUG),
-    k_b=0, k_unverified=26 yields MEASUREMENT_INCOMPLETE.
+    k_b=0, k_post_baseline=17, k_early_rug=9, k_unverified=17 yields MEASUREMENT_INCOMPLETE.
     """
     res = classify_cohort4_outcome(
         n_admitted=50,
         k_drained=26,
         k_b=0,
-        k_unverified=26,
+        k_post_baseline=17,
+        k_early_rug=9,
+        k_unverified=17,
         incomplete_count=11,
     )
     assert res["classification"] == "MEASUREMENT_INCOMPLETE"
     assert res["mechanism_status"] == "MEASUREMENT_INCOMPLETE"
     assert res["k_drained"] == 26
-    assert res["k_unverified"] == 26
+    assert res["k_post_baseline"] == 17
+    assert res["k_early_rug"] == 9
+    assert res["k_unverified"] == 17
     assert res["unverified_ratio"] == 1.0
 
 
 def test_amendment4_option_4b_post_baseline_verification_scope():
     """Amendment 4 Option 4B:
-    1) k_drained=26, k_post_baseline=17, k_b=17, k_early_rug=9
+    1) k_drained=26, k_post_baseline=17, k_b=17, k_early_rug=9, k_unverified=0
        => unverified_ratio = 0/17 = 0%, conformity = 1.0, k_verified = 17,
           early_rug_status = UNVERIFIED_PRE_ADMISSION (excluded from 10% threshold).
-    2) k_drained=26, k_post_baseline=17, k_b=15, k_early_rug=9
+    2) k_drained=26, k_post_baseline=17, k_b=15, k_early_rug=9, k_unverified=2
        => unverified_ratio = 2/17 = 11.8% > 10% => MEASUREMENT_INCOMPLETE.
     """
     # Case 1: 17/17 post-baseline verified, 9 EARLY_RUG excluded from unverified_ratio
@@ -1982,6 +2029,7 @@ def test_amendment4_option_4b_post_baseline_verification_scope():
         k_post_baseline=17,
         k_b=17,
         k_early_rug=9,
+        k_unverified=0,
     )
     assert res_ok["k_drained"] == 26
     assert res_ok["k_post_baseline"] == 17
@@ -2006,6 +2054,7 @@ def test_amendment4_option_4b_post_baseline_verification_scope():
         k_post_baseline=17,
         k_b=15,
         k_early_rug=9,
+        k_unverified=2,
     )
     assert res_inc["k_drained"] == 26
     assert res_inc["k_post_baseline"] == 17
@@ -2134,4 +2183,180 @@ def test_smoke_early_rug_withdraw_does_not_break_post_baseline_counting(tmp_path
     assert summary["drain_verifications_count"] == 1
     assert summary["criterion_b_passed_count"] == 1
     assert collector.rpc_backfill_events_count == 0
+
+
+def test_strict_classifier_rejects_inconsistent_inputs_and_accepts_valid():
+    """Task 1: Verify classify_cohort4_outcome requires explicit k_post_baseline and k_early_rug,
+    raises ValueError on inconsistent inputs (k_post_baseline + k_early_rug != k_drained or
+    k_b > k_verified), and returns the expected result on valid inputs.
+    """
+    # 1. Missing mandatory parameters -> TypeError
+    with pytest.raises(TypeError):
+        classify_cohort4_outcome(n_admitted=50, k_drained=26, k_b=17)  # type: ignore[call-arg]
+
+    # 2. Inconsistent drain partition: k_post_baseline + k_early_rug != k_drained -> ValueError
+    with pytest.raises(ValueError, match="k_post_baseline .* k_early_rug .* != k_drained"):
+        classify_cohort4_outcome(
+            n_admitted=50,
+            k_drained=26,
+            k_b=17,
+            k_post_baseline=17,
+            k_early_rug=8,
+            k_unverified=0,
+        )
+
+    # 3. Numeric k_b > k_verified (where k_verified = k_post_baseline - k_unverified) -> ValueError
+    with pytest.raises(ValueError, match="k_b .* > k_verified"):
+        classify_cohort4_outcome(
+            n_admitted=50,
+            k_drained=26,
+            k_b=16,
+            k_post_baseline=17,
+            k_early_rug=9,
+            k_unverified=2,  # k_verified = 15 < k_b = 16
+        )
+
+    with pytest.raises(ValueError, match="k_b .* > k_verified"):
+        classify_cohort4_outcome(
+            n_admitted=50,
+            k_drained=26,
+            k_b=18,
+            k_post_baseline=17,
+            k_early_rug=9,
+            k_unverified=0,  # k_verified = 17 < k_b = 18
+        )
+
+    # 4. k_unverified > k_post_baseline -> ValueError
+    with pytest.raises(ValueError, match="k_unverified .* > k_post_baseline"):
+        classify_cohort4_outcome(
+            n_admitted=50,
+            k_drained=26,
+            k_b=0,
+            k_post_baseline=17,
+            k_early_rug=9,
+            k_unverified=18,
+        )
+
+    # 5. Valid consistent inputs -> expected result
+    valid_res = classify_cohort4_outcome(
+        n_admitted=50,
+        k_drained=30,
+        k_b=25,
+        k_post_baseline=25,
+        k_early_rug=5,
+        k_unverified=0,
+    )
+    assert valid_res["classification"] == "REPLICATED_WITHIN_BOUNDS"
+    assert valid_res["conformity_ratio"] == 1.0
+    assert valid_res["unverified_ratio"] == 0.0
+    assert valid_res["primary_rate"] == 0.50
+    assert valid_res["exploratory_drain_rate"] == 0.60
+
+
+def test_per_cohort_summary_path_isolation(tmp_path: Path):
+    """Task 2: Verify default summary path is data/cohort6_session_summary.json (never overwriting
+    cohort4_session_summary.json), and two runs with distinct --summary-path values create two
+    independent files without modifying the first file.
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+
+    default_collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+    )
+    assert default_collector.session_summary_path == ROOT_DIR / "data" / "cohort6_session_summary.json"
+    assert default_collector.session_summary_path.name != "cohort4_session_summary.json"
+
+    summary_run1 = tmp_path / "cohort5_session_summary.json"
+    summary_run2 = tmp_path / "cohort6_session_summary.json"
+
+    c1 = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-10-28T18:00:00Z",
+        end_utc="2026-10-29T18:00:00Z",
+        summary_path=summary_run1,
+    )
+    c1.status = "COMPLETED"
+    c1._update_session_summary()
+    assert summary_run1.exists()
+    content_run1_before = summary_run1.read_text(encoding="utf-8")
+
+    # Insert an observation in Cohort 6 window and run second collector with summary_run2
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, cohort_label) "
+        "VALUES (301, 'mint_301', 'pool_301', ?, 3600, 60, '1000000', 'cohort_4_live_websocket')",
+        (parse_iso_utc("2026-11-01T18:10:00Z").timestamp(),),
+    )
+    conn.commit()
+    conn.close()
+
+    c2 = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-01T18:00:00Z",
+        end_utc="2026-11-02T18:00:00Z",
+        summary_path=summary_run2,
+    )
+    c2.status = "IN_PROGRESS"
+    c2._update_session_summary()
+
+    assert summary_run2.exists()
+    assert summary_run1.read_text(encoding="utf-8") == content_run1_before
+    data1 = json.loads(summary_run1.read_text(encoding="utf-8"))
+    data2 = json.loads(summary_run2.read_text(encoding="utf-8"))
+    assert data1["admitted_pools_count"] == 0
+    assert data2["admitted_pools_count"] == 1
+    assert data1["start_utc"] == "2026-10-28T18:00:00+00:00"
+    assert data2["start_utc"] == "2026-11-01T18:00:00+00:00"
+
+
+def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
+    """Task 3: Verify Cohort 6 default window (2026-11-01T18:00:00Z .. 2026-11-02T18:00:00Z,
+    +5m start tolerance): launch before window or after +5m tolerance is rejected;
+    launch within tolerance is accepted (with COHORT4_ALLOW_TIME_OVERRIDE=1 in test).
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort6_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        summary_path=summary_file,
+    )
+    assert collector.start_utc == parse_iso_utc("2026-11-01T18:00:00Z")
+    assert collector.end_utc == parse_iso_utc("2026-11-02T18:00:00Z")
+
+    # 1. Before window start -> rejected
+    with pytest.raises(RuntimeError, match="BEFORE authorized window start"):
+        collector.validate_execution_window(now="2026-11-01T17:59:59Z")
+
+    # 2. After +5 minute start tolerance -> rejected (window does not shift)
+    with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
+        collector.validate_execution_window(now="2026-11-01T18:05:01Z")
+
+    # 3. Inside [18:00:00Z, 18:05:00Z] tolerance -> accepted
+    collector.validate_execution_window(now="2026-11-01T18:02:30Z")
+
+    # 4. Also verify CLI default window rejection before start with COHORT4_ALLOW_TIME_OVERRIDE=1
+    env_override = {**os.environ, "COHORT4_ALLOW_TIME_OVERRIDE": "1"}
+    cmd_before = [
+        sys.executable,
+        "scripts/run_cohort4_collector.py",
+        "--db",
+        str(db_file),
+        "--summary-path",
+        str(summary_file),
+        "--rpc-url",
+        "https://mainnet.helius-rpc.com/?api-key=mock",
+        "--now-utc",
+        "2026-11-01T17:59:59Z",
+    ]
+    res_before = subprocess.run(cmd_before, capture_output=True, text=True, env=env_override)
+    assert res_before.returncode != 0
+    assert "BEFORE authorized window start 2026-11-01T18:00:00+00:00" in res_before.stderr
+
 

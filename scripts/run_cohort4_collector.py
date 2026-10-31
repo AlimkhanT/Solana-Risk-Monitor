@@ -82,11 +82,12 @@ class Cohort4Collector:
         self,
         db_path: Path,
         rpc_url: str,
-        start_utc: str | datetime,
-        end_utc: str | datetime,
+        start_utc: str | datetime = "2026-11-01T18:00:00Z",
+        end_utc: str | datetime = "2026-11-02T18:00:00Z",
         target_batch: int = 50,
         pool_ceiling: int | None = None,
         session_summary_path: Path | None = None,
+        summary_path: Path | None = None,
         drain_csv_path: Path | None = None,
         audit_cohort4_dir: Path | None = None,
         discovery_output_dir: Path | None = None,
@@ -102,9 +103,10 @@ class Cohort4Collector:
         self.target_batch = target_batch
         self.pool_ceiling = pool_ceiling
         self.max_consecutive_reconnect_failures = max_consecutive_reconnect_failures
-        self.session_summary_path = (
+        self.session_summary_path = Path(
             session_summary_path
-            or ROOT_DIR / "data" / "cohort4_session_summary.json"
+            or summary_path
+            or ROOT_DIR / "data" / "cohort6_session_summary.json"
         )
         self.drain_csv_path = (
             drain_csv_path
@@ -1115,16 +1117,24 @@ class Cohort4Collector:
 
 def main():
     _load_env_file()
-    parser = argparse.ArgumentParser(description="Cohort 4 Live WebSocket Collector")
+    parser = argparse.ArgumentParser(description="Cohort 4/6 Live WebSocket Collector")
     parser.add_argument("--db", type=Path, default=None, help="Path to SQLite database (default: data/monitor.sqlite3)")
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
     parser.add_argument("--smoke-withdraw", action="store_true", help="Run live smoke test for Stream A Withdraw capture (isolated from production DB)")
-    parser.add_argument("--start-utc", default="2026-10-28T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-10-28T18:00:00Z)")
-    parser.add_argument("--end-utc", default="2026-10-29T18:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-10-29T18:00:00Z)")
+    parser.add_argument("--start-utc", default="2026-11-01T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-01T18:00:00Z)")
+    parser.add_argument("--end-utc", default="2026-11-02T18:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-02T18:00:00Z)")
     parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
     parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
+    parser.add_argument(
+        "--summary-path",
+        "--session-summary-path",
+        dest="summary_path",
+        type=Path,
+        default=ROOT_DIR / "data" / "cohort6_session_summary.json",
+        help="Path to session summary JSON (default: data/cohort6_session_summary.json)",
+    )
 
     args = parser.parse_args()
     if not args.rpc_url:
@@ -1176,6 +1186,7 @@ def main():
             end_utc=args.end_utc,
             target_batch=args.target_batch,
             pool_ceiling=args.pool_ceiling,
+            session_summary_path=args.summary_path,
         )
         if args.preflight:
             ok = collector.run_preflight()
