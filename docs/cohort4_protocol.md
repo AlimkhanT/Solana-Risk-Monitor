@@ -422,13 +422,40 @@ Adopted and frozen prior to any Cohort 6 data collection:
 
 ---
 
+## 15. AMENDMENT 6 (2026-11-02, COHORT 6 WINDOW RESCHEDULING AFTER SMOKE-TEST COMMITMENT FIX)
+
+Adopted and frozen prior to any Cohort 6 data collection:
+
+1. **Fact of Missed Amendment 5 Window (`2026-11-02T18:10:00Z` .. `18:15:00Z`) & Zero Data Invariance**:
+   - The Amendment 5 start window (`2026-11-02T18:10:00Z` .. `2026-11-02T18:15:00Z`) elapsed while diagnosing and fixing a `commitment` mismatch in `--smoke-withdraw` (`logsSubscribe` used `commitment: "confirmed"`, whereas `Cohort4Collector.fetch_transaction` omitted `commitment` and defaulted to `"finalized"`, causing immediate `getTransaction` calls to return `result=null`).
+   - The production collector was never launched during that window: zero observations exist in SQLite with `started_at >= 1793729400` (`2026-11-02T18:10:00Z`), and `data/cohort6_session_summary.json` was not created.
+   - Because zero production data was collected or observed, this window transfer is strictly pre-intake and independent of any empirical outcomes.
+
+2. **Tooling Fixes Frozen Under Amendment 6**:
+   - `Cohort4Collector.fetch_transaction` explicitly specifies `"commitment": "confirmed"`, matching `logsSubscribe` (`id=1` and `id=2`) and `DiscoveryProbe.fetch_transaction`. Single-use live permit ordering and zero retries remain unchanged.
+   - `--smoke-withdraw` explicitly classifies execution stages into `EVENT_RECEIVED`, `FETCH_FAILED` (`result=null`, HTTP/network failure, or JSON-RPC `error`), `PARSE_INCOMPLETE` (missing `meta`, parser `None`, or `None` in LP/Criterion B fields), and `PARSE_OK` (all required fields non-`None`), persisting sanitized diagnostic JSON (with any API keys masked) strictly in the isolated smoke audit directory.
+
+3. **Rescheduled Cohort 6 Authorized Intake Window & Operator Hardware Constraint**:
+   - **`start_utc`**: `2026-11-03T18:10:00Z` (`23:10 +05`)
+   - **`end_utc`**: `2026-11-04T03:00:00Z` (`08:00 +05`, `8h50m` intake window)
+   - **`start tolerance`**: `start_utc + 5 minutes` (`2026-11-03T18:15:00Z`)
+   - **Operator Shutdown Constraint (`2026-11-04T04:00:00Z`)**: The operator's machine must be powered off at `2026-11-04T04:00:00Z` (`09:00 +05`). Therefore, pool admission intake closes at `2026-11-04T03:00:00Z`, allowing the final 60-minute post-admission monitoring horizons (`horizon_s = 3600`) to complete by `2026-11-04T04:00:00Z`.
+   - **Pre-Registered Sample Size Expectation (`INSUFFICIENT_SAMPLE` Acceptance)**: At the historical discovery rate of $\approx 2$ admitted pools/hour, an `8h50m` intake window is expected to yield $N_6 < 30$, for which the pre-registered decision matrix yields **`INSUFFICIENT_SAMPLE`**. This probable outcome is explicitly accepted **prior to data collection** without relaxing the $N \ge 30$ threshold.
+   - Once started, the authorized window `[start_utc, end_utc]` is strictly fixed and **never shifts**.
+
+4. **Full Invariance of Amendment 4 & Amendment 5 Rules**:
+   - All methodological, statistical, and operational provisions of Amendment 4 (Option 4B post-baseline verification scope, `EARLY_RUG` tagged `UNVERIFIED_PRE_ADMISSION`, primary metric $p_4 = k_B / N_6$, replication bounds $[45.0\%, 85.0\%]$, $\text{unverified\_ratio} \le 10.0\%$, conformity thresholds, $N \ge 30$ sample size gate, zero-backfill enforcement) and Amendment 5 (`--wait-for-window` standby up to 6 hours before `start_utc`) remain **completely unchanged**.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3, 4 & 5 — Option 4B).
+- Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3, 4, 5 & 6 — Option 4B).
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
-- Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`, `cohort6_session_summary.json` not created).
-- `AUTHORIZED_WINDOW_COHORT_6`: `2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z` (8h50m intake, final 60m horizons complete by `2026-11-03T04:00:00Z` machine shutdown; start tolerance `+5 minutes` up to `2026-11-02T18:15:00Z`; `--wait-for-window` allowed up to `6h` before `start_utc`; probable `INSUFFICIENT_SAMPLE` at ~2 pools/h accepted a priori; summary path `data/cohort6_session_summary.json`).
+- Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
+- Cohort 6 Amendment 5 Window (`2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z`): MISSED_DURING_SMOKE_DIAGNOSTICS (0 runs, 0 observations with `started_at >= 1793729400`, `cohort6_session_summary.json` not created).
+- `AUTHORIZED_WINDOW_COHORT_6`: `2026-11-03T18:10:00Z` .. `2026-11-04T03:00:00Z` (8h50m intake, final 60m horizons complete by `2026-11-04T04:00:00Z` machine shutdown; start tolerance `+5 minutes` up to `2026-11-03T18:15:00Z`; `--wait-for-window` allowed up to `6h` before `start_utc`; probable `INSUFFICIENT_SAMPLE` at ~2 pools/h accepted a priori; summary path `data/cohort6_session_summary.json`).
 - Cohort 6 pre-registered Option 4B scope:
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
@@ -441,4 +468,5 @@ Adopted and frozen prior to any Cohort 6 data collection:
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
+
 

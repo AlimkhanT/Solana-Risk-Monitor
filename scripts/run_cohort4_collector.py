@@ -82,8 +82,8 @@ class Cohort4Collector:
         self,
         db_path: Path,
         rpc_url: str,
-        start_utc: str | datetime = "2026-11-02T18:10:00Z",
-        end_utc: str | datetime = "2026-11-03T03:00:00Z",
+        start_utc: str | datetime = "2026-11-03T18:10:00Z",
+        end_utc: str | datetime = "2026-11-04T03:00:00Z",
         target_batch: int = 50,
         pool_ceiling: int | None = None,
         session_summary_path: Path | None = None,
@@ -419,15 +419,32 @@ class Cohort4Collector:
 
         - Subscribes to both streams (id=1 Fee Account, id=2 CPMM Program).
         - Waits for the first valid live 'Instruction: Withdraw' notification on the CPMM stream.
-        - Logs:
-          * receipt of logsNotification from CPMM subscription;
-          * signature;
-          * invocation of on_withdraw_notification;
-          * verification that fetch_transaction is called AFTER record_live_event and record_rpc_call;
-          * parsed result (creator_lp_pre, creator_lp_post, criterion_b_passed).
+        - Explicitly distinguishes outcome stages:
+          * EVENT_RECEIVED: WS event received, prior to or without completion of fetch
+          * FETCH_FAILED: fetch_transaction returned None, RPC error, or result=null
+          * PARSE_INCOMPLETE: transaction fetched, but parsed LP/Criterion B fields are None
+          * PARSE_OK: creator_lp_pre, creator_lp_post, and criterion_b_passed are all non-None
+        - Saves diagnostic RPC response and error reason strictly inside the isolated smoke
+          audit directory (self.audit_cohort4_dir), with any API keys masked.
         - Does NOT write to the main production database.
         """
         return asyncio.run(self._async_smoke_withdraw(timeout_seconds=timeout_seconds))
+
+    @staticmethod
+    def _sanitize_for_smoke_artifact(obj):
+        """Recursively mask any URL or string containing api-key/api_key before logging or writing diagnostic JSON."""
+        if isinstance(obj, str):
+            import re
+
+            masked = re.sub(r"(api[-_]key=)[^&\s\"']+", r"\1***", obj, flags=re.IGNORECASE)
+            if masked != obj:
+                return masked
+            return mask_url(obj) if ("api-key=" in obj or "api_key=" in obj) else obj
+        if isinstance(obj, dict):
+            return {k: Cohort4Collector._sanitize_for_smoke_artifact(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [Cohort4Collector._sanitize_for_smoke_artifact(v) for v in obj]
+        return obj
 
     async def _async_smoke_withdraw(self, timeout_seconds: float = 900.0) -> dict | None:
         from risk_monitor.tx_parser import parse_drain_transaction
@@ -439,6 +456,7 @@ class Cohort4Collector:
         print("=" * 65)
         print(f"WebSocket URL: {masked_ws}")
         print(f"Isolated DB:   {self.db_path}")
+        print(f"Audit Dir:     {self.audit_cohort4_dir}")
         print(f"Timeout:       {timeout_seconds}s")
 
         ssl_ctx = (
@@ -511,11 +529,13 @@ class Cohort4Collector:
                         continue
 
                     if err is None and any("Instruction: Withdraw" in l for l in logs):
-                        print(f"[SMOKE-WITHDRAW] Received logsNotification from CPMM subscription (sub_id={sub_id}, expected={cpmm_sub_id})")
+                        print(f"[SMOKE-WITHDRAW] Stage: EVENT_RECEIVED (sub_id={sub_id}, expected={cpmm_sub_id})")
                         print(f"[SMOKE-WITHDRAW] Signature: {signature}")
 
                         def smoke_on_withdraw(sig: str):
                             nonlocal smoke_result
+                            stage = "EVENT_RECEIVED"
+                            error_reason: str | None = None
                             print(f"[SMOKE-WITHDRAW] on_withdraw_notification invoked for signature={sig}")
                             self.record_live_event(sig)
                             self.record_rpc_call("getTransaction", signature=sig)
@@ -526,23 +546,90 @@ class Cohort4Collector:
                                 "fetch_transaction",
                             ]
                             print(f"[SMOKE-WITHDRAW] Call order verified ({call_order}): {order_ok}")
+
                             parsed = None
-                            if tx_resp:
-                                res_obj = tx_resp.get("result") or tx_resp
-                                raw_keys = (res_obj.get("transaction") or {}).get("message", {}).get("accountKeys") or []
-                                acc_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
-                                signer_addr = acc_keys[0] if acc_keys else ""
-                                parsed = parse_drain_transaction(tx_resp, pool_creator=signer_addr)
+                            if tx_resp is None:
+                                stage = "FETCH_FAILED"
+                                error_reason = "http_or_network_failure_none_response"
+                            elif not isinstance(tx_resp, dict):
+                                stage = "FETCH_FAILED"
+                                error_reason = f"invalid_response_type:{type(tx_resp).__name__}"
+                            elif tx_resp.get("error") is not None:
+                                stage = "FETCH_FAILED"
+                                err_obj = self._sanitize_for_smoke_artifact(tx_resp.get("error"))
+                                error_reason = f"rpc_error:{json.dumps(err_obj, ensure_ascii=False)}"
+                            elif "result" in tx_resp and tx_resp.get("result") is None:
+                                stage = "FETCH_FAILED"
+                                error_reason = "rpc_result_null"
+                            else:
+                                res_obj = tx_resp.get("result") if "result" in tx_resp else tx_resp
+                                if not isinstance(res_obj, dict):
+                                    stage = "FETCH_FAILED"
+                                    error_reason = "rpc_result_not_object"
+                                elif not res_obj.get("meta"):
+                                    stage = "PARSE_INCOMPLETE"
+                                    error_reason = "missing_transaction_meta"
+                                else:
+                                    raw_keys = (res_obj.get("transaction") or {}).get("message", {}).get("accountKeys") or []
+                                    acc_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+                                    signer_addr = acc_keys[0] if acc_keys else ""
+                                    parsed = parse_drain_transaction(tx_resp, pool_creator=signer_addr)
+                                    if parsed is None:
+                                        stage = "PARSE_INCOMPLETE"
+                                        error_reason = "parser_returned_none"
+
                             creator_lp_pre = parsed.get("creator_lp_pre") if parsed else None
                             creator_lp_post = parsed.get("creator_lp_post") if parsed else None
                             crit_b = parsed.get("criterion_b_passed") if parsed else None
+
+                            if stage not in ("FETCH_FAILED", "PARSE_INCOMPLETE"):
+                                if (
+                                    creator_lp_pre is None
+                                    or creator_lp_post is None
+                                    or crit_b is None
+                                ):
+                                    stage = "PARSE_INCOMPLETE"
+                                    error_reason = "parsed_fields_contain_none"
+                                else:
+                                    stage = "PARSE_OK"
+                                    error_reason = None
+
+                            error_reason = self._sanitize_for_smoke_artifact(error_reason)
+                            smoke_ok = bool(order_ok and stage == "PARSE_OK")
+
+                            # Persist sanitized diagnostic RPC response and reason in isolated smoke directory
+                            self.audit_cohort4_dir.mkdir(parents=True, exist_ok=True)
+                            diag_file = self.audit_cohort4_dir / f"smoke_withdraw_{sig}.json"
+                            diag_payload = {
+                                "signature": sig,
+                                "sub_id": sub_id,
+                                "stage": stage,
+                                "smoke_ok": smoke_ok,
+                                "error_reason": error_reason,
+                                "call_order": list(call_order),
+                                "call_order_valid": order_ok,
+                                "creator_lp_pre": creator_lp_pre,
+                                "creator_lp_post": creator_lp_post,
+                                "criterion_b_passed": crit_b,
+                                "rpc_response": self._sanitize_for_smoke_artifact(tx_resp),
+                            }
+                            with diag_file.open("w", encoding="utf-8") as df:
+                                json.dump(diag_payload, df, indent=2, ensure_ascii=False)
+
                             print(
-                                f"[SMOKE-WITHDRAW] Parse result: creator_lp_pre={creator_lp_pre}, "
-                                f"creator_lp_post={creator_lp_post}, criterion_b_passed={crit_b}"
+                                f"[SMOKE-WITHDRAW] Stage: {stage} | smoke_ok={smoke_ok} | "
+                                f"error_reason={error_reason} | "
+                                f"creator_lp_pre={creator_lp_pre}, creator_lp_post={creator_lp_post}, "
+                                f"criterion_b_passed={crit_b}"
                             )
+                            print(f"[SMOKE-WITHDRAW] Saved diagnostic artifact: {diag_file}")
                             smoke_result = {
                                 "signature": sig,
                                 "sub_id": sub_id,
+                                "stage": stage,
+                                "smoke_ok": smoke_ok,
+                                "error_reason": error_reason,
+                                "diagnostic_file": str(diag_file),
                                 "on_withdraw_called": True,
                                 "call_order": list(call_order),
                                 "call_order_valid": order_ok,
@@ -785,7 +872,7 @@ class Cohort4Collector:
         return record
 
     def fetch_transaction(self, signature: str) -> dict | None:
-        """Fetch parsed transaction details via getTransaction."""
+        """Fetch parsed transaction details via getTransaction (commitment='confirmed' matching logsSubscribe)."""
         payload = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -795,6 +882,7 @@ class Cohort4Collector:
                 {
                     "encoding": "json",
                     "maxSupportedTransactionVersion": 0,
+                    "commitment": "confirmed",
                 },
             ],
         }
@@ -845,7 +933,11 @@ class Cohort4Collector:
 
         # Step 3: Fetch transaction strictly after permit
         tx_resp = self.fetch_transaction(signature)
-        if not tx_resp:
+        if not tx_resp or not isinstance(tx_resp, dict):
+            return None
+        if tx_resp.get("error") is not None:
+            return None
+        if "result" in tx_resp and tx_resp.get("result") is None:
             return None
 
         # Step 4: Match to admitted post-baseline observation if oid/pool/creator not provided
@@ -867,6 +959,8 @@ class Cohort4Collector:
             conn.close()
 
             res = tx_resp.get("result") or tx_resp
+            if not isinstance(res, dict):
+                return None
             tx = res.get("transaction") or {}
             msg = tx.get("message") or {}
             raw_keys = msg.get("accountKeys") or []
@@ -915,7 +1009,14 @@ class Cohort4Collector:
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "getTransaction",
-                    "params": [sig, {"encoding": "json", "maxSupportedTransactionVersion": 0}],
+                    "params": [
+                        sig,
+                        {
+                            "encoding": "json",
+                            "maxSupportedTransactionVersion": 0,
+                            "commitment": "confirmed",
+                        },
+                    ],
                 }
                 tx_resp = client.post(self.rpc_url, json=tx_payload, timeout=20.0).json()
                 res = tx_resp.get("result")
@@ -1184,8 +1285,8 @@ def main():
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
     parser.add_argument("--smoke-withdraw", action="store_true", help="Run live smoke test for Stream A Withdraw capture (isolated from production DB)")
-    parser.add_argument("--start-utc", default="2026-11-02T18:10:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-02T18:10:00Z)")
-    parser.add_argument("--end-utc", default="2026-11-03T03:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-03T03:00:00Z)")
+    parser.add_argument("--start-utc", default="2026-11-03T18:10:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-03T18:10:00Z)")
+    parser.add_argument("--end-utc", default="2026-11-04T03:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-04T03:00:00Z)")
     parser.add_argument("--wait-for-window", action="store_true", help="Wait up to 6 hours before start-utc and start automatically when start-utc arrives")
     parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
@@ -1237,7 +1338,8 @@ def main():
             audit_cohort4_dir=tmp_dir / "smoke_tx_audit",
         )
         res = smoke_collector.run_smoke_withdraw(timeout_seconds=900.0)
-        sys.exit(0 if res is not None else 1)
+        smoke_ok = bool(res is not None and res.get("smoke_ok") is True)
+        sys.exit(0 if smoke_ok else 1)
 
     db_path = args.db if args.db is not None else Path("data/monitor.sqlite3")
 

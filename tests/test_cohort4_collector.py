@@ -2314,7 +2314,7 @@ def test_per_cohort_summary_path_isolation(tmp_path: Path):
 
 
 def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
-    """Task 3: Verify Cohort 6 default window under Amendment 5 (2026-11-02T18:10:00Z .. 2026-11-03T03:00:00Z,
+    """Task 3 / Amendment 6: Verify Cohort 6 default window (2026-11-03T18:10:00Z .. 2026-11-04T03:00:00Z,
     +5m start tolerance up to 18:15:00Z): launch before window (without --wait-for-window) or after +5m tolerance
     is rejected; launch within tolerance is accepted (with COHORT4_ALLOW_TIME_OVERRIDE=1 in test).
     """
@@ -2327,19 +2327,19 @@ def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
         rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
         summary_path=summary_file,
     )
-    assert collector.start_utc == parse_iso_utc("2026-11-02T18:10:00Z")
-    assert collector.end_utc == parse_iso_utc("2026-11-03T03:00:00Z")
+    assert collector.start_utc == parse_iso_utc("2026-11-03T18:10:00Z")
+    assert collector.end_utc == parse_iso_utc("2026-11-04T03:00:00Z")
 
     # 1. Before window start (without wait_for_window) -> rejected
     with pytest.raises(RuntimeError, match="BEFORE authorized window start"):
-        collector.validate_execution_window(now="2026-11-02T18:09:59Z")
+        collector.validate_execution_window(now="2026-11-03T18:09:59Z")
 
     # 2. After +5 minute start tolerance -> rejected (window does not shift)
     with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
-        collector.validate_execution_window(now="2026-11-02T18:15:01Z")
+        collector.validate_execution_window(now="2026-11-03T18:15:01Z")
 
     # 3. Inside [18:10:00Z, 18:15:00Z] tolerance -> accepted
-    collector.validate_execution_window(now="2026-11-02T18:12:30Z")
+    collector.validate_execution_window(now="2026-11-03T18:12:30Z")
 
     # 4. Also verify CLI default window rejection before start (without --wait-for-window)
     env_override = {**os.environ, "COHORT4_ALLOW_TIME_OVERRIDE": "1"}
@@ -2353,15 +2353,15 @@ def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
         "--rpc-url",
         "https://mainnet.helius-rpc.com/?api-key=mock",
         "--now-utc",
-        "2026-11-02T18:09:59Z",
+        "2026-11-03T18:09:59Z",
     ]
     res_before = subprocess.run(cmd_before, capture_output=True, text=True, env=env_override)
     assert res_before.returncode != 0
-    assert "BEFORE authorized window start 2026-11-02T18:10:00+00:00" in res_before.stderr
+    assert "BEFORE authorized window start 2026-11-03T18:10:00+00:00" in res_before.stderr
 
 
 def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
-    """Amendment 5: Verify --wait-for-window mode:
+    """Amendment 5 & 6: Verify --wait-for-window mode:
     - Without --wait-for-window, launch before start_utc is rejected immediately.
     - With --wait-for-window:
       * Launch > 6 hours before start_utc is rejected with a clear error.
@@ -2384,7 +2384,7 @@ def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
         wait_for_window=False,
     )
     with pytest.raises(RuntimeError, match="BEFORE authorized window start"):
-        c_no_wait.validate_execution_window(now="2026-11-02T18:09:00Z")
+        c_no_wait.validate_execution_window(now="2026-11-03T18:09:00Z")
 
     # 2. With wait_for_window=True: > 6h before start_utc (start_utc is 18:10:00Z, 6h prior is 12:10:00Z) -> rejected
     c_wait = Cohort4Collector(
@@ -2394,24 +2394,24 @@ def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
         wait_for_window=True,
     )
     with pytest.raises(RuntimeError, match="more than 6 hours before authorized window start"):
-        c_wait.validate_execution_window(now="2026-11-02T12:09:59Z")
+        c_wait.validate_execution_window(now="2026-11-03T12:09:59Z")
 
     with pytest.raises(RuntimeError, match="more than 6 hours before authorized window start"):
-        c_wait.wait_until_window_start(now_func=lambda: "2026-11-02T12:09:59Z", sleep_func=lambda s: None)
+        c_wait.wait_until_window_start(now_func=lambda: "2026-11-03T12:09:59Z", sleep_func=lambda s: None)
 
     # Exactly 6h before start_utc is allowed
-    c_wait.validate_execution_window(now="2026-11-02T12:10:00Z")
+    c_wait.validate_execution_window(now="2026-11-03T12:10:00Z")
 
     # 3. With wait_for_window=True: launch after start_utc + 5 minutes (18:15:01Z) -> still rejected
     with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
-        c_wait.validate_execution_window(now="2026-11-02T18:15:01Z")
+        c_wait.validate_execution_window(now="2026-11-03T18:15:01Z")
 
     with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
-        c_wait.run(now_func=lambda: "2026-11-02T18:15:01Z", sleep_func=lambda s: None)
+        c_wait.run(now_func=lambda: "2026-11-03T18:15:01Z", sleep_func=lambda s: None)
 
     # 4. Simulated clock wait from T-12s (18:09:48Z) to 18:10:00Z:
     #    waits in ~5s steps (5s, 5s, 2s), logs heartbeat, and finishes waiting at exactly start_utc
-    sim_time = [parse_iso_utc("2026-11-02T18:09:48Z")]
+    sim_time = [parse_iso_utc("2026-11-03T18:09:48Z")]
     sleep_calls: list[float] = []
 
     def mock_now():
@@ -2422,7 +2422,7 @@ def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
         sim_time[0] = sim_time[0] + timedelta(seconds=sec)
 
     reached_dt = c_wait.wait_until_window_start(now_func=mock_now, sleep_func=mock_sleep)
-    assert reached_dt == parse_iso_utc("2026-11-02T18:10:00Z")
+    assert reached_dt == parse_iso_utc("2026-11-03T18:10:00Z")
     assert sleep_calls == [5.0, 5.0, 2.0]
 
     captured = capsys.readouterr().out
@@ -2431,7 +2431,7 @@ def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
     assert "Waiting for authorized window (T-00:02)" in captured
 
     # 5. Full run() with wait_for_window=True starts normal session exactly at start_utc after standby
-    sim_run_time = [parse_iso_utc("2026-11-02T18:09:50Z")]
+    sim_run_time = [parse_iso_utc("2026-11-03T18:09:50Z")]
     run_sleeps: list[float] = []
 
     def mock_run_now():
@@ -2441,15 +2441,204 @@ def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
         run_sleeps.append(sec)
         sim_run_time[0] = sim_run_time[0] + timedelta(seconds=sec)
         # Once inside the main loop (at or after start_utc), stop after first loop iteration
-        if sim_run_time[0] > parse_iso_utc("2026-11-02T18:10:00Z"):
+        if sim_run_time[0] > parse_iso_utc("2026-11-03T18:10:00Z"):
             c_wait._stop_requested.set()
 
     c_wait.run_discovery_thread = lambda: None  # prevent real network thread in unit test
     c_wait.run(now_func=mock_run_now, sleep_func=mock_run_sleep)
 
-    assert c_wait.session_start_utc == "2026-11-02T18:10:00+00:00"
+    assert c_wait.session_start_utc == "2026-11-03T18:10:00+00:00"
     assert c_wait.status == "IN_PROGRESS"
     assert run_sleeps[:2] == [5.0, 5.0]
+
+
+def test_smoke_withdraw_stages_and_commitment_and_isolated_diagnostics(tmp_path: Path):
+    """Verify:
+    1. fetch_transaction sends commitment='confirmed' matching logsSubscribe commitment='confirmed'.
+    2. run_smoke_withdraw explicitly distinguishes:
+       - FETCH_FAILED on result=null (smoke_ok=False)
+       - FETCH_FAILED on RPC error (smoke_ok=False)
+       - PARSE_INCOMPLETE when meta is missing or parsed LP fields are None (smoke_ok=False)
+       - PARSE_OK on valid Withdraw transaction (smoke_ok=True)
+    3. Diagnostic RPC response and error_reason are saved ONLY in the isolated smoke audit dir,
+       and any API keys are masked.
+    """
+    import asyncio
+    import unittest.mock as mock
+
+    smoke_db = tmp_path / "smoke_monitor.sqlite3"
+    _init_test_db(smoke_db)
+    smoke_audit_dir = tmp_path / "smoke_tx_audit"
+    secret_key = "SUPER_SECRET_HELIUS_KEY_999"
+
+    collector = Cohort4Collector(
+        db_path=smoke_db,
+        rpc_url=f"https://mainnet.helius-rpc.com/?api-key={secret_key}",
+        session_summary_path=tmp_path / "smoke_summary.json",
+        drain_csv_path=tmp_path / "smoke_drain.csv",
+        audit_cohort4_dir=smoke_audit_dir,
+    )
+
+    # 1. Verify commitment consistency between logsSubscribe and getTransaction
+    sub_payloads = collector.discovery_probe.build_subscription_payloads()
+    for p in sub_payloads:
+        assert p["params"][1]["commitment"] == "confirmed"
+
+    captured_rpc_payloads: list[dict] = []
+
+    class DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {"jsonrpc": "2.0", "result": None, "id": 1}
+
+    class DummyHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None, **kwargs):
+            captured_rpc_payloads.append(json)
+            return DummyResp()
+
+    with mock.patch("scripts.run_cohort4_collector.httpx.Client", DummyHttpClient):
+        collector.fetch_transaction("5DummySig11111111111111111111111111111111111111111111111111111")
+
+    assert len(captured_rpc_payloads) == 1
+    assert captured_rpc_payloads[0]["method"] == "getTransaction"
+    assert captured_rpc_payloads[0]["params"][1]["commitment"] == "confirmed"
+
+    def make_smoke_ws(sig: str):
+        msgs = [
+            json.dumps({"jsonrpc": "2.0", "result": 111, "id": 1}),
+            json.dumps({"jsonrpc": "2.0", "result": 222, "id": 2}),
+            json.dumps({
+                "jsonrpc": "2.0",
+                "method": "logsNotification",
+                "params": {
+                    "subscription": 222,
+                    "result": {
+                        "context": {"slot": 464590610},
+                        "value": {
+                            "signature": sig,
+                            "logs": [
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                                "Program log: Instruction: Withdraw",
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                            ],
+                            "err": None,
+                        },
+                    },
+                },
+            }),
+        ]
+
+        class _WS:
+            def __init__(self):
+                self._i = 0
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def send(self, data: str):
+                pass
+
+            async def recv(self) -> str:
+                if self._i < len(msgs):
+                    m = msgs[self._i]
+                    self._i += 1
+                    return m
+                raise asyncio.TimeoutError()
+
+        return _WS()
+
+    # 2a. Case: result=null -> FETCH_FAILED, smoke_ok=False
+    sig_null = "5SmokeSigResultNull11111111111111111111111111111111111111111111111111111111111"
+    collector.fetch_transaction = lambda s: {"jsonrpc": "2.0", "result": None, "id": 1}
+    with mock.patch("websockets.connect", return_value=make_smoke_ws(sig_null)):
+        res_null = collector.run_smoke_withdraw(timeout_seconds=2.0)
+
+    assert res_null is not None
+    assert res_null["stage"] == "FETCH_FAILED"
+    assert res_null["smoke_ok"] is False
+    assert res_null["error_reason"] == "rpc_result_null"
+    assert res_null["call_order_valid"] is True
+    assert res_null["creator_lp_pre"] is None
+    diag_null_path = Path(res_null["diagnostic_file"])
+    assert diag_null_path.exists()
+    assert diag_null_path.parent == smoke_audit_dir
+    diag_null_data = json.loads(diag_null_path.read_text(encoding="utf-8"))
+    assert diag_null_data["stage"] == "FETCH_FAILED"
+    assert diag_null_data["error_reason"] == "rpc_result_null"
+    assert diag_null_data["rpc_response"] == {"jsonrpc": "2.0", "result": None, "id": 1}
+    assert secret_key not in diag_null_path.read_text(encoding="utf-8")
+
+    # 2b. Case: RPC error -> FETCH_FAILED, smoke_ok=False, API key sanitized if echoed in error
+    sig_err = "5SmokeSigRpcError222222222222222222222222222222222222222222222222222222222222"
+    collector.fetch_transaction = lambda s: {
+        "jsonrpc": "2.0",
+        "error": {
+            "code": -32005,
+            "message": f"Node unhealthy at https://mainnet.helius-rpc.com/?api-key={secret_key}",
+        },
+        "id": 1,
+    }
+    with mock.patch("websockets.connect", return_value=make_smoke_ws(sig_err)):
+        res_err = collector.run_smoke_withdraw(timeout_seconds=2.0)
+
+    assert res_err is not None
+    assert res_err["stage"] == "FETCH_FAILED"
+    assert res_err["smoke_ok"] is False
+    assert res_err["error_reason"].startswith("rpc_error:")
+    diag_err_path = Path(res_err["diagnostic_file"])
+    assert diag_err_path.exists()
+    diag_err_raw = diag_err_path.read_text(encoding="utf-8")
+    assert secret_key not in diag_err_raw
+    assert "api-key=***" in diag_err_raw
+
+    # 2c. Case: Missing meta / non-withdraw logs in fetched tx -> PARSE_INCOMPLETE, smoke_ok=False
+    sig_inc = "5SmokeSigParseInc333333333333333333333333333333333333333333333333333333333333"
+    collector.fetch_transaction = lambda s: {
+        "jsonrpc": "2.0",
+        "result": {"slot": 464590610, "transaction": {"message": {"accountKeys": ["Creator111"]}}},
+        "id": 1,
+    }
+    with mock.patch("websockets.connect", return_value=make_smoke_ws(sig_inc)):
+        res_inc = collector.run_smoke_withdraw(timeout_seconds=2.0)
+
+    assert res_inc is not None
+    assert res_inc["stage"] == "PARSE_INCOMPLETE"
+    assert res_inc["smoke_ok"] is False
+    assert res_inc["error_reason"] == "missing_transaction_meta"
+
+    # 2d. Case: Valid Withdraw transaction -> PARSE_OK, smoke_ok=True
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    sample_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+    sig_ok = "5SmokeSigParseOk4444444444444444444444444444444444444444444444444444444444444"
+    collector.fetch_transaction = lambda s: sample_tx
+    with mock.patch("websockets.connect", return_value=make_smoke_ws(sig_ok)):
+        res_ok = collector.run_smoke_withdraw(timeout_seconds=2.0)
+
+    assert res_ok is not None
+    assert res_ok["stage"] == "PARSE_OK"
+    assert res_ok["smoke_ok"] is True
+    assert res_ok["error_reason"] is None
+    assert res_ok["creator_lp_pre"] == 5044463665576
+    assert res_ok["creator_lp_post"] == 0
+    assert res_ok["criterion_b_passed"] is True
+    diag_ok_path = Path(res_ok["diagnostic_file"])
+    assert diag_ok_path.exists()
+    assert diag_ok_path.parent == smoke_audit_dir
+    assert secret_key not in diag_ok_path.read_text(encoding="utf-8")
+
 
 
 
