@@ -2314,9 +2314,9 @@ def test_per_cohort_summary_path_isolation(tmp_path: Path):
 
 
 def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
-    """Task 3: Verify Cohort 6 default window (2026-11-01T18:00:00Z .. 2026-11-02T18:00:00Z,
-    +5m start tolerance): launch before window or after +5m tolerance is rejected;
-    launch within tolerance is accepted (with COHORT4_ALLOW_TIME_OVERRIDE=1 in test).
+    """Task 3: Verify Cohort 6 default window under Amendment 5 (2026-11-02T18:10:00Z .. 2026-11-03T03:00:00Z,
+    +5m start tolerance up to 18:15:00Z): launch before window (without --wait-for-window) or after +5m tolerance
+    is rejected; launch within tolerance is accepted (with COHORT4_ALLOW_TIME_OVERRIDE=1 in test).
     """
     db_file = tmp_path / "test_monitor.sqlite3"
     _init_test_db(db_file)
@@ -2327,21 +2327,21 @@ def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
         rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
         summary_path=summary_file,
     )
-    assert collector.start_utc == parse_iso_utc("2026-11-01T18:00:00Z")
-    assert collector.end_utc == parse_iso_utc("2026-11-02T18:00:00Z")
+    assert collector.start_utc == parse_iso_utc("2026-11-02T18:10:00Z")
+    assert collector.end_utc == parse_iso_utc("2026-11-03T03:00:00Z")
 
-    # 1. Before window start -> rejected
+    # 1. Before window start (without wait_for_window) -> rejected
     with pytest.raises(RuntimeError, match="BEFORE authorized window start"):
-        collector.validate_execution_window(now="2026-11-01T17:59:59Z")
+        collector.validate_execution_window(now="2026-11-02T18:09:59Z")
 
     # 2. After +5 minute start tolerance -> rejected (window does not shift)
     with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
-        collector.validate_execution_window(now="2026-11-01T18:05:01Z")
+        collector.validate_execution_window(now="2026-11-02T18:15:01Z")
 
-    # 3. Inside [18:00:00Z, 18:05:00Z] tolerance -> accepted
-    collector.validate_execution_window(now="2026-11-01T18:02:30Z")
+    # 3. Inside [18:10:00Z, 18:15:00Z] tolerance -> accepted
+    collector.validate_execution_window(now="2026-11-02T18:12:30Z")
 
-    # 4. Also verify CLI default window rejection before start with COHORT4_ALLOW_TIME_OVERRIDE=1
+    # 4. Also verify CLI default window rejection before start (without --wait-for-window)
     env_override = {**os.environ, "COHORT4_ALLOW_TIME_OVERRIDE": "1"}
     cmd_before = [
         sys.executable,
@@ -2353,10 +2353,103 @@ def test_cohort6_authorized_intake_window_enforcement(tmp_path: Path):
         "--rpc-url",
         "https://mainnet.helius-rpc.com/?api-key=mock",
         "--now-utc",
-        "2026-11-01T17:59:59Z",
+        "2026-11-02T18:09:59Z",
     ]
     res_before = subprocess.run(cmd_before, capture_output=True, text=True, env=env_override)
     assert res_before.returncode != 0
-    assert "BEFORE authorized window start 2026-11-01T18:00:00+00:00" in res_before.stderr
+    assert "BEFORE authorized window start 2026-11-02T18:10:00+00:00" in res_before.stderr
+
+
+def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
+    """Amendment 5: Verify --wait-for-window mode:
+    - Without --wait-for-window, launch before start_utc is rejected immediately.
+    - With --wait-for-window:
+      * Launch > 6 hours before start_utc is rejected with a clear error.
+      * Launch > start_utc + 5 minutes is still rejected.
+      * Launch within [start_utc - 6h, start_utc) waits in ~5s steps, prints
+        'Waiting for authorized window (T-xx:xx)', finishes waiting exactly at start_utc,
+        and starts normal execution with session_start_utc == start_utc.
+    """
+    from datetime import timedelta
+
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort6_session_summary.json"
+
+    # 1. Behavior without flag is unchanged: rejected before start_utc
+    c_no_wait = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        summary_path=summary_file,
+        wait_for_window=False,
+    )
+    with pytest.raises(RuntimeError, match="BEFORE authorized window start"):
+        c_no_wait.validate_execution_window(now="2026-11-02T18:09:00Z")
+
+    # 2. With wait_for_window=True: > 6h before start_utc (start_utc is 18:10:00Z, 6h prior is 12:10:00Z) -> rejected
+    c_wait = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        summary_path=summary_file,
+        wait_for_window=True,
+    )
+    with pytest.raises(RuntimeError, match="more than 6 hours before authorized window start"):
+        c_wait.validate_execution_window(now="2026-11-02T12:09:59Z")
+
+    with pytest.raises(RuntimeError, match="more than 6 hours before authorized window start"):
+        c_wait.wait_until_window_start(now_func=lambda: "2026-11-02T12:09:59Z", sleep_func=lambda s: None)
+
+    # Exactly 6h before start_utc is allowed
+    c_wait.validate_execution_window(now="2026-11-02T12:10:00Z")
+
+    # 3. With wait_for_window=True: launch after start_utc + 5 minutes (18:15:01Z) -> still rejected
+    with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
+        c_wait.validate_execution_window(now="2026-11-02T18:15:01Z")
+
+    with pytest.raises(RuntimeError, match="AFTER authorized start tolerance"):
+        c_wait.run(now_func=lambda: "2026-11-02T18:15:01Z", sleep_func=lambda s: None)
+
+    # 4. Simulated clock wait from T-12s (18:09:48Z) to 18:10:00Z:
+    #    waits in ~5s steps (5s, 5s, 2s), logs heartbeat, and finishes waiting at exactly start_utc
+    sim_time = [parse_iso_utc("2026-11-02T18:09:48Z")]
+    sleep_calls: list[float] = []
+
+    def mock_now():
+        return sim_time[0]
+
+    def mock_sleep(sec: float):
+        sleep_calls.append(sec)
+        sim_time[0] = sim_time[0] + timedelta(seconds=sec)
+
+    reached_dt = c_wait.wait_until_window_start(now_func=mock_now, sleep_func=mock_sleep)
+    assert reached_dt == parse_iso_utc("2026-11-02T18:10:00Z")
+    assert sleep_calls == [5.0, 5.0, 2.0]
+
+    captured = capsys.readouterr().out
+    assert "Waiting for authorized window (T-00:12)" in captured
+    assert "Waiting for authorized window (T-00:07)" in captured
+    assert "Waiting for authorized window (T-00:02)" in captured
+
+    # 5. Full run() with wait_for_window=True starts normal session exactly at start_utc after standby
+    sim_run_time = [parse_iso_utc("2026-11-02T18:09:50Z")]
+    run_sleeps: list[float] = []
+
+    def mock_run_now():
+        return sim_run_time[0]
+
+    def mock_run_sleep(sec: float):
+        run_sleeps.append(sec)
+        sim_run_time[0] = sim_run_time[0] + timedelta(seconds=sec)
+        # Once inside the main loop (at or after start_utc), stop after first loop iteration
+        if sim_run_time[0] > parse_iso_utc("2026-11-02T18:10:00Z"):
+            c_wait._stop_requested.set()
+
+    c_wait.run_discovery_thread = lambda: None  # prevent real network thread in unit test
+    c_wait.run(now_func=mock_run_now, sleep_func=mock_run_sleep)
+
+    assert c_wait.session_start_utc == "2026-11-02T18:10:00+00:00"
+    assert c_wait.status == "IN_PROGRESS"
+    assert run_sleeps[:2] == [5.0, 5.0]
+
 
 

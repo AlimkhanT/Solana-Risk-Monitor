@@ -82,8 +82,8 @@ class Cohort4Collector:
         self,
         db_path: Path,
         rpc_url: str,
-        start_utc: str | datetime = "2026-11-01T18:00:00Z",
-        end_utc: str | datetime = "2026-11-02T18:00:00Z",
+        start_utc: str | datetime = "2026-11-02T18:10:00Z",
+        end_utc: str | datetime = "2026-11-03T03:00:00Z",
         target_batch: int = 50,
         pool_ceiling: int | None = None,
         session_summary_path: Path | None = None,
@@ -92,6 +92,7 @@ class Cohort4Collector:
         audit_cohort4_dir: Path | None = None,
         discovery_output_dir: Path | None = None,
         max_consecutive_reconnect_failures: int = 5,
+        wait_for_window: bool = False,
     ):
         self.db_path = db_path
         self.rpc_url = rpc_url
@@ -103,6 +104,7 @@ class Cohort4Collector:
         self.target_batch = target_batch
         self.pool_ceiling = pool_ceiling
         self.max_consecutive_reconnect_failures = max_consecutive_reconnect_failures
+        self.wait_for_window = bool(wait_for_window)
         self.session_summary_path = Path(
             session_summary_path
             or summary_path
@@ -230,12 +232,16 @@ class Cohort4Collector:
             pass
 
     def validate_execution_window(
-        self, now: datetime | None = None, check_start_tolerance: bool = True
+        self,
+        now: datetime | str | None = None,
+        check_start_tolerance: bool = True,
+        wait_for_window: bool | None = None,
     ) -> None:
         """Verify that current execution time is within the authorized window.
 
         Enforces:
-        - Must not be before start_utc.
+        - Without wait_for_window: must not be before start_utc.
+        - With wait_for_window: if now < start_utc, must not be earlier than start_utc - 6 hours.
         - Launch time (session_start_utc) must be <= start_utc + 5 minutes (dynamic start tolerance).
         - Must not be after end_utc.
         """
@@ -244,11 +250,23 @@ class Cohort4Collector:
         else:
             now = parse_iso_utc(now)
 
+        allow_wait = self.wait_for_window if wait_for_window is None else bool(wait_for_window)
+
         if now < self.start_utc:
-            raise RuntimeError(
-                f"Launch rejected: Current time {now.isoformat()} is BEFORE authorized window start "
-                f"{self.start_utc.isoformat()}."
-            )
+            if not allow_wait:
+                raise RuntimeError(
+                    f"Launch rejected: Current time {now.isoformat()} is BEFORE authorized window start "
+                    f"{self.start_utc.isoformat()}."
+                )
+            earliest_wait_start = self.start_utc - timedelta(hours=6)
+            if now < earliest_wait_start:
+                raise RuntimeError(
+                    f"Launch rejected: Current time {now.isoformat()} is more than 6 hours before "
+                    f"authorized window start {self.start_utc.isoformat()} "
+                    f"(earliest allowed --wait-for-window launch is {earliest_wait_start.isoformat()})."
+                )
+            return
+
         if now >= self.end_utc:
             raise RuntimeError(
                 f"Launch rejected: Current time {now.isoformat()} is AFTER authorized window end "
@@ -260,6 +278,44 @@ class Cohort4Collector:
                 f"Launch rejected: session_start_utc {now.isoformat()} is AFTER authorized start tolerance "
                 f"{start_tolerance.isoformat()} (session is invalid as Cohort 4)."
             )
+
+    def format_waiting_heartbeat(self, now: datetime | str | None = None) -> str:
+        """Format standby countdown heartbeat line while waiting for start_utc."""
+        now_dt = parse_iso_utc(now) if now is not None else datetime.now(timezone.utc)
+        remaining_sec = max(0, int((self.start_utc - now_dt).total_seconds()))
+        hours, rem = divmod(remaining_sec, 3600)
+        minutes, seconds = divmod(rem, 60)
+        if hours > 0:
+            countdown = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        else:
+            countdown = f"{minutes:02d}:{seconds:02d}"
+        return f"Waiting for authorized window (T-{countdown})"
+
+    def wait_until_window_start(
+        self,
+        now_func=None,
+        sleep_func=time.sleep,
+        poll_interval: float = 5.0,
+    ) -> datetime:
+        """Wait until start_utc when launched in --wait-for-window mode (up to 6h prior).
+
+        Checks time every ~5 seconds and logs 'Waiting for authorized window (T-xx:xx)'.
+        Returns the UTC datetime when start_utc is reached (and validates execution window).
+        """
+        current_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
+        self.validate_execution_window(current_dt, wait_for_window=True)
+
+        while current_dt < self.start_utc and not self._stop_requested.is_set():
+            print(self.format_waiting_heartbeat(current_dt), flush=True)
+            remaining = (self.start_utc - current_dt).total_seconds()
+            sleep_sec = min(poll_interval, max(0.0, remaining))
+            if sleep_sec > 0:
+                sleep_func(sleep_sec)
+            current_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
+
+        if not self._stop_requested.is_set():
+            self.validate_execution_window(current_dt, wait_for_window=False)
+        return current_dt
 
     def run_preflight(self, timeout_seconds: float = 15.0) -> bool:
         """Run WebSocket connectivity, SSL handshake, and dual-stream subscription preflight.
@@ -896,8 +952,8 @@ class Cohort4Collector:
             f"Uptime: {uptime_min}m{uptime_sec:02d}s"
         )
 
-    def run(self, now_func=None):
-        """Main runner loop with strict window enforcement."""
+    def run(self, now_func=None, sleep_func=time.sleep):
+        """Main runner loop with strict window enforcement and optional --wait-for-window standby."""
         # 1. Enforce zero backfill invariant
         if self.rpc_backfill_events_count > 0:
             self.status = "QUARANTINE"
@@ -905,9 +961,15 @@ class Cohort4Collector:
             self._update_session_summary()
             raise AssertionError("rpc_backfill_events_count > 0: Session placed in QUARANTINE!")
 
-        # 2. Enforce window validation on start
+        # 2. Enforce window validation on start (or wait until start_utc if wait_for_window is enabled)
         current_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
-        self.validate_execution_window(current_dt)
+        if self.wait_for_window and current_dt < self.start_utc:
+            current_dt = self.wait_until_window_start(now_func=now_func, sleep_func=sleep_func)
+            if self._stop_requested.is_set():
+                return
+        else:
+            self.validate_execution_window(current_dt, wait_for_window=False)
+
         self.session_start_utc = current_dt.isoformat()
         self.status = "IN_PROGRESS"
         self._update_session_summary()
@@ -952,7 +1014,7 @@ class Cohort4Collector:
 
                 # Do not admit anything before start_utc
                 if now_dt < self.start_utc:
-                    time.sleep(5.0)
+                    sleep_func(5.0)
                     continue
 
                 curr_min_window = int(now_t // 60) * 60
@@ -1100,7 +1162,7 @@ class Cohort4Collector:
                 conn.close()
 
                 # Note: target_batch does not stop admissions before end_utc!
-                time.sleep(15.0)
+                sleep_func(15.0)
 
         except KeyboardInterrupt:
             print("\n[COHORT 4] User interrupt received. Stopping collector...")
@@ -1122,8 +1184,9 @@ def main():
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
     parser.add_argument("--smoke-withdraw", action="store_true", help="Run live smoke test for Stream A Withdraw capture (isolated from production DB)")
-    parser.add_argument("--start-utc", default="2026-11-01T18:00:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-01T18:00:00Z)")
-    parser.add_argument("--end-utc", default="2026-11-02T18:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-02T18:00:00Z)")
+    parser.add_argument("--start-utc", default="2026-11-02T18:10:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-02T18:10:00Z)")
+    parser.add_argument("--end-utc", default="2026-11-03T03:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-03T03:00:00Z)")
+    parser.add_argument("--wait-for-window", action="store_true", help="Wait up to 6 hours before start-utc and start automatically when start-utc arrives")
     parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
     parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
@@ -1187,12 +1250,13 @@ def main():
             target_batch=args.target_batch,
             pool_ceiling=args.pool_ceiling,
             session_summary_path=args.summary_path,
+            wait_for_window=args.wait_for_window,
         )
         if args.preflight:
             ok = collector.run_preflight()
             sys.exit(0 if ok else 1)
         test_now = parse_iso_utc(args.now_utc) if args.now_utc else None
-        collector.validate_execution_window(now=test_now)
+        collector.validate_execution_window(now=test_now, wait_for_window=args.wait_for_window)
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)
@@ -1205,7 +1269,19 @@ def main():
     signal.signal(signal.SIGINT, sig_handler)
     signal.signal(signal.SIGTERM, sig_handler)
 
-    collector.run()
+    if args.now_utc is not None:
+        base_now = parse_iso_utc(args.now_utc)
+        elapsed = [0.0]
+
+        def _sim_now():
+            return base_now + timedelta(seconds=elapsed[0])
+
+        def _sim_sleep(sec: float):
+            elapsed[0] += sec
+
+        collector.run(now_func=_sim_now, sleep_func=_sim_sleep)
+    else:
+        collector.run()
 
 
 if __name__ == "__main__":
