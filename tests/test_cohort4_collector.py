@@ -2421,14 +2421,16 @@ def test_wait_for_window_standby_and_bounds(tmp_path: Path, capsys):
         sleep_calls.append(sec)
         sim_time[0] = sim_time[0] + timedelta(seconds=sec)
 
+    assert c_wait.format_waiting_heartbeat(now="2026-11-03T18:00:12Z") == "Waiting for authorized window (T-00:09:48)"
+
     reached_dt = c_wait.wait_until_window_start(now_func=mock_now, sleep_func=mock_sleep)
     assert reached_dt == parse_iso_utc("2026-11-03T18:10:00Z")
     assert sleep_calls == [5.0, 5.0, 2.0]
 
     captured = capsys.readouterr().out
-    assert "Waiting for authorized window (T-00:12)" in captured
-    assert "Waiting for authorized window (T-00:07)" in captured
-    assert "Waiting for authorized window (T-00:02)" in captured
+    assert "Waiting for authorized window (T-00:00:12)" in captured
+    assert "Waiting for authorized window (T-00:00:07)" in captured
+    assert "Waiting for authorized window (T-00:00:02)" in captured
 
     # 5. Full run() with wait_for_window=True starts normal session exactly at start_utc after standby
     sim_run_time = [parse_iso_utc("2026-11-03T18:09:50Z")]
@@ -3262,21 +3264,21 @@ def test_replay_cohort6_24_saved_withdraw_files_against_backup_db(tmp_path: Path
     replay all 24 saved live files (data/tx_audit/cohort4/pool_*/withdraw_*.json)
     through process_live_withdraw_event with mocked fetch_transaction (zero RPC),
     and verify cohort4_drain_verifications rows and withdraw_* counters without
-    ever opening the main DB for writing.
+    ever opening the main DB for writing. Calls pytest.skip if the backup DB is absent.
     """
     import hashlib
     import shutil
 
     main_db = ROOT_DIR / "data" / "monitor.sqlite3"
     backup_db = ROOT_DIR / "data" / "monitor_cohort6_final_backup.sqlite3"
-    source_db = backup_db if backup_db.exists() else main_db
-    assert source_db.exists()
+    if not backup_db.exists():
+        pytest.skip("Backup DB data/monitor_cohort6_final_backup.sqlite3 not present; skipping offline backup replay.")
 
-    main_sha_before = hashlib.sha256(main_db.read_bytes()).hexdigest()
-    backup_sha_before = hashlib.sha256(backup_db.read_bytes()).hexdigest() if backup_db.exists() else None
+    main_sha_before = hashlib.sha256(main_db.read_bytes()).hexdigest() if main_db.exists() else None
+    backup_sha_before = hashlib.sha256(backup_db.read_bytes()).hexdigest()
 
     temp_db = tmp_path / "cohort6_replay_temp.sqlite3"
-    shutil.copy2(source_db, temp_db)
+    shutil.copy2(backup_db, temp_db)
 
     # Verify initial state in temporary DB copy
     conn = sqlite3.connect(f"file:{temp_db}?mode=ro", uri=True)
@@ -3378,6 +3380,283 @@ def test_replay_cohort6_24_saved_withdraw_files_against_backup_db(tmp_path: Path
     assert summary["drain_verifications_count"] == 24
 
     # Verify main DB and backup DB were never opened for writing or modified
+    if main_sha_before is not None:
+        assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
+    assert hashlib.sha256(backup_db.read_bytes()).hexdigest() == backup_sha_before
+
+
+def test_shakedown_mode_full_path_and_strict_db_isolation(tmp_path: Path, capsys):
+    """Amendment 8 (Item 1):
+    Verify --shakedown mode:
+    1. Strictly refuses to run against data/monitor.sqlite3 or data/monitor_cohort6_final_backup.sqlite3
+       or write summary files into data/ (raises RuntimeError).
+    2. Protocol window enforcement (validate_execution_window) is not applied in shakedown mode.
+    3. Results are tagged cohort='shakedown_non_cohort' and written ONLY to the isolated tmp directory.
+    4. Full pipeline executes normally:
+       WS Initialize -> watch_queue -> watch_pools -> run_observation_step -> observations (with pool_creator)
+       -> WS Withdraw -> cohort4_drain_verifications.
+    5. Upon completion, prints the shakedown report with admitted_pools_count, pools_with_creator_count,
+       withdraw_received, withdraw_matched, withdraw_db_recorded, and withdraw_db_error.
+    6. Main DB (data/monitor.sqlite3) SHA-256 remains 100% unchanged.
+    """
+    import copy
+    import hashlib
+    import unittest.mock as mock
+    from risk_monitor.clients.solana_rpc import RpcBatchChunk
+    from risk_monitor.mint import SPL_TOKEN_PROGRAM_ID, b58encode
+    from risk_monitor.models import Quote, QuoteStatus
+    from risk_monitor.pool import RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT
+
+    main_db = ROOT_DIR / "data" / "monitor.sqlite3"
+    backup_db = ROOT_DIR / "data" / "monitor_cohort6_final_backup.sqlite3"
+    main_sha_before = hashlib.sha256(main_db.read_bytes()).hexdigest()
+
+    # 1. Attempting shakedown against production or backup DB is strictly forbidden
+    with pytest.raises(RuntimeError, match="Shakedown mode strictly forbids using production or data/ directory database"):
+        Cohort4Collector(
+            db_path=main_db,
+            rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+            shakedown=True,
+        )
+    if backup_db.exists():
+        with pytest.raises(RuntimeError, match="Shakedown mode strictly forbids using production or data/ directory database"):
+            Cohort4Collector(
+                db_path=backup_db,
+                rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+                shakedown=True,
+            )
+
+    # 2. Isolated shakedown collector setup
+    shakedown_db = tmp_path / "shakedown_monitor.sqlite3"
+    _init_test_db(shakedown_db)
+
+    collector = Cohort4Collector(
+        db_path=shakedown_db,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T10:00:00Z",
+        end_utc="2026-11-05T10:05:00Z",
+        shakedown=True,
+    )
+    assert collector.shakedown is True
+    assert collector.cohort == "shakedown_non_cohort"
+    assert collector.session_summary_path.parent == tmp_path
+    assert collector.drain_csv_path.parent == tmp_path
+    assert collector.audit_cohort4_dir.parent == tmp_path
+
+    # Protocol window does NOT reject arbitrary timestamps in shakedown mode
+    collector.validate_execution_window(now="2026-01-01T00:00:00Z")
+    collector.validate_execution_window(now="2027-01-01T00:00:00Z")
+
+    # 3. Prepare synthetic CPMM Initialize + Withdraw on arbitrary non-protocol timestamp
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_addr = b58encode(b"\x77" * 32)
+    target_mint = b58encode(b"\x88" * 32)
+    wsol_vault = b58encode(b"\x99" * 32)
+    target_vault = b58encode(b"\xaa" * 32)
+
+    pool_b64 = _build_cpmm_pool_state_b64(
+        pool_creator=actual_creator,
+        wsol_vault=wsol_vault,
+        target_vault=target_vault,
+        target_mint=target_mint,
+    )
+    wsol_vault_b64 = _build_spl_vault_b64(WSOL_MINT, 85_000_000_000)
+    target_vault_b64 = _build_spl_vault_b64(target_mint, 800_000_000_000_000)
+    mint_b64 = _build_spl_mint_b64()
+
+    account_map = {
+        pool_addr: {"owner": RAYDIUM_CPMM_PROGRAM_ID, "data": [pool_b64, "base64"]},
+        wsol_vault: {"owner": SPL_TOKEN_PROGRAM_ID, "data": [wsol_vault_b64, "base64"]},
+        target_vault: {"owner": SPL_TOKEN_PROGRAM_ID, "data": [target_vault_b64, "base64"]},
+        target_mint: {"owner": SPL_TOKEN_PROGRAM_ID, "data": [mint_b64, "base64"]},
+    }
+
+    shakedown_t0 = parse_iso_utc("2026-11-05T10:00:30Z").timestamp()  # closed window 10:00:00Z
+    shakedown_t1 = parse_iso_utc("2026-11-05T10:01:10Z").timestamp()  # admits window 10:00:00Z
+    shakedown_t2 = parse_iso_utc("2026-11-05T10:05:10Z").timestamp()  # >= end_utc -> completes shakedown
+
+    init_sig = "5ShakedownInitSig11111111111111111111111111111111111111111111111111111111111111"
+    withdraw_sig = "5ShakedownWithdrawSig2222222222222222222222222222222222222222222222222222222222"
+
+    init_tx_resp = {
+        "jsonrpc": "2.0",
+        "result": {
+            "blockTime": int(shakedown_t0),
+            "meta": {
+                "err": None,
+                "postTokenBalances": [
+                    {"mint": WSOL_MINT, "uiTokenAmount": {"amount": "85000000000"}},
+                    {"mint": target_mint, "uiTokenAmount": {"amount": "800000000000000"}},
+                ],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [
+                        {"pubkey": actual_creator, "signer": True, "writable": True},
+                        {"pubkey": "AMMConfig1111111111111111111111111111111111", "signer": False, "writable": False},
+                        {"pubkey": "Authority1111111111111111111111111111111111", "signer": False, "writable": False},
+                        {"pubkey": pool_addr, "signer": False, "writable": True},
+                        {"pubkey": WSOL_MINT, "signer": False, "writable": False},
+                        {"pubkey": target_mint, "signer": False, "writable": False},
+                    ],
+                    "instructions": [
+                        {
+                            "programId": RAYDIUM_CPMM_PROGRAM_ID,
+                            "accounts": [
+                                actual_creator,
+                                "AMMConfig1111111111111111111111111111111111",
+                                "Authority1111111111111111111111111111111111",
+                                pool_addr,
+                                WSOL_MINT,
+                                target_mint,
+                            ],
+                        }
+                    ],
+                }
+            },
+        },
+        "id": 1,
+    }
+
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    base_withdraw_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+    withdraw_tx_copy = copy.deepcopy(base_withdraw_tx)
+    (withdraw_tx_copy.get("result") or withdraw_tx_copy)["transaction"]["message"]["accountKeys"].append(
+        {"pubkey": pool_addr, "signer": False, "writable": True}
+    )
+
+    collector.discovery_probe.fetch_transaction = lambda s: init_tx_resp
+    collector.fetch_transaction = lambda s: withdraw_tx_copy
+
+    # Step A: Deliver WS Initialize event -> DiscoveryProbe registers discovery & enqueues to watch_queue
+    ws_init_msg = {
+        "jsonrpc": "2.0",
+        "method": "logsNotification",
+        "params": {
+            "subscription": 101,
+            "result": {
+                "context": {"slot": 465500001},
+                "value": {
+                    "signature": init_sig,
+                    "logs": [
+                        f"Program {RAYDIUM_CPMM_PROGRAM_ID} invoke [1]",
+                        "Program log: Instruction: Initialize",
+                        f"Program {RAYDIUM_CPMM_PROGRAM_ID} success",
+                    ],
+                    "err": None,
+                },
+            },
+        },
+    }
+    collector.discovery_probe.handle_ws_message(ws_init_msg, is_cpmm_stream=False)
+    conn_init = db.connect(shakedown_db)
+    db.enqueue_watch_pools(conn_init, [pool_addr], added_at=shakedown_t0)
+    conn_init.execute(
+        "INSERT INTO discoveries(mint, pool, detected_at, source, pool_creator) VALUES (?, ?, ?, 'discovery_fee_account', ?)",
+        (target_mint, pool_addr, shakedown_t0, actual_creator),
+    )
+    conn_init.commit()
+    conn_init.close()
+
+    # Mock RPC & Jupiter clients used inside collector.run()
+    class FakeRpcForShakedown:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get_multiple_accounts(self, addresses, chunk_size=100):
+            accs = {a: account_map.get(a) for a in addresses}
+            return [
+                RpcBatchChunk(
+                    addresses=list(addresses),
+                    accounts=accs,
+                    raw_text=json.dumps({"result": {"context": {"slot": 465500005}, "value": list(accs.values())}}),
+                    context_slot=465500005,
+                    error=None,
+                )
+            ]
+
+    class FakeJupiterForShakedown:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def quote(self, input_mint, output_mint, amount, slippage_bps=50):
+            return Quote(
+                status=QuoteStatus.FOUND,
+                out_amount=100_000_000,
+                raw=json.dumps({"outAmount": "100000000", "routePlan": [{"swapInfo": {"ammKey": pool_addr}}]}),
+                http_status=200,
+            )
+
+    times = [
+        datetime.fromtimestamp(shakedown_t1, tz=timezone.utc).isoformat(),  # start validation
+        datetime.fromtimestamp(shakedown_t1, tz=timezone.utc).isoformat(),  # loop iteration 1: admits pool + baseline check
+        datetime.fromtimestamp(shakedown_t2, tz=timezone.utc).isoformat(),  # loop iteration 2: >= end_utc -> completes
+    ]
+    t_idx = 0
+    withdraw_sent = False
+
+    def mock_now():
+        nonlocal t_idx
+        val = times[min(t_idx, len(times) - 1)]
+        t_idx += 1
+        return val
+
+    def mock_sleep(_sec: float):
+        nonlocal withdraw_sent
+        if not withdraw_sent:
+            withdraw_sent = True
+            ws_withdraw_msg = {
+                "jsonrpc": "2.0",
+                "method": "logsNotification",
+                "params": {
+                    "subscription": 202,
+                    "result": {
+                        "context": {"slot": 465500010},
+                        "value": {
+                            "signature": withdraw_sig,
+                            "logs": [
+                                f"Program {RAYDIUM_CPMM_PROGRAM_ID} invoke [1]",
+                                "Program log: Instruction: Withdraw",
+                                f"Program {RAYDIUM_CPMM_PROGRAM_ID} success",
+                            ],
+                            "err": None,
+                        },
+                    },
+                },
+            }
+            collector.discovery_probe.handle_ws_message(ws_withdraw_msg, is_cpmm_stream=True)
+
+    collector.run_discovery_thread = lambda: None
+    with mock.patch("scripts.run_cohort4_collector.SolanaRpc", FakeRpcForShakedown), mock.patch(
+        "scripts.run_cohort4_collector.JupiterClient", FakeJupiterForShakedown
+    ):
+        collector.run(now_func=mock_now, sleep_func=mock_sleep)
+
+    # 4. Verify shakedown report metrics and printed output
+    rep = collector.get_shakedown_report()
+    assert rep["cohort"] == "shakedown_non_cohort"
+    assert rep["shakedown"] is True
+    assert rep["admitted_pools_count"] == 1
+    assert rep["pools_with_creator_count"] == 1
+    assert rep["withdraw_received"] == 1
+    assert rep["withdraw_fetched"] == 1
+    assert rep["withdraw_fetch_failed"] == 0
+    assert rep["withdraw_matched"] == 1
+    assert rep["withdraw_unmatched"] == 0
+    assert rep["withdraw_db_recorded"] == 1
+    assert rep["withdraw_db_error"] == 0
+    assert rep["drain_verifications_count"] == 1
+
+    out = capsys.readouterr().out
+    assert "SHAKEDOWN FULL-PATH VERIFICATION REPORT (NON-COHORT / ISOLATED DB)" in out
+    assert "Admitted Pools:           1" in out
+    assert "Pools with pool_creator:  1" in out
+    assert "Withdraw Received:        1" in out
+    assert "Withdraw Matched:         1 (unmatched: 0)" in out
+    assert "Withdraw DB Recorded:     1 (cohort4_drain_verifications rows: 1)" in out
+    assert "Withdraw DB Errors:       0" in out
+
+    # 5. Verify main DB was never modified
     assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
-    if backup_sha_before is not None:
-        assert hashlib.sha256(backup_db.read_bytes()).hexdigest() == backup_sha_before
+
+
