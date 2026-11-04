@@ -448,25 +448,56 @@ Adopted and frozen prior to any Cohort 6 data collection:
 
 ---
 
+## 16. AMENDMENT 7 (2026-11-04, COHORT 6 TOOLING DEVIATION NOTE, EXPLORATORY POST-HOC AUDIT & PIPELINE HARDENING)
+
+Adopted after completion of the Cohort 6 live collection session (`2026-11-03T18:10:00Z` .. `2026-11-04T03:00:00Z`, final 60-minute horizon closed `2026-11-04T03:57:48Z`, `rpc_backfill_events_count = 0`):
+
+1. **Cohort 6 Primary Outcome (`MEASUREMENT_INCOMPLETE` — Unchanged)**:
+   - Cohort 6 admitted $N_6 = 42$ pools (`observations.id` `173..214`, exceeding $N_{\min} = 30$), with $k_{\text{post\_baseline}} = 17$ (`POOL_RESERVE_DROP_90 == POSITIVE`), $k_{\text{early\_rug}} = 5$ (`EARLY_RUG == POSITIVE`, `failed_start = 1`, `incomplete_snapshots_count = 5`), and total $k_{\text{drained}} = 22$ ($52.38\%$). All $37$ post-baseline pools achieved $\ge 90\%$ snapshot coverage.
+   - Because `cohort4_drain_verifications` recorded `0` rows in SQLite (`drain_verifications_count = 0`, `criterion_b_passed_count = "NOT_MEASURED"`, `k_unverified = 17/17 = 100.0% > 10.0%`), `classify_cohort4_outcome` classifies Cohort 6 as **`MEASUREMENT_INCOMPLETE`**.
+   - **Strict Non-Revision Rule**: Cohort 6's primary classification (**`MEASUREMENT_INCOMPLETE`**) and the Cohort 6 SQLite / JSON artifacts are frozen as-is and are **never retroactively modified or reclassified**.
+
+2. **Tooling Deviation Root Cause Analysis (Cohort 6)**:
+   - **Defect A (`pool_creator` Not Propagated to `observations` on Admission)**: `DiscoveryProbe` extracted `pool_creator` and persisted it in `discoveries.pool_creator` for all $42$ admitted pools, but `watch_pools` / `run_observation_step` promoted pools from `watch_queue` into `observations` without copying `discoveries.pool_creator`, leaving `observations.pool_creator IS NULL` for all $42$ rows.
+   - **Defect B (`24 IntegrityError` Failures After Saving `24` Live Transaction Files)**: Stream A (`logsSubscribe` on `RAYDIUM_CPMM_PROGRAM_ID`, `id=2`) delivered $2{,}775$ `Instruction: Withdraw` notifications during the window ($2{,}013$ valid with `err=None`), all $2{,}013$ triggered `getTransaction(commitment="confirmed")` under single-use live permits (`rpc_backfill_events_count = 0`), and $24$ events across $21$ admitted pools matched `observations.pool` (`18` files across `15` post-baseline `POOL_RESERVE_DROP_90 == POSITIVE` pools + `6` files across `6` partial-withdraw `NEGATIVE` pools). In `record_drain_artifact`, each of the $24$ raw RPC responses was written live to `data/tx_audit/cohort4/pool_<oid>/withdraw_<sig>.json` (`mtime` within `0.15s..0.27s` of `received_at`), after which `db.record_drain_verification` failed with `sqlite3.IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator` because `matched["pool_creator"]` was `None`.
+   - **Defect C (Uncaught Callback Exception Breaking the WebSocket Loop)**: `on_withdraw_notification` was invoked inside `DiscoveryProbe.run()`'s WebSocket receive loop without a `try/except` guard. Consequently, each of the $24$ `IntegrityError` exceptions aborted the active WebSocket loop and forced a reconnect, accounting for $24$ of the session's $26$ reconnects in `discovery_errors.jsonl` (the remaining $2$ were network `WS_CLOSED Code 1006` drops).
+   - **Defect D (Stream A Terminated at `end_utc` While 60-Minute Horizons Continued)**: `Cohort4Collector.run()` set `self.discovery_probe._stop_requested = True` as soon as `now_dt >= self.end_utc` (`03:00:00Z`), shutting down Stream A while 60-minute post-admission monitoring horizons remained active until `03:57:48Z`. Pool `oid=214` (admitted at `02:57:11Z`) drained between `03:05:18Z` and `03:06:22Z`, after Stream A had already been stopped.
+
+3. **Post-Hoc `EXPLORATORY` Audit on Saved Live Files Only (Zero RPC, Zero DB Writes)**:
+   - Strictly marked **`EXPLORATORY`** (for diagnostic transparency only; does not alter Cohort 6's primary `MEASUREMENT_INCOMPLETE` outcome).
+   - Evaluated offline exclusively from the $18$ live transaction files already saved on disk during the session (`data/tx_audit/cohort4/pool_<oid>/withdraw_<sig>.json`) across $15$ of the $17$ post-baseline `POOL_RESERVE_DROP_90 == POSITIVE` pools (`oid` in `[174, 177, 179, 182, 184, 186, 190, 194, 195, 198, 203, 205, 208, 212, 213]`), paired with `discoveries.pool_creator` from SQLite:
+     - **`k_B (EXPLORATORY)`**: **`15` of `15` (`100.0%`)** captured post-baseline drain pools pass Criterion B (`signer_is_creator == True`, `creator_lp_share_pre in [0.9671, 1.0000] >= 0.50`, `creator_lp_post == 0`, `both_vault_deltas_negative == True`).
+     - **`unverified (EXPLORATORY)`**: **`2 / 17` (`11.76%`)** post-baseline drain pools lack a saved live `withdraw_*.json` (`oid=181`, which drained around `19:28 UTC` prior to a `WS_CLOSED 1006` drop, and `oid=214`, which drained at `03:05..03:06 UTC` after Stream A was stopped at `03:00 UTC`). Even under this post-hoc exploratory evaluation, `unverified_ratio = 2/17 = 11.76% > 10.0%` exceeds the pre-registered $\le 10.0\%$ completeness threshold.
+     - **`EXPLORATORY` Rates on $N_6 = 42$**:
+       - Verified post-baseline Criterion B rate ($k_{B,\text{expl}} / N_6$): $15 / 42 = 35.71\%$
+       - Total post-baseline drain rate ($k_{\text{post\_baseline}} / N_6$): $17 / 42 = 40.48\%$
+       - Total drain rate including `EARLY_RUG` ($k_{\text{drained}} / N_6$): $22 / 42 = 52.38\%$ ($k_{\text{early\_rug}} = 5 / 42 = 11.90\%$)
+
+4. **Pipeline Hardening Frozen for Future Sessions (Not Applied to Cohort 6 Data)**:
+   - **`pool_creator` Propagation & Fallback (`4a`)**: `run_observation_step` / `watch_pools` copies `pool_creator` and `payer` from `discoveries` (with fallback to `fee_account_events`) into `observations` upon admission/promotion and preserves `discoveries` metadata when a pool is deferred by `window_cap`. In `process_live_withdraw_event`, creator resolution uses `COALESCE(o.pool_creator, d.pool_creator)`. If creator is still missing (`NULL`/empty), the `Withdraw` event is marked `UNMATCHED` with `reason="missing_pool_creator"`, increments `withdraw_unmatched`, logs `WITHDRAW_UNMATCHED`, and never raises an unhandled exception.
+   - **Callback Exception Isolation (`4b`)**: Both `on_stream_a_withdraw_notification` / `record_drain_artifact` and `DiscoveryProbe`'s `on_withdraw_notification` dispatch are wrapped in `try/except Exception`. Any database or parser error is logged to `discovery_errors.jsonl`, increments `withdraw_db_error` in the session summary, and never interrupts the active WebSocket loop.
+   - **Continuous Stream A Coverage Across Full Horizons (`4c`)**: At `now_dt >= end_utc`, new pool admission intake closes (`discovery_probe.intake_closed = True`), but `DiscoveryProbe` and Stream A remain open until all admitted pools complete their 60-minute monitoring horizons (`end_utc + 60 minutes + buffer`).
+   - **Withdraw Funnel Telemetry & Dynamic Cohort Label (`4d`)**: Session summary records explicit counters `withdraw_received`, `withdraw_fetched`, `withdraw_fetch_failed`, `withdraw_matched`, `withdraw_unmatched`, `withdraw_db_recorded`, and `withdraw_db_error` (plus `withdraw_telemetry`), and sets `"cohort"` dynamically to match the active cohort (`cohort_6`, `cohort_7`, etc.).
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen before Cohort 6 data collection (with Amendments 1, 2, 3, 4, 5 & 6 — Option 4B).
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6 & 7 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
 - Cohort 6 Amendment 5 Window (`2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z`): MISSED_DURING_SMOKE_DIAGNOSTICS (0 runs, 0 observations with `started_at >= 1793729400`, `cohort6_session_summary.json` not created).
-- `AUTHORIZED_WINDOW_COHORT_6`: `2026-11-03T18:10:00Z` .. `2026-11-04T03:00:00Z` (8h50m intake, final 60m horizons complete by `2026-11-04T04:00:00Z` machine shutdown; start tolerance `+5 minutes` up to `2026-11-03T18:15:00Z`; `--wait-for-window` allowed up to `6h` before `start_utc`; probable `INSUFFICIENT_SAMPLE` at ~2 pools/h accepted a priori; summary path `data/cohort6_session_summary.json`).
-- Cohort 6 pre-registered Option 4B scope:
+- Cohort 6 session completed (`2026-11-03T18:10:11Z` .. `2026-11-04T03:57:48Z`, N6=42, k_post_baseline=17, k_early_rug=5, k_drained=22, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`drain_verifications_count=0`, `k_B=NOT_MEASURED` due to `observations.pool_creator IS NULL` -> 24 `IntegrityError` after saving 24 live `withdraw_*.json` files; post-hoc **EXPLORATORY** audit on saved live files only: `k_B=15/15` verified, `unverified=2/17` [11.76%]; see §16 Amendment 7).
+- Cohort 6 pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
-  - Primary metric: `p4 = k_B / N6` (verified post-baseline drains only); exploratory total drain `(DROP_90 + EARLY_RUG) / N6` reported separately.
+  - Primary metric: `p4 = k_B / N` (verified post-baseline drains only); exploratory total drain `(DROP_90 + EARLY_RUG) / N` reported separately.
 - Cohort 2 remains frozen baseline (20/30 WITHDRAW_BY_CREATOR).
 - Cohort 3 remains QUARANTINE.
 - Any RPC backfill event triggers immediate cohort quarantine.
-- Primary endpoint: proportion of admitted pools (`p4 = k_B / N6`) with post-baseline drain verified as Withdraw signed by creator-dominant LP.
+- Primary endpoint: proportion of admitted pools (`p4 = k_B / N`) with post-baseline drain verified as Withdraw signed by creator-dominant LP.
 - Primary replication bounds: [45%, 85%].
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
-
-

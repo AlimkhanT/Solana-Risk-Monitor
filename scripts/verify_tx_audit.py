@@ -240,7 +240,14 @@ def generate_tx_audit_index(
 
     pool_info, vault_to_pool, pool_creators = load_pool_metadata(db_path)
 
-    json_files = sorted([jf for jf in tx_audit_dir.glob("**/*.json") if not jf.name.startswith("verify_")])
+    json_files = sorted(
+        [
+            jf
+            for jf in tx_audit_dir.glob("**/*.json")
+            if not jf.name.startswith("verify_")
+            and (tx_audit_dir.name == "cohort4" or "cohort4" not in jf.relative_to(tx_audit_dir).parts)
+        ]
+    )
     rows: list[dict[str, Any]] = []
     for jf in json_files:
         rows.append(extract_tx_audit_record(jf, pool_info, vault_to_pool, pool_creators))

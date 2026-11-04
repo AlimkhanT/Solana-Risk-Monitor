@@ -142,6 +142,8 @@ class DiscoveryProbe:
         max_consecutive_failures: int = 5,
         on_degraded: Callable[[int], None] | None = None,
         signature_lru_maxsize: int = 50_000,
+        stop_on_target: bool = True,
+        on_withdraw_error: Callable[[str, Exception], None] | None = None,
     ):
         verify_program_constants()
         self.http_url = rpc_url
@@ -165,6 +167,9 @@ class DiscoveryProbe:
         self.on_withdraw_notification = on_withdraw_notification
         self.max_consecutive_failures = max_consecutive_failures
         self.on_degraded = on_degraded
+        self.stop_on_target = bool(stop_on_target)
+        self.on_withdraw_error = on_withdraw_error
+        self.intake_closed: bool = False
 
         # Bounded LRU deduplication sets & state
         self.processed_signatures = BoundedSignatureLRU(maxsize=signature_lru_maxsize)
@@ -194,10 +199,30 @@ class DiscoveryProbe:
         self.reconnect_count: int = 0
         self.unobserved_gaps_count: int = 0
         self.estimated_missed_events: int = 0
+        self.withdraw_handler_error_count: int = 0
         self.events_data: list[dict] = []
         self.delays: list[float] = []
         self._stop_requested: bool = False
         self.total_downtime_s: float = 0.0
+
+    def _invoke_withdraw_callback(self, signature: str) -> Any:
+        """Invoke on_withdraw_notification inside a try/except guard so callback errors never break WS loops."""
+        if not self.on_withdraw_notification:
+            return None
+        try:
+            return self.on_withdraw_notification(signature)
+        except Exception as ex:
+            self.withdraw_handler_error_count += 1
+            self.log_error(
+                "WITHDRAW_HANDLER_ERROR",
+                f"{type(ex).__name__}: {ex} (signature={signature})",
+            )
+            if self.on_withdraw_error:
+                try:
+                    self.on_withdraw_error(signature, ex)
+                except Exception:
+                    pass
+            return None
 
     def compute_reconnect_backoff(self, attempt: int) -> float:
         """Compute exponential reconnect backoff with random jitter."""
@@ -302,8 +327,7 @@ class DiscoveryProbe:
                     return None
                 self.processed_withdraw_signatures.add(signature)
                 self.processed_signatures.add(signature)
-                if self.on_withdraw_notification:
-                    return self.on_withdraw_notification(signature)
+                return self._invoke_withdraw_callback(signature)
             return None
 
         # Default / Fee stream handling
@@ -329,8 +353,7 @@ class DiscoveryProbe:
             log_raw_discovery_event(self.raw_events_file, raw_record)
 
         if is_valid_withdraw:
-            if self.on_withdraw_notification:
-                return self.on_withdraw_notification(signature)
+            return self._invoke_withdraw_callback(signature)
         return None
 
     def parse_initialize_instruction(self, tx_data: dict) -> dict | None:
@@ -468,7 +491,7 @@ class DiscoveryProbe:
         with httpx.Client(verify=certifi.where()) as http_client:
             drop_start: float | None = None
             consecutive_failures: int = 0
-            while not self.target_reached and not self._stop_requested:
+            while not (self.stop_on_target and self.target_reached) and not self._stop_requested:
                 now = time.time()
                 elapsed = now - self.started_at
                 if elapsed >= self.max_duration_seconds:
@@ -530,7 +553,7 @@ class DiscoveryProbe:
                             drop_start = None
                         self.consecutive_failures = 0
 
-                        while not self.target_reached and not self._stop_requested:
+                        while not (self.stop_on_target and self.target_reached) and not self._stop_requested:
                             if time.time() - self.started_at >= self.max_duration_seconds:
                                 break
 
@@ -575,7 +598,7 @@ class DiscoveryProbe:
 
                             if is_cpmm_sub:
                                 # On CPMM subscription (Stream A): only persist Withdraw and Initialize to raw JSONL
-                                if has_withdraw_log or has_init_log:
+                                if has_withdraw_log or (has_init_log and not self.intake_closed):
                                     if signature not in self.raw_logged_signatures:
                                         self.raw_logged_signatures.add(signature)
                                         raw_record = {
@@ -601,8 +624,7 @@ class DiscoveryProbe:
                                         continue
                                     self.processed_withdraw_signatures.add(signature)
                                     self.processed_signatures.add(signature)
-                                    if self.on_withdraw_notification:
-                                        self.on_withdraw_notification(signature)
+                                    self._invoke_withdraw_callback(signature)
                                 continue
 
                             # Fee-account / primary discovery subscription (Stream B)
@@ -619,6 +641,11 @@ class DiscoveryProbe:
                                     continue
                                 self.processed_signatures.add(signature)
 
+                            # After end_utc (intake_closed), ignore new non-Withdraw pool creation events
+                            # while keeping Stream A Withdraw notifications active until all horizons complete.
+                            if self.intake_closed and not is_valid_withdraw:
+                                continue
+
                             # Task 8.1 / Amendment 3: Save raw discovery event BEFORE any instruction filtering
                             if signature not in self.raw_logged_signatures:
                                 self.raw_logged_signatures.add(signature)
@@ -633,8 +660,7 @@ class DiscoveryProbe:
 
                             # Check for Stream A: live Raydium CPMM Withdraw instruction
                             if is_valid_withdraw:
-                                if self.on_withdraw_notification:
-                                    self.on_withdraw_notification(signature)
+                                self._invoke_withdraw_callback(signature)
                                 continue
 
                             self.logs_notifications += 1

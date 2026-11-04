@@ -405,7 +405,7 @@ def _watch_pools_queued(
             )
 
         # Validate candidate pools in the batch
-        valid_pools: list[tuple[str, str, float]] = []
+        valid_pools: list[tuple[str, str, float, str | None]] = []
         for r in pending_rows:
             pool = r["pool"]
             pool_added_at = float(r["added_at"])
@@ -422,6 +422,7 @@ def _watch_pools_queued(
                 continue
 
             target_mint = None
+            parsed_pool_creator = None
             if rpc_client is not None:
                 lookup = rpc_lookups.get(pool)
                 if lookup is None or lookup.error == "DAILY_LIMIT_REACHED":
@@ -446,25 +447,31 @@ def _watch_pools_queued(
                     db.update_watch_queue_item(conn, pool, status="REJECTED", processed_at=curr_t, window_start=ws, rejection_reason=f"invalid_pool: {p_info.error}")
                     continue
                 target_mint = p_info.target_mint
+                parsed_pool_creator = p_info.pool_creator
             elif offline_mint_map and pool in offline_mint_map:
                 map_val = offline_mint_map[pool]
                 target_mint = (map_val.get("target_mint") or map_val.get("mint")) if isinstance(map_val, dict) else map_val
+                if isinstance(map_val, dict):
+                    parsed_pool_creator = map_val.get("pool_creator")
             else:
                 print(f"[WATCH] Cannot resolve target_mint for pool {pool}")
                 db.update_watch_queue_item(conn, pool, status="REJECTED", processed_at=curr_t, window_start=ws, rejection_reason="invalid_pool: mint_not_found")
                 continue
 
-            valid_pools.append((pool, target_mint, pool_added_at))
+            valid_pools.append((pool, target_mint, pool_added_at, parsed_pool_creator))
 
         if not valid_pools:
             continue
 
         # Register discoveries for this window
-        for pool, target_mint, pool_added_at in valid_pools:
+        for pool, target_mint, pool_added_at, parsed_pool_creator in valid_pools:
             disc_detected_at = min(max(pool_added_at, float(ws)), float(ws + w - 0.001))
-            existing = conn.execute("SELECT id FROM discoveries WHERE pool=?", (pool,)).fetchone()
+            existing = conn.execute("SELECT id, pool_creator FROM discoveries WHERE pool=?", (pool,)).fetchone()
             if existing:
-                conn.execute("UPDATE discoveries SET detected_at=? WHERE id=?", (disc_detected_at, existing["id"]))
+                conn.execute(
+                    "UPDATE discoveries SET detected_at=?, pool_creator=COALESCE(NULLIF(TRIM(pool_creator), ''), ?) WHERE id=?",
+                    (disc_detected_at, parsed_pool_creator, existing["id"]),
+                )
             else:
                 if offline_mint_map and isinstance(offline_mint_map.get(pool), dict):
                     d_info = offline_mint_map[pool]
@@ -479,9 +486,18 @@ def _watch_pools_queued(
                         initial_wsol_raw=d_info.get("initial_wsol_raw"),
                         initial_target_raw=d_info.get("initial_target_raw"),
                         initial_k_raw=d_info.get("initial_k_raw"),
+                        pool_creator=d_info.get("pool_creator") or parsed_pool_creator,
+                        payer=d_info.get("payer"),
                     )
                 else:
-                    discovery.register(conn, mint=target_mint, pool=pool, detected_at=disc_detected_at, source="manual")
+                    discovery.register(
+                        conn,
+                        mint=target_mint,
+                        pool=pool,
+                        detected_at=disc_detected_at,
+                        source="manual",
+                        pool_creator=parsed_pool_creator,
+                    )
 
         # Decide closed window
         active_count = conn.execute(
@@ -493,7 +509,7 @@ def _watch_pools_queued(
         sampling.admit_window(conn, ws, sampling_cfg, free_slots, decide_as_of)
 
         # Update watch_queue status based on admission decisions
-        for pool, _, _ in valid_pools:
+        for pool, _, _, _ in valid_pools:
             adm = conn.execute(
                 """SELECT a.id as adm_id, a.decision, a.reason, d.id as disc_id
                    FROM admissions a
@@ -510,10 +526,10 @@ def _watch_pools_queued(
                 )
             else:
                 # Clarification 3:
-                # Return to PENDING for subsequent window if not admitted due to window_cap / no_free_slots
+                # Return to PENDING for subsequent window if not admitted due to window_cap / no_free_slots.
+                # Keep the discoveries row intact so pool_creator / initial reserves metadata are not lost!
                 if adm["reason"] in ("window_cap", "no_free_slots"):
                     conn.execute("DELETE FROM admissions WHERE id=?", (adm["adm_id"],))
-                    conn.execute("DELETE FROM discoveries WHERE id=?", (adm["disc_id"],))
                     db.update_watch_queue_item(
                         conn, pool, status="PENDING", processed_at=decide_as_of, window_start=ws,
                         rejection_reason="deferred_window_cap"
@@ -611,7 +627,16 @@ def run_observation_step(
     # 1. Promote newly admitted candidates to active observations
     admitted_rows = conn.execute(
         """SELECT a.discovery_id, d.mint, d.pool, d.detected_at, d.event_time,
-                  d.initial_wsol_raw, d.initial_target_raw, d.initial_k_raw
+                  d.initial_wsol_raw, d.initial_target_raw, d.initial_k_raw,
+                  COALESCE(
+                      NULLIF(TRIM(d.pool_creator), ''),
+                      (SELECT NULLIF(TRIM(fae.pool_creator), '') FROM fee_account_events fae WHERE fae.pool_address = d.pool AND NULLIF(TRIM(fae.pool_creator), '') IS NOT NULL LIMIT 1)
+                  ) AS pool_creator,
+                  COALESCE(
+                      NULLIF(TRIM(d.payer), ''),
+                      (SELECT NULLIF(TRIM(fae.payer), '') FROM fee_account_events fae WHERE fae.pool_address = d.pool AND NULLIF(TRIM(fae.payer), '') IS NOT NULL LIMIT 1)
+                  ) AS payer,
+                  d.is_migration
            FROM admissions a
            JOIN discoveries d ON d.id = a.discovery_id
            LEFT JOIN observations o ON o.discovery_id = a.discovery_id
@@ -662,6 +687,11 @@ def run_observation_step(
                         wsol_vault = p_info.wsol_vault
                         target_vault = p_info.target_vault
                         cand_pool_info[disc_id] = p_info
+                        if p_info.pool_creator and not cand["pool_creator"]:
+                            conn.execute(
+                                "UPDATE discoveries SET pool_creator = COALESCE(NULLIF(TRIM(pool_creator), ''), ?) WHERE id = ?",
+                                (p_info.pool_creator, disc_id),
+                            )
             if wsol_vault:
                 cand_vaults[disc_id] = wsol_vault
             if target_vault:
@@ -717,6 +747,8 @@ def run_observation_step(
                 if cand["initial_wsol_raw"]:
                     taken_at = float(now_func())
                     unobserved_delay = max(0.0, taken_at - float(cand["event_time"])) if cand["event_time"] is not None else None
+                    p_info_early = cand_pool_info.get(disc_id)
+                    obs_creator = cand["pool_creator"] or (p_info_early.pool_creator if p_info_early else None)
                     oid = db.create_observation(
                         conn,
                         mint=cand["mint"],
@@ -735,6 +767,9 @@ def run_observation_step(
                         initial_k_raw=cand["initial_k_raw"],
                         failed_start=1,
                         unobserved_delay_s=unobserved_delay,
+                        is_migration=cand["is_migration"] or 0,
+                        pool_creator=obs_creator,
+                        payer=cand["payer"],
                     )
                     first_check = conn.execute(
                         "SELECT id FROM scheduled_checks WHERE observation_id=? AND due_at=?",
@@ -807,6 +842,7 @@ def run_observation_step(
                 eff_wsol = compute_effective_reserves(wsol_reserve, p_info.non_lp_fees_wsol if p_info else 0)
                 eff_target = compute_effective_reserves(target_reserve, p_info.non_lp_fees_target if p_info else 0) if target_reserve is not None else None
                 baseline_k = calculate_k(eff_wsol, eff_target) if (eff_wsol is not None and eff_target is not None) else None
+                obs_creator = cand["pool_creator"] or (p_info.pool_creator if p_info else None)
 
                 if buy_quote.status != QuoteStatus.FOUND or not buy_quote.out_amount or buy_quote.out_amount <= 0:
                     if cand["initial_wsol_raw"]:
@@ -829,6 +865,9 @@ def run_observation_step(
                             initial_k_raw=cand["initial_k_raw"],
                             failed_start=1,
                             unobserved_delay_s=unobserved_delay,
+                            is_migration=cand["is_migration"] or 0,
+                            pool_creator=obs_creator,
+                            payer=cand["payer"],
                         )
                         first_check = conn.execute(
                             "SELECT id FROM scheduled_checks WHERE observation_id=? AND due_at=?",
@@ -897,6 +936,9 @@ def run_observation_step(
                     initial_k_raw=cand["initial_k_raw"],
                     failed_start=0,
                     unobserved_delay_s=unobserved_delay,
+                    is_migration=cand["is_migration"] or 0,
+                    pool_creator=obs_creator,
+                    payer=cand["payer"],
                 )
 
                 first_check = conn.execute(

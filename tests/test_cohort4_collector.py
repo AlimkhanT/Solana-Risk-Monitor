@@ -2640,5 +2640,621 @@ def test_smoke_withdraw_stages_and_commitment_and_isolated_diagnostics(tmp_path:
     assert secret_key not in diag_ok_path.read_text(encoding="utf-8")
 
 
+def _b58decode_32(addr: str) -> bytes:
+    """Decode base58 Solana address to 32-byte pubkey for PoolState/Vault test fixtures."""
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    num = 0
+    for ch in addr:
+        num = num * 58 + alphabet.index(ch)
+    pad = len(addr) - len(addr.lstrip("1"))
+    raw = num.to_bytes(max(1, (num.bit_length() + 7) // 8), "big") if num > 0 else b""
+    res = (b"\x00" * pad) + raw
+    return res.rjust(32, b"\x00")[:32]
+
+
+def _build_cpmm_pool_state_b64(
+    pool_creator: str,
+    wsol_vault: str,
+    target_vault: str,
+    target_mint: str,
+    lp_supply: int = 5044463665576,
+) -> str:
+    """Construct a valid 637-byte Raydium CPMM PoolState account encoded as base64."""
+    import base64
+    from risk_monitor.mint import SPL_TOKEN_PROGRAM_ID
+    from risk_monitor.pool import POOL_STATE_DISCRIMINATOR, POOL_STATE_LEN, WSOL_MINT
+
+    buf = bytearray(POOL_STATE_LEN)
+    buf[0:8] = POOL_STATE_DISCRIMINATOR
+    buf[8:40] = _b58decode_32("D4FPEruKEHrG5TenZ2mpDGEfu1iUvTiqBxvpU8HLBvC2")
+    buf[40:72] = _b58decode_32(pool_creator)
+    buf[72:104] = _b58decode_32(wsol_vault)
+    buf[104:136] = _b58decode_32(target_vault)
+    buf[168:200] = _b58decode_32(WSOL_MINT)
+    buf[200:232] = _b58decode_32(target_mint)
+    buf[232:264] = _b58decode_32(SPL_TOKEN_PROGRAM_ID)
+    buf[264:296] = _b58decode_32(SPL_TOKEN_PROGRAM_ID)
+    buf[329] = 0
+    buf[331] = 9
+    buf[332] = 6
+    buf[333:341] = lp_supply.to_bytes(8, "little")
+    return base64.b64encode(bytes(buf)).decode("ascii")
+
+
+def _build_spl_vault_b64(mint: str, amount: int) -> str:
+    """Construct a valid 165-byte SPL Token vault account encoded as base64."""
+    import base64
+    from risk_monitor.pool import TOKEN_ACCOUNT_LEN
+
+    buf = bytearray(TOKEN_ACCOUNT_LEN)
+    buf[0:32] = _b58decode_32(mint)
+    buf[64:72] = amount.to_bytes(8, "little")
+    return base64.b64encode(bytes(buf)).decode("ascii")
+
+
+def _build_spl_mint_b64(decimals: int = 6, supply: int = 1_000_000_000_000) -> str:
+    """Construct a valid 82-byte SPL Token mint account encoded as base64."""
+    import base64
+
+    buf = bytearray(82)
+    buf[36:44] = supply.to_bytes(8, "little")
+    buf[44] = decimals
+    buf[45] = 1  # is_initialized = True
+    return base64.b64encode(bytes(buf)).decode("ascii")
+
+
+def test_e2e_real_admission_pipeline_watch_queue_to_observations_and_withdraw_verification(tmp_path: Path):
+    """Amendment 7 Patch 4(a) & 4(e):
+    End-to-end test through the real admission pipeline (watch_queue -> watch_pools -> run_observation_step -> observations)
+    starting with empty pool_creator in initial queue/discovery data, verifying:
+    1. Real admission copies pool_creator into observations (and preserves it across window_cap deferral);
+    2. Live Stream A Withdraw notification inserts a verified row into cohort4_drain_verifications;
+    3. Even if observations.pool_creator is NULL while discoveries.pool_creator is present,
+       process_live_withdraw_event resolves creator via COALESCE(o.pool_creator, d.pool_creator) and records to DB;
+    4. If pool_creator is missing in both observations and discoveries, Withdraw is marked UNMATCHED
+       with reason='missing_pool_creator' and does NOT raise IntegrityError.
+    """
+    import copy
+    from risk_monitor.clients.solana_rpc import RpcBatchChunk
+    from risk_monitor.collector import run_observation_step, watch_pools
+    from risk_monitor.mint import SPL_TOKEN_PROGRAM_ID, b58encode
+    from risk_monitor.models import Quote, QuoteStatus
+    from risk_monitor.pool import RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT
+
+    db_file = tmp_path / "e2e_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort7_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "drain_verification.csv"
+    discovery_dir = tmp_path / "discovery"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T18:00:00Z",
+        end_utc="2026-11-06T03:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+        discovery_output_dir=discovery_dir,
+    )
+
+    # Canonical creator from Pool 11 sample withdraw transaction
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_addr = b58encode(b"\x11" * 32)
+    target_mint = b58encode(b"\x22" * 32)
+    wsol_vault = b58encode(b"\x33" * 32)
+    target_vault = b58encode(b"\x44" * 32)
+
+    pool_b64 = _build_cpmm_pool_state_b64(
+        pool_creator=actual_creator,
+        wsol_vault=wsol_vault,
+        target_vault=target_vault,
+        target_mint=target_mint,
+    )
+    wsol_vault_b64 = _build_spl_vault_b64(WSOL_MINT, 85_000_000_000)
+    target_vault_b64 = _build_spl_vault_b64(target_mint, 800_000_000_000_000)
+    mint_b64 = _build_spl_mint_b64()
+
+    account_map = {
+        pool_addr: {"owner": RAYDIUM_CPMM_PROGRAM_ID, "data": [pool_b64, "base64"]},
+        wsol_vault: {"owner": SPL_TOKEN_PROGRAM_ID, "data": [wsol_vault_b64, "base64"]},
+        target_vault: {"owner": SPL_TOKEN_PROGRAM_ID, "data": [target_vault_b64, "base64"]},
+        target_mint: {"owner": SPL_TOKEN_PROGRAM_ID, "data": [mint_b64, "base64"]},
+    }
+
+    class FakeRpcClient:
+        def get_multiple_accounts(self, addresses, chunk_size=100):
+            accs = {a: account_map.get(a) for a in addresses}
+            return [
+                RpcBatchChunk(
+                    addresses=list(addresses),
+                    accounts=accs,
+                    raw_text=json.dumps({"result": {"context": {"slot": 465000001}, "value": list(accs.values())}}),
+                    context_slot=465000001,
+                    error=None,
+                )
+            ]
+
+    class FakeJupiterClient:
+        def quote(self, input_mint, output_mint, amount, slippage_bps=50):
+            return Quote(
+                status=QuoteStatus.FOUND,
+                out_amount=100_000_000,
+                raw=json.dumps({"outAmount": "100000000", "routePlan": [{"swapInfo": {"ammKey": pool_addr}}]}),
+                http_status=200,
+            )
+
+    conn = db.connect(db_file)
+    # Enqueue pool in watch_queue with NO pool_creator in discoveries initially (empty/NULL initial data)
+    admit_time = parse_iso_utc("2026-11-05T18:05:00Z").timestamp()
+    db.enqueue_watch_pools(conn, [pool_addr], added_at=admit_time - 50)
+    conn.execute(
+        "INSERT INTO discoveries(mint, pool, detected_at, source, pool_creator) VALUES (?, ?, ?, 'watch_pools', NULL)",
+        (target_mint, pool_addr, admit_time - 50),
+    )
+    conn.commit()
+
+    # Step 1: Run real watch_pools -> run_observation_step admission pipeline
+    watch_pools(
+        conn=conn,
+        pool_addresses=[pool_addr],
+        cfg={"sampling": collector.sampling_cfg, "scope": collector.scope_cfg},
+        as_of=admit_time,
+        rpc_client=FakeRpcClient(),
+        wait_for_window=False,
+        legacy=False,
+    )
+    run_observation_step(
+        conn=conn,
+        raw_dir=collector.raw_dir,
+        cfg={
+            "labels": collector.labels_cfg,
+            "scope": collector.scope_cfg,
+            "coverage": collector.labels_cfg.get("coverage", {}),
+        },
+        jupiter_client=FakeJupiterClient(),
+        rpc_client=FakeRpcClient(),
+        now_func=lambda: admit_time,
+    )
+    conn.execute(
+        "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"
+    )
+    conn.commit()
+
+    # Verify observation was created through real admission pipeline WITH non-null pool_creator!
+    obs_row = conn.execute("SELECT id, pool, pool_creator FROM observations WHERE pool = ?", (pool_addr,)).fetchone()
+    assert obs_row is not None
+    assert obs_row["pool_creator"] == actual_creator
+    oid_1 = obs_row["id"]
+
+    # Step 2: Deliver live Stream A Withdraw event for this admitted pool
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    base_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+
+    def make_tx_for_pool(p_addr: str) -> dict:
+        tx_copy = copy.deepcopy(base_tx)
+        res = tx_copy.get("result") or tx_copy
+        res["transaction"]["message"]["accountKeys"].append(
+            {"pubkey": p_addr, "signer": False, "writable": True}
+        )
+        return tx_copy
+
+    sig_1 = "5E2ERealAdmissionPipelineWithdrawSig1111111111111111111111111111111111111111111111111"
+    collector.fetch_transaction = lambda s: make_tx_for_pool(pool_addr)
+
+    ws_msg_1 = {
+        "jsonrpc": "2.0",
+        "method": "logsNotification",
+        "params": {
+            "subscription": 202,
+            "result": {
+                "context": {"slot": 465000010},
+                "value": {
+                    "signature": sig_1,
+                    "logs": [
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                        "Program log: Instruction: Withdraw",
+                        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                    ],
+                    "err": None,
+                },
+            },
+        },
+    }
+    rec_1 = collector.discovery_probe.handle_ws_message(ws_msg_1, is_cpmm_stream=True)
+    assert rec_1 is not None
+    assert rec_1["observation_id"] == oid_1
+    assert rec_1["pool_creator"] == actual_creator
+    assert rec_1["criterion_b_passed"] == 1
+
+    verif_rows = conn.execute(
+        "SELECT * FROM cohort4_drain_verifications WHERE observation_id = ?", (oid_1,)
+    ).fetchall()
+    assert len(verif_rows) == 1
+    assert verif_rows[0]["pool_creator"] == actual_creator
+    assert verif_rows[0]["criterion_b_passed"] == 1
+
+    # Step 3: Test COALESCE(o.pool_creator, d.pool_creator) fallback when observations.pool_creator is NULL
+    pool_addr_2 = b58encode(b"\x55" * 32)
+    disc_cursor = conn.execute(
+        "INSERT INTO discoveries(mint, pool, detected_at, source, pool_creator) VALUES (?, ?, ?, 'discovery_fee_account', ?)",
+        ("mint_coalesce_2", pool_addr_2, admit_time, actual_creator),
+    )
+    disc_id_2 = disc_cursor.lastrowid
+    obs_cursor = conn.execute(
+        "INSERT INTO observations(mint, pool, started_at, horizon_s, interval_s, baseline_raw, discovery_id, pool_creator, cohort_label) "
+        "VALUES ('mint_coalesce_2', ?, ?, 3600, 60, '85000000000', ?, NULL, 'cohort_4_live_websocket')",
+        (pool_addr_2, admit_time + 10, disc_id_2),
+    )
+    oid_2 = obs_cursor.lastrowid
+    conn.commit()
+
+    sig_2 = "5E2ECoalesceCreatorFallbackWithdrawSig22222222222222222222222222222222222222222222222"
+    collector.fetch_transaction = lambda s: make_tx_for_pool(pool_addr_2)
+    ws_msg_2 = copy.deepcopy(ws_msg_1)
+    ws_msg_2["params"]["result"]["value"]["signature"] = sig_2
+
+    rec_2 = collector.discovery_probe.handle_ws_message(ws_msg_2, is_cpmm_stream=True)
+    assert rec_2 is not None
+    assert rec_2["observation_id"] == oid_2
+    assert rec_2["pool_creator"] == actual_creator
+    assert rec_2["criterion_b_passed"] == 1
+
+    # Verify observations.pool_creator was also backfilled
+    backfilled_creator = conn.execute("SELECT pool_creator FROM observations WHERE id = ?", (oid_2,)).fetchone()[0]
+    assert backfilled_creator == actual_creator
+
+    # Step 4: Test missing pool_creator in BOTH observations and discoveries -> UNMATCHED with reason='missing_pool_creator'
+    pool_addr_3 = b58encode(b"\x66" * 32)
+    obs_cursor_3 = conn.execute(
+        "INSERT INTO observations(mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES ('mint_missing_creator_3', ?, ?, 3600, 60, '85000000000', NULL, 'cohort_4_live_websocket')",
+        (pool_addr_3, admit_time + 20),
+    )
+    oid_3 = obs_cursor_3.lastrowid
+    conn.commit()
+    conn.close()
+
+    sig_3 = "5E2EMissingCreatorUnmatchedWithdrawSig33333333333333333333333333333333333333333333333"
+    collector.fetch_transaction = lambda s: make_tx_for_pool(pool_addr_3)
+    ws_msg_3 = copy.deepcopy(ws_msg_1)
+    ws_msg_3["params"]["result"]["value"]["signature"] = sig_3
+
+    rec_3 = collector.discovery_probe.handle_ws_message(ws_msg_3, is_cpmm_stream=True)
+    assert rec_3 is None
+    assert collector.last_withdraw_outcome is not None
+    assert collector.last_withdraw_outcome["status"] == "UNMATCHED"
+    assert collector.last_withdraw_outcome["reason"] == "missing_pool_creator"
+    assert collector.last_withdraw_outcome["observation_id"] == oid_3
+    assert collector.withdraw_received == 3
+    assert collector.withdraw_fetched == 3
+    assert collector.withdraw_matched == 2
+    assert collector.withdraw_unmatched == 1
+    assert collector.withdraw_unmatched_reasons.get("missing_pool_creator") == 1
+    assert collector.withdraw_db_recorded == 2
+    assert collector.withdraw_db_error == 0
+
+
+def test_withdraw_callback_exception_logged_and_counted_without_breaking_ws_loop(tmp_path: Path):
+    """Amendment 7 Patch 4(b) & 4(d):
+    Verify that when on_withdraw_notification or db.record_drain_verification raises an exception:
+    - The exception is caught by try/except;
+    - It is logged to discovery_errors.jsonl;
+    - It is counted in session summary (db_error / withdraw_db_error);
+    - The WebSocket loop does NOT break or reconnect (reconnect_count == 0), and continues
+      processing subsequent Withdraw messages on the same connection.
+    """
+    import asyncio
+    import copy
+    import unittest.mock as mock
+
+    db_file = tmp_path / "resilience_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort7_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "drain_verification.csv"
+    discovery_dir = tmp_path / "discovery"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T18:00:00Z",
+        end_utc="2026-11-06T03:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+        discovery_output_dir=discovery_dir,
+    )
+
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_1 = "PoolResilienceTest1111111111111111111111111"
+    pool_2 = "PoolResilienceTest2222222222222222222222222"
+    admit_ts = parse_iso_utc("2026-11-05T18:05:00Z").timestamp()
+
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (301, 'mint_301', ?, ?, 3600, 60, '10000000000', ?, 'cohort_4_live_websocket')",
+        (pool_1, admit_ts, actual_creator),
+    )
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (302, 'mint_302', ?, ?, 3600, 60, '10000000000', ?, 'cohort_4_live_websocket')",
+        (pool_2, admit_ts, actual_creator),
+    )
+    conn.commit()
+    conn.close()
+
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    base_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+
+    def make_tx_for_pool(p_addr: str) -> dict:
+        tx_copy = copy.deepcopy(base_tx)
+        res = tx_copy.get("result") or tx_copy
+        res["transaction"]["message"]["accountKeys"].append(
+            {"pubkey": p_addr, "signer": False, "writable": True}
+        )
+        return tx_copy
+
+    sig_fail_db = "5WithdrawDbErrorFirstSig1111111111111111111111111111111111111111111111111111111111111"
+    sig_ok_next = "5WithdrawSuccessSecondSig222222222222222222222222222222222222222222222222222222222222"
+
+    tx_by_sig = {
+        sig_fail_db: make_tx_for_pool(pool_1),
+        sig_ok_next: make_tx_for_pool(pool_2),
+    }
+    collector.fetch_transaction = lambda s: tx_by_sig[s]
+
+    orig_record_db = db.record_drain_verification
+    call_count = 0
+
+    def flaky_record_db(conn, record):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise sqlite3.IntegrityError("Simulated NOT NULL constraint failed: cohort4_drain_verifications.pool_creator")
+        return orig_record_db(conn, record)
+
+    ws_messages = [
+        json.dumps({"jsonrpc": "2.0", "result": 101, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 202, "id": 2}),
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 465100001},
+                    "value": {
+                        "signature": sig_fail_db,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Withdraw",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+        json.dumps({
+            "jsonrpc": "2.0",
+            "method": "logsNotification",
+            "params": {
+                "subscription": 202,
+                "result": {
+                    "context": {"slot": 465100002},
+                    "value": {
+                        "signature": sig_ok_next,
+                        "logs": [
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                            "Program log: Instruction: Withdraw",
+                            "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                        ],
+                        "err": None,
+                    },
+                },
+            },
+        }),
+    ]
+
+    class SingleConnWS:
+        def __init__(self):
+            self._idx = 0
+            self.enter_count = 0
+
+        async def __aenter__(self):
+            self.enter_count += 1
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, data: str):
+            pass
+
+        async def recv(self) -> str:
+            if self._idx < len(ws_messages):
+                m = ws_messages[self._idx]
+                self._idx += 1
+                return m
+            collector.discovery_probe._stop_requested = True
+            raise TimeoutError()
+
+    ws_instance = SingleConnWS()
+    with mock.patch("scripts.discovery_probe.websockets.connect", return_value=ws_instance):
+        with mock.patch("risk_monitor.db.record_drain_verification", side_effect=flaky_record_db):
+            asyncio.run(collector.discovery_probe.run())
+
+    # WebSocket loop must NOT have disconnected or reconnected!
+    assert ws_instance.enter_count == 1
+    assert collector.discovery_probe.reconnect_count == 0
+    assert collector.discovery_probe.connection_drops == 0
+
+    # First Withdraw caused DB error; second Withdraw on the same WS connection succeeded!
+    assert collector.withdraw_received == 2
+    assert collector.withdraw_fetched == 2
+    assert collector.withdraw_matched == 2
+    assert collector.withdraw_db_error == 1
+    assert collector.withdraw_db_recorded == 1
+
+    # Verify discovery_errors.jsonl logged WITHDRAW_DB_ERROR
+    err_file = collector.discovery_probe.errors_file
+    assert err_file.exists()
+    err_lines = [json.loads(line) for line in err_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(e["type"] == "WITHDRAW_DB_ERROR" and sig_fail_db in e["details"] for e in err_lines)
+
+    # Verify session summary reflects counters and cohort_7 label
+    collector._update_session_summary()
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary["cohort"] == "cohort_7"
+    assert summary["withdraw_received"] == 2
+    assert summary["fetched"] == 2
+    assert summary["fetch_failed"] == 0
+    assert summary["matched"] == 2
+    assert summary["unmatched"] == 0
+    assert summary["db_recorded"] == 1
+    assert summary["db_error"] == 1
+    assert summary["drain_verifications_count"] == 1
+    assert summary["criterion_b_passed_count"] == 1
+
+
+def test_stream_a_stays_open_after_end_utc_until_horizons_complete(tmp_path: Path):
+    """Amendment 7 Patch 4(c):
+    Verify that when now >= end_utc while admitted pools still have active 60-minute horizons:
+    - discovery_probe.intake_closed is set to True (new pool intake stops at end_utc);
+    - discovery_probe._stop_requested remains False while horizons are still open;
+    - Stream A continues capturing live Withdraw events during [end_utc, end_utc + 60m];
+    - discovery_probe._stop_requested is set to True only once all horizons complete.
+    """
+    import copy
+
+    db_file = tmp_path / "horizon_stream_a.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort7_session_summary.json"
+    audit_dir = tmp_path / "tx_audit"
+    drain_csv = tmp_path / "drain_verification.csv"
+    discovery_dir = tmp_path / "discovery"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T18:10:00Z",
+        end_utc="2026-11-06T03:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=drain_csv,
+        discovery_output_dir=discovery_dir,
+    )
+
+    actual_creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    pool_late = "PoolAdmittedAt0255UTC11111111111111111111111"
+    admitted_at = parse_iso_utc("2026-11-06T02:55:00Z").timestamp()
+
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (401, 'mint_401', ?, ?, 3600, 60, '10000000000', ?, 'cohort_4_live_websocket')",
+        (pool_late, admitted_at, actual_creator),
+    )
+    conn.commit()
+    conn.close()
+
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    base_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+    tx_copy = copy.deepcopy(base_tx)
+    (tx_copy.get("result") or tx_copy)["transaction"]["message"]["accountKeys"].append(
+        {"pubkey": pool_late, "signer": False, "writable": True}
+    )
+    collector.fetch_transaction = lambda s: tx_copy
+
+    post_end_withdraw_sig = "5PostEndUtcHorizonWithdrawSig111111111111111111111111111111111111111111111111111"
+    late_init_sig = "5PostEndUtcLateInitializeIgnoredSig222222222222222222222222222222222222222222222"
+
+    times = [
+        "2026-11-05T18:11:00Z",  # 0. Start validation
+        "2026-11-06T02:58:00Z",  # 1. Inside window (before 03:00:00Z)
+        "2026-11-06T03:15:00Z",  # 2. After end_utc (03:15:00Z), horizon for pool 401 still open until 03:55:30Z!
+        "2026-11-06T03:56:00Z",  # 3. Horizon for pool 401 is now closed -> session completes
+    ]
+    idx = 0
+    observed_states_at_0315: dict = {}
+
+    def mock_now():
+        nonlocal idx
+        val = times[min(idx, len(times) - 1)]
+        idx += 1
+        return val
+
+    def mock_sleep(_sec: float):
+        # Right after the 03:15:00Z iteration (when idx == 3), verify Stream A is still open
+        if idx == 3 and not observed_states_at_0315:
+            observed_states_at_0315["intake_closed"] = collector.discovery_probe.intake_closed
+            observed_states_at_0315["stop_requested"] = collector.discovery_probe._stop_requested
+
+            # Simulate a late Initialize arriving after end_utc -> ignored because intake_closed=True
+            init_msg = {
+                "jsonrpc": "2.0",
+                "method": "logsNotification",
+                "params": {
+                    "subscription": 101,
+                    "result": {
+                        "context": {"slot": 465200001},
+                        "value": {
+                            "signature": late_init_sig,
+                            "logs": [
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                                "Program log: Instruction: Initialize",
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                            ],
+                            "err": None,
+                        },
+                    },
+                },
+            }
+            collector.discovery_probe.handle_ws_message(init_msg, is_cpmm_stream=False)
+
+            # Simulate a live Stream A Withdraw arriving at 03:15:00Z (after end_utc, during 60m horizon)
+            withdraw_msg = {
+                "jsonrpc": "2.0",
+                "method": "logsNotification",
+                "params": {
+                    "subscription": 202,
+                    "result": {
+                        "context": {"slot": 465200002},
+                        "value": {
+                            "signature": post_end_withdraw_sig,
+                            "logs": [
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                                "Program log: Instruction: Withdraw",
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                            ],
+                            "err": None,
+                        },
+                    },
+                },
+            }
+            collector.discovery_probe.handle_ws_message(withdraw_msg, is_cpmm_stream=True)
+
+    collector.run_discovery_thread = lambda: None
+    collector.run(now_func=mock_now, sleep_func=mock_sleep)
+
+    # At 03:15:00Z (after end_utc, before horizon close): intake_closed=True, _stop_requested=False
+    assert observed_states_at_0315["intake_closed"] is True
+    assert observed_states_at_0315["stop_requested"] is False
+
+    # Late Initialize after end_utc was ignored
+    assert collector.discovery_probe.logs_notifications == 0
+
+    # Live Withdraw at 03:15:00Z was captured and recorded to cohort4_drain_verifications!
+    assert collector.withdraw_db_recorded == 1
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary["status"] == "COMPLETED"
+    assert summary["drain_verifications_count"] == 1
+    assert summary["criterion_b_passed_count"] == 1
+    assert collector.discovery_probe._stop_requested is True
+
+
 
 

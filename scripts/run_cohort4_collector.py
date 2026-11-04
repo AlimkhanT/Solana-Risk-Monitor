@@ -26,6 +26,7 @@ from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import ssl
 import sys
@@ -93,6 +94,7 @@ class Cohort4Collector:
         discovery_output_dir: Path | None = None,
         max_consecutive_reconnect_failures: int = 5,
         wait_for_window: bool = False,
+        cohort: str | None = None,
     ):
         self.db_path = db_path
         self.rpc_url = rpc_url
@@ -110,6 +112,12 @@ class Cohort4Collector:
             or summary_path
             or ROOT_DIR / "data" / "cohort6_session_summary.json"
         )
+        if cohort and str(cohort).strip():
+            self.cohort = str(cohort).strip()
+        else:
+            m = re.search(r"cohort[_-]?(\d+)", self.session_summary_path.name, flags=re.IGNORECASE)
+            self.cohort = f"cohort_{m.group(1)}" if m else "cohort_6"
+
         self.drain_csv_path = (
             drain_csv_path
             or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
@@ -132,6 +140,17 @@ class Cohort4Collector:
         self.permitted_live_signatures: set[str] = set()
         # Bounded LRU deduplication set for processed Withdraw signatures
         self.processed_withdraw_signatures = BoundedSignatureLRU(maxsize=50_000)
+
+        # Stream A Withdraw funnel counters for session summary
+        self.withdraw_received: int = 0
+        self.withdraw_fetched: int = 0
+        self.withdraw_fetch_failed: int = 0
+        self.withdraw_matched: int = 0
+        self.withdraw_unmatched: int = 0
+        self.withdraw_db_recorded: int = 0
+        self.withdraw_db_error: int = 0
+        self.withdraw_unmatched_reasons: dict[str, int] = {}
+        self.last_withdraw_outcome: dict[str, Any] | None = None
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -164,17 +183,34 @@ class Cohort4Collector:
             resolved_discovery_dir = self.db_path.parent / "discovery"
 
         # Discovery probe instance (STRICTLY live WebSocket only)
+        # Note: stop_on_target=False and max_duration_seconds includes +3900s (60m horizon + 5m buffer)
+        # so Stream A stays open until all admitted pools finish their 60-minute monitoring horizons.
         self.discovery_probe = DiscoveryProbe(
             rpc_url=self.rpc_url,
             output_dir=resolved_discovery_dir,
             target_events=self.pool_ceiling or self.target_batch,
-            max_duration_seconds=int((self.end_utc - self.start_utc).total_seconds()) + 3600,
+            max_duration_seconds=int((self.end_utc - self.start_utc).total_seconds()) + 3900,
             filter_fee_account=True,
             db_path=self.db_path,
             on_withdraw_notification=self.on_stream_a_withdraw_notification,
+            on_withdraw_error=self._on_probe_withdraw_error,
             max_consecutive_failures=self.max_consecutive_reconnect_failures,
             on_degraded=self._on_probe_degraded,
+            stop_on_target=False,
         )
+
+    def _on_probe_withdraw_error(self, signature: str, exc: Exception) -> None:
+        """Increment withdraw_db_error counter and persist summary when a Withdraw callback fails."""
+        self.withdraw_db_error += 1
+        self.last_withdraw_outcome = {
+            "status": "DB_ERROR",
+            "reason": str(exc),
+            "signature": signature,
+        }
+        try:
+            self._update_session_summary()
+        except Exception:
+            pass
 
     def _on_probe_degraded(self, consecutive_failures: int) -> None:
         """Transition collector status to DEGRADED after consecutive reconnect failures."""
@@ -735,8 +771,19 @@ class Cohort4Collector:
             "cpmm_other_notifications_count": getattr(self.discovery_probe, "cpmm_other_notifications_count", 0),
         }
 
+        withdraw_telemetry = {
+            "withdraw_received": self.withdraw_received,
+            "fetched": self.withdraw_fetched,
+            "fetch_failed": self.withdraw_fetch_failed,
+            "matched": self.withdraw_matched,
+            "unmatched": self.withdraw_unmatched,
+            "db_recorded": self.withdraw_db_recorded,
+            "db_error": self.withdraw_db_error,
+            "unmatched_reasons": dict(self.withdraw_unmatched_reasons),
+        }
+
         summary_data = {
-            "cohort": "cohort_4",
+            "cohort": self.cohort,
             "protocol_file": "docs/cohort4_protocol.md",
             "intake_mode": "LIVE_WEBSOCKET_ONLY",
             "start_utc": self.start_utc.isoformat(),
@@ -750,10 +797,25 @@ class Cohort4Collector:
             "rpc_backfill_events_count": self.rpc_backfill_events_count,
             "drain_verifications_count": drain_verifications_count,
             "criterion_b_passed_count": criterion_b_passed_count,
+            "withdraw_received": self.withdraw_received,
+            "fetched": self.withdraw_fetched,
+            "fetch_failed": self.withdraw_fetch_failed,
+            "matched": self.withdraw_matched,
+            "unmatched": self.withdraw_unmatched,
+            "db_recorded": self.withdraw_db_recorded,
+            "db_error": self.withdraw_db_error,
+            "withdraw_fetched": self.withdraw_fetched,
+            "withdraw_fetch_failed": self.withdraw_fetch_failed,
+            "withdraw_matched": self.withdraw_matched,
+            "withdraw_unmatched": self.withdraw_unmatched,
+            "withdraw_db_recorded": self.withdraw_db_recorded,
+            "withdraw_db_error": self.withdraw_db_error,
+            "withdraw_unmatched_reasons": dict(self.withdraw_unmatched_reasons),
             "target_batch": self.target_batch,
             "pool_ceiling": self.pool_ceiling,
             "status": self.status,
             "websocket_telemetry": ws_telemetry,
+            "withdraw_telemetry": withdraw_telemetry,
         }
 
         self.session_summary_path.parent.mkdir(parents=True, exist_ok=True)
@@ -781,10 +843,29 @@ class Cohort4Collector:
             loop.close()
 
     def record_drain_artifact(
-        self, oid: int, pool: str, creator: str, sig: str, tx_resp: dict
+        self, oid: int, pool: str, creator: str | None, sig: str, tx_resp: dict
     ) -> dict | None:
         """Parse live transaction artifact, extract LP balances for Criterion B, and record to DB & CSV."""
         from risk_monitor.tx_parser import parse_drain_transaction
+
+        clean_creator = str(creator).strip() if creator is not None else ""
+        if not clean_creator:
+            self.withdraw_unmatched += 1
+            self.withdraw_unmatched_reasons["missing_pool_creator"] = (
+                self.withdraw_unmatched_reasons.get("missing_pool_creator", 0) + 1
+            )
+            self.last_withdraw_outcome = {
+                "status": "UNMATCHED",
+                "reason": "missing_pool_creator",
+                "observation_id": oid,
+                "pool": pool,
+                "signature": sig,
+            }
+            self.discovery_probe.log_error(
+                "WITHDRAW_UNMATCHED",
+                f"Withdraw {sig} for obs #{oid} (pool={pool}) missing pool_creator; marked UNMATCHED",
+            )
+            return None
 
         pool_dir = self.audit_cohort4_dir / f"pool_{oid}"
         pool_dir.mkdir(parents=True, exist_ok=True)
@@ -792,8 +873,20 @@ class Cohort4Collector:
         with out_file.open("w", encoding="utf-8") as f:
             json.dump(tx_resp, f, indent=2)
 
-        parsed = parse_drain_transaction(tx_resp, pool_creator=creator, pool=pool)
+        parsed = parse_drain_transaction(tx_resp, pool_creator=clean_creator, pool=pool)
         if not parsed:
+            self.withdraw_db_error += 1
+            self.last_withdraw_outcome = {
+                "status": "PARSE_ERROR",
+                "reason": "parse_drain_transaction_returned_none",
+                "observation_id": oid,
+                "pool": pool,
+                "signature": sig,
+            }
+            self.discovery_probe.log_error(
+                "WITHDRAW_PARSE_ERROR",
+                f"parse_drain_transaction returned None for obs #{oid} (pool={pool}) sig={sig}",
+            )
             return None
 
         try:
@@ -804,7 +897,7 @@ class Cohort4Collector:
         record = {
             "observation_id": oid,
             "pool": pool,
-            "pool_creator": creator,
+            "pool_creator": clean_creator,
             "signature": sig,
             "instruction_name": parsed["instruction_name"],
             "signer": parsed["signer"],
@@ -823,47 +916,80 @@ class Cohort4Collector:
             "evidence_json_path": evidence_path,
         }
 
-        # Save to SQLite database
-        conn = db.connect(self.db_path)
-        db.record_drain_verification(conn, record)
-        conn.close()
+        conn = None
+        try:
+            # Save to SQLite database
+            conn = db.connect(self.db_path)
+            db.record_drain_verification(conn, record)
+            conn.close()
+            conn = None
 
-        # Save to CSV
-        csv_path = self.drain_csv_path
-        csv_path.parent.mkdir(parents=True, exist_ok=True)
-        write_header = not csv_path.exists() or csv_path.stat().st_size == 0
-        fieldnames = [
-            "observation_id",
-            "pool",
-            "pool_creator",
-            "signature",
-            "instruction_name",
-            "signer",
-            "signer_is_creator",
-            "creator_lp_pre",
-            "creator_lp_post",
-            "lp_mint",
-            "lp_supply_pre",
-            "creator_lp_share_pre",
-            "lp_burned",
-            "wsol_delta",
-            "target_delta",
-            "both_vault_deltas_negative",
-            "criterion_b_passed",
-            "recorded_at_utc",
-            "evidence_json_path",
-        ]
-        csv_row = dict(record)
-        csv_row["recorded_at_utc"] = datetime.fromtimestamp(
-            record["recorded_at"], timezone.utc
-        ).isoformat()
-        del csv_row["recorded_at"]
-        with csv_path.open("a", encoding="utf-8", newline="") as cf:
-            writer = csv.DictWriter(cf, fieldnames=fieldnames)
-            if write_header:
-                writer.writeheader()
-            writer.writerow(csv_row)
+            # Save to CSV
+            csv_path = self.drain_csv_path
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+            fieldnames = [
+                "observation_id",
+                "pool",
+                "pool_creator",
+                "signature",
+                "instruction_name",
+                "signer",
+                "signer_is_creator",
+                "creator_lp_pre",
+                "creator_lp_post",
+                "lp_mint",
+                "lp_supply_pre",
+                "creator_lp_share_pre",
+                "lp_burned",
+                "wsol_delta",
+                "target_delta",
+                "both_vault_deltas_negative",
+                "criterion_b_passed",
+                "recorded_at_utc",
+                "evidence_json_path",
+            ]
+            csv_row = dict(record)
+            csv_row["recorded_at_utc"] = datetime.fromtimestamp(
+                record["recorded_at"], timezone.utc
+            ).isoformat()
+            del csv_row["recorded_at"]
+            with csv_path.open("a", encoding="utf-8", newline="") as cf:
+                writer = csv.DictWriter(cf, fieldnames=fieldnames)
+                if write_header:
+                    writer.writeheader()
+                writer.writerow(csv_row)
+        except Exception as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self.withdraw_db_error += 1
+            self.last_withdraw_outcome = {
+                "status": "DB_ERROR",
+                "reason": str(exc),
+                "observation_id": oid,
+                "pool": pool,
+                "signature": sig,
+            }
+            self.discovery_probe.log_error(
+                "WITHDRAW_DB_ERROR",
+                f"Failed recording drain verification for obs #{oid} (pool={pool}) sig={sig}: {exc}",
+            )
+            try:
+                self._update_session_summary()
+            except Exception:
+                pass
+            return None
 
+        self.withdraw_db_recorded += 1
+        self.last_withdraw_outcome = {
+            "status": "RECORDED",
+            "observation_id": oid,
+            "pool": pool,
+            "signature": sig,
+        }
         print(
             f"[COHORT 4 LIVE LP] Obs #{oid}: Recorded live LP audit for {sig[:12]}... "
             f"(creator_lp_pre={parsed['creator_lp_pre']}, post={parsed['creator_lp_post']}, "
@@ -901,9 +1027,27 @@ class Cohort4Collector:
     ) -> dict | None:
         """Handler for live Stream A WebSocket notifications mentioning Instruction: Withdraw.
 
-        Delegates to process_live_withdraw_event.
+        Wrapped in try/except so any unexpected error is logged to discovery_errors.jsonl,
+        counted in withdraw_db_error, and never breaks the WebSocket receive loop.
         """
-        return self.process_live_withdraw_event(signature=signature)
+        try:
+            return self.process_live_withdraw_event(signature=signature)
+        except Exception as exc:
+            self.withdraw_db_error += 1
+            self.last_withdraw_outcome = {
+                "status": "DB_ERROR",
+                "reason": str(exc),
+                "signature": signature,
+            }
+            self.discovery_probe.log_error(
+                "WITHDRAW_HANDLER_ERROR",
+                f"Unhandled exception in on_stream_a_withdraw_notification for signature={signature}: {exc}",
+            )
+            try:
+                self._update_session_summary()
+            except Exception:
+                pass
+            return None
 
     def process_live_withdraw_event(
         self,
@@ -919,11 +1063,14 @@ class Cohort4Collector:
         1. record_live_event(sig)
         2. record_rpc_call('getTransaction', sig)  -> verifies and consumes permit
         3. fetch_transaction(sig)                  -> called strictly after permit
-        4. Match admitted observation & parse Criterion B -> save to DB & CSV
+        4. Match admitted observation & resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator)
+        5. If creator is missing -> mark UNMATCHED with reason='missing_pool_creator' (do not crash)
+        6. Otherwise parse Criterion B -> save to DB & CSV
         """
         if not signature or signature in self.processed_withdraw_signatures:
             return None
         self.processed_withdraw_signatures.add(signature)
+        self.withdraw_received += 1
 
         # Step 1: Record live event
         self.record_live_event(signature)
@@ -934,54 +1081,148 @@ class Cohort4Collector:
         # Step 3: Fetch transaction strictly after permit
         tx_resp = self.fetch_transaction(signature)
         if not tx_resp or not isinstance(tx_resp, dict):
+            self.withdraw_fetch_failed += 1
+            self.last_withdraw_outcome = {
+                "status": "FETCH_FAILED",
+                "reason": "http_or_network_failure",
+                "signature": signature,
+            }
             return None
         if tx_resp.get("error") is not None:
+            self.withdraw_fetch_failed += 1
+            self.last_withdraw_outcome = {
+                "status": "FETCH_FAILED",
+                "reason": "rpc_error",
+                "signature": signature,
+            }
             return None
         if "result" in tx_resp and tx_resp.get("result") is None:
+            self.withdraw_fetch_failed += 1
+            self.last_withdraw_outcome = {
+                "status": "FETCH_FAILED",
+                "reason": "rpc_result_null",
+                "signature": signature,
+            }
             return None
 
-        # Step 4: Match to admitted post-baseline observation if oid/pool/creator not provided
-        if oid is None or pool is None or creator is None:
+        self.withdraw_fetched += 1
+
+        # Step 4: Match to admitted post-baseline observation and resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator)
+        if oid is None or pool is None or creator is None or not str(creator).strip():
             start_ts = self.start_utc.timestamp()
             end_ts = self.end_utc.timestamp()
             conn = db.connect(self.db_path)
-            obs_rows = conn.execute(
-                "SELECT o.id, o.pool, o.pool_creator FROM observations o "
-                "WHERE o.cohort_label = 'cohort_4_live_websocket' "
-                "AND o.started_at >= ? AND o.started_at <= ? "
-                "AND COALESCE(o.failed_start, 0) = 0 "
-                "AND NOT EXISTS ("
-                "    SELECT 1 FROM label_results lr "
-                "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
-                ")",
-                (start_ts, end_ts),
-            ).fetchall()
-            conn.close()
+            try:
+                if oid is not None and pool is not None:
+                    row = conn.execute(
+                        "SELECT o.id, o.pool, "
+                        "COALESCE("
+                        "    NULLIF(TRIM(o.pool_creator), ''), "
+                        "    NULLIF(TRIM(d.pool_creator), ''), "
+                        "    (SELECT NULLIF(TRIM(d2.pool_creator), '') FROM discoveries d2 WHERE d2.pool = o.pool AND NULLIF(TRIM(d2.pool_creator), '') IS NOT NULL LIMIT 1), "
+                        "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = o.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
+                        ") AS pool_creator "
+                        "FROM observations o "
+                        "LEFT JOIN discoveries d ON d.id = o.discovery_id "
+                        "WHERE o.id = ?",
+                        (oid,),
+                    ).fetchone()
+                    if row is not None and not (creator and str(creator).strip()):
+                        creator = row["pool_creator"]
+                else:
+                    obs_rows = conn.execute(
+                        "SELECT o.id, o.pool, "
+                        "COALESCE("
+                        "    NULLIF(TRIM(o.pool_creator), ''), "
+                        "    NULLIF(TRIM(d.pool_creator), ''), "
+                        "    (SELECT NULLIF(TRIM(d2.pool_creator), '') FROM discoveries d2 WHERE d2.pool = o.pool AND NULLIF(TRIM(d2.pool_creator), '') IS NOT NULL LIMIT 1), "
+                        "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = o.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
+                        ") AS pool_creator "
+                        "FROM observations o "
+                        "LEFT JOIN discoveries d ON d.id = o.discovery_id "
+                        "WHERE o.cohort_label = 'cohort_4_live_websocket' "
+                        "AND o.started_at >= ? AND o.started_at <= ? "
+                        "AND COALESCE(o.failed_start, 0) = 0 "
+                        "AND NOT EXISTS ("
+                        "    SELECT 1 FROM label_results lr "
+                        "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
+                        ")",
+                        (start_ts, end_ts),
+                    ).fetchall()
 
-            res = tx_resp.get("result") or tx_resp
-            if not isinstance(res, dict):
-                return None
-            tx = res.get("transaction") or {}
-            msg = tx.get("message") or {}
-            raw_keys = msg.get("accountKeys") or []
-            account_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+                    res = tx_resp.get("result") or tx_resp
+                    if not isinstance(res, dict):
+                        self.withdraw_unmatched += 1
+                        self.withdraw_unmatched_reasons["invalid_tx_result"] = (
+                            self.withdraw_unmatched_reasons.get("invalid_tx_result", 0) + 1
+                        )
+                        self.last_withdraw_outcome = {
+                            "status": "UNMATCHED",
+                            "reason": "invalid_tx_result",
+                            "signature": signature,
+                        }
+                        return None
+                    tx = res.get("transaction") or {}
+                    msg = tx.get("message") or {}
+                    raw_keys = msg.get("accountKeys") or []
+                    account_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
 
-            matched = None
-            for obs in obs_rows:
-                if obs["pool"] in account_keys:
-                    matched = obs
-                    break
-            if not matched:
-                return None
-            oid = matched["id"]
-            pool = matched["pool"]
-            creator = matched["pool_creator"]
+                    matched = None
+                    for obs in obs_rows:
+                        if obs["pool"] in account_keys:
+                            matched = obs
+                            break
+                    if not matched:
+                        self.withdraw_unmatched += 1
+                        self.withdraw_unmatched_reasons["pool_not_in_admitted_observations"] = (
+                            self.withdraw_unmatched_reasons.get("pool_not_in_admitted_observations", 0) + 1
+                        )
+                        self.last_withdraw_outcome = {
+                            "status": "UNMATCHED",
+                            "reason": "pool_not_in_admitted_observations",
+                            "signature": signature,
+                        }
+                        return None
+                    oid = matched["id"]
+                    pool = matched["pool"]
+                    creator = matched["pool_creator"]
+
+                # Backfill observations.pool_creator if resolved via COALESCE from discoveries
+                if oid is not None and creator and str(creator).strip():
+                    conn.execute(
+                        "UPDATE observations SET pool_creator = ? WHERE id = ? AND (pool_creator IS NULL OR TRIM(pool_creator) = '')",
+                        (str(creator).strip(), oid),
+                    )
+                    conn.commit()
+            finally:
+                conn.close()
+
+        clean_creator = str(creator).strip() if creator is not None else ""
+        if not clean_creator:
+            self.withdraw_unmatched += 1
+            self.withdraw_unmatched_reasons["missing_pool_creator"] = (
+                self.withdraw_unmatched_reasons.get("missing_pool_creator", 0) + 1
+            )
+            self.last_withdraw_outcome = {
+                "status": "UNMATCHED",
+                "reason": "missing_pool_creator",
+                "observation_id": oid,
+                "pool": pool,
+                "signature": signature,
+            }
+            self.discovery_probe.log_error(
+                "WITHDRAW_UNMATCHED",
+                f"Withdraw {signature} matched obs #{oid} (pool={pool}) but pool_creator is missing in both observations and discoveries",
+            )
+            return None
+
+        self.withdraw_matched += 1
 
         # Step 5: Parse and save drain artifact to SQLite and CSV
         return self.record_drain_artifact(
             oid=oid,
             pool=pool,
-            creator=creator,
+            creator=clean_creator,
             sig=signature,
             tx_resp=tx_resp,
         )
@@ -1111,7 +1352,9 @@ class Cohort4Collector:
 
                 is_after_window = bool(now_dt >= self.end_utc)
                 if is_after_window:
-                    self.discovery_probe._stop_requested = True
+                    # Close new pool discovery intake at end_utc, but keep Stream A open
+                    # until all admitted pools finish their 60-minute monitoring horizons.
+                    self.discovery_probe.intake_closed = True
 
                 # Do not admit anything before start_utc
                 if now_dt < self.start_utc:
@@ -1121,9 +1364,18 @@ class Cohort4Collector:
                 curr_min_window = int(now_t // 60) * 60
                 conn = db.connect(self.db_path)
 
-                # Tag any untagged observations as cohort_4_live_websocket
+                # Tag any untagged observations as cohort_4_live_websocket and sync pool_creator from discoveries
                 conn.execute(
                     "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"
+                )
+                conn.execute(
+                    "UPDATE observations "
+                    "SET pool_creator = COALESCE("
+                    "    (SELECT NULLIF(TRIM(d.pool_creator), '') FROM discoveries d WHERE (d.id = observations.discovery_id OR d.pool = observations.pool) AND NULLIF(TRIM(d.pool_creator), '') IS NOT NULL LIMIT 1), "
+                    "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = observations.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
+                    ") "
+                    "WHERE cohort_label = 'cohort_4_live_websocket' "
+                    "AND (pool_creator IS NULL OR TRIM(pool_creator) = '')"
                 )
                 conn.commit()
 
@@ -1138,7 +1390,7 @@ class Cohort4Collector:
                 ).fetchone()[0]
 
                 # Watch queue pacing: check closed windows and admit pending pools if under ceiling
-                # Note: after end_utc (06:00:00 UTC), intake is closed (no new pools admitted).
+                # Note: after end_utc, intake is closed (no new pools admitted).
                 # target_batch (e.g. 50) does NOT stop admissions before end_utc!
                 if is_after_window:
                     pass
@@ -1166,6 +1418,15 @@ class Cohort4Collector:
                             conn.execute(
                                 "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"
                             )
+                            conn.execute(
+                                "UPDATE observations "
+                                "SET pool_creator = COALESCE("
+                                "    (SELECT NULLIF(TRIM(d.pool_creator), '') FROM discoveries d WHERE (d.id = observations.discovery_id OR d.pool = observations.pool) AND NULLIF(TRIM(d.pool_creator), '') IS NOT NULL LIMIT 1), "
+                                "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = observations.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
+                                ") "
+                                "WHERE cohort_label = 'cohort_4_live_websocket' "
+                                "AND (pool_creator IS NULL OR TRIM(pool_creator) = '')"
+                            )
                             conn.commit()
                         except Exception as e:
                             print(f"[COHORT 4 ERROR] Admission failed: {e}")
@@ -1186,6 +1447,15 @@ class Cohort4Collector:
                     )
                     conn.execute(
                         "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"
+                    )
+                    conn.execute(
+                        "UPDATE observations "
+                        "SET pool_creator = COALESCE("
+                        "    (SELECT NULLIF(TRIM(d.pool_creator), '') FROM discoveries d WHERE (d.id = observations.discovery_id OR d.pool = observations.pool) AND NULLIF(TRIM(d.pool_creator), '') IS NOT NULL LIMIT 1), "
+                        "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = observations.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
+                        ") "
+                        "WHERE cohort_label = 'cohort_4_live_websocket' "
+                        "AND (pool_creator IS NULL OR TRIM(pool_creator) = '')"
                     )
                     conn.commit()
                 except Exception as e:
@@ -1233,6 +1503,7 @@ class Cohort4Collector:
                     all_evaluated = len(cohort4_obs) > 0 and (evaluated_cohort4 >= len(cohort4_obs))
                     max_cutoff_dt = self.end_utc + timedelta(minutes=65)
                     if all_evaluated or now_dt >= max_cutoff_dt or len(cohort4_obs) == 0:
+                        self.discovery_probe._stop_requested = True
                         print(
                             f"\n[COHORT 4] Window end reached and all {len(cohort4_obs)} admitted pools "
                             f"completed 60-minute monitoring horizons. Session completed at {now_dt.isoformat()}."
@@ -1243,7 +1514,7 @@ class Cohort4Collector:
                     else:
                         print(
                             f"[COHORT 4] Intake closed (end_utc reached). "
-                            f"Monitoring active horizons: {evaluated_cohort4}/{len(cohort4_obs)} completed...",
+                            f"Stream A active while monitoring horizons: {evaluated_cohort4}/{len(cohort4_obs)} completed...",
                             flush=True,
                         )
 
@@ -1291,6 +1562,7 @@ def main():
     parser.add_argument("--now-utc", default=None, help="Optional ISO UTC time to validate execution window against (for deterministic testing, requires COHORT4_ALLOW_TIME_OVERRIDE=1)")
     parser.add_argument("--target-batch", type=int, default=50, help="Target number of pools for reporting (default: 50)")
     parser.add_argument("--pool-ceiling", type=int, default=None, help="Optional ceiling to stop pool admissions before end-utc")
+    parser.add_argument("--cohort", default=None, help="Optional explicit cohort label for session summary (e.g. cohort_6, cohort_7)")
     parser.add_argument(
         "--summary-path",
         "--session-summary-path",
@@ -1336,6 +1608,7 @@ def main():
             session_summary_path=tmp_dir / "smoke_session_summary.json",
             drain_csv_path=tmp_dir / "smoke_drain_verification.csv",
             audit_cohort4_dir=tmp_dir / "smoke_tx_audit",
+            cohort=args.cohort,
         )
         res = smoke_collector.run_smoke_withdraw(timeout_seconds=900.0)
         smoke_ok = bool(res is not None and res.get("smoke_ok") is True)
@@ -1353,6 +1626,7 @@ def main():
             pool_ceiling=args.pool_ceiling,
             session_summary_path=args.summary_path,
             wait_for_window=args.wait_for_window,
+            cohort=args.cohort,
         )
         if args.preflight:
             ok = collector.run_preflight()
