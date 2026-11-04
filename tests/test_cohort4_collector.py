@@ -3827,7 +3827,92 @@ def test_shakedown_statuses_passed_inconclusive_failed_and_max_minutes_stop(tmp_
     assert rep_fail_unrec["status"] == "FAILED"
     assert rep_fail_unrec["stop_reason"] == "pipeline_error"
 
+    # -------------------------------------------------------------------------
+    # Case 5: FAILED (counter_db_mismatch: counter and DB row count diverge)
+    # -------------------------------------------------------------------------
+    # 5a: withdraw_db_recorded > drain_verifications_count (counter says 1, DB has 0)
+    db_fail_mismatch_hi = tmp_path / "fail_mismatch_hi_shakedown.sqlite3"
+    _init_test_db(db_fail_mismatch_hi)
+    c_fail_mismatch_hi = Cohort4Collector(
+        db_path=db_fail_mismatch_hi,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T12:00:00Z",
+        end_utc="2026-11-05T14:00:00Z",
+        shakedown=True,
+        shakedown_min_drains=1,
+        shakedown_max_minutes=120.0,
+    )
+    c_fail_mismatch_hi.withdraw_received = 1
+    c_fail_mismatch_hi.withdraw_fetched = 1
+    c_fail_mismatch_hi.withdraw_matched = 1
+    c_fail_mismatch_hi.withdraw_db_recorded = 1  # Counter is 1, but cohort4_drain_verifications table has 0 rows
+    c_fail_mismatch_hi.run_discovery_thread = lambda: None
+    c_fail_mismatch_hi.run(
+        now_func=lambda: "2026-11-05T12:05:00Z",
+        sleep_func=lambda _s: None,
+    )
+    rep_fail_mismatch_hi = c_fail_mismatch_hi.get_shakedown_report()
+    assert rep_fail_mismatch_hi["status"] == "FAILED"
+    assert rep_fail_mismatch_hi["stop_reason"] == "counter_db_mismatch"
+    assert rep_fail_mismatch_hi["withdraw_db_recorded"] == 1
+    assert rep_fail_mismatch_hi["drain_verifications_count"] == 0
+    out_mismatch_hi = capsys.readouterr().out
+    assert "status=FAILED" in out_mismatch_hi
+    assert "stop_reason=counter_db_mismatch" in out_mismatch_hi
+
+    # 5b: withdraw_db_recorded < drain_verifications_count (counter says 0, DB has 1)
+    db_fail_mismatch_lo = tmp_path / "fail_mismatch_lo_shakedown.sqlite3"
+    _init_test_db(db_fail_mismatch_lo)
+    conn = db.connect(db_fail_mismatch_lo)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (505, 'mint_505', 'PoolMismatchLo505', 1793880000, 3600, 60, '85000000000', 'Creator505', 'cohort_4_live_websocket')"
+    )
+    conn.commit()
+    db.record_drain_verification(
+        conn,
+        {
+            "observation_id": 505,
+            "pool": "PoolMismatchLo505",
+            "pool_creator": "Creator505",
+            "signature": "sig_mismatch_lo_505",
+            "instruction_name": "Withdraw",
+            "signer": "Creator505",
+            "signer_is_creator": 1,
+            "creator_lp_pre": "1000",
+            "creator_lp_post": "0",
+            "lp_mint": "LPMint505",
+            "lp_supply_pre": "1000",
+            "creator_lp_share_pre": 1.0,
+            "lp_burned": "1000",
+            "wsol_delta": -85000000000,
+            "target_delta": -1000000000,
+            "both_vault_deltas_negative": 1,
+            "criterion_b_passed": 1,
+            "recorded_at": 1793880065,
+            "evidence_json_path": "withdraw_sig_mismatch_lo_505.json",
+        },
+    )
+    conn.close()
+    c_fail_mismatch_lo = Cohort4Collector(
+        db_path=db_fail_mismatch_lo,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T12:00:00Z",
+        end_utc="2026-11-05T14:00:00Z",
+        shakedown=True,
+        shakedown_min_drains=1,
+        shakedown_max_minutes=120.0,
+    )
+    c_fail_mismatch_lo.withdraw_db_recorded = 0  # Counter is 0, but DB has 1 row
+    c_fail_mismatch_lo.run_discovery_thread = lambda: None
+    c_fail_mismatch_lo.run(
+        now_func=lambda: "2026-11-05T12:06:00Z",
+        sleep_func=lambda _s: None,
+    )
+    rep_fail_mismatch_lo = c_fail_mismatch_lo.get_shakedown_report()
+    assert rep_fail_mismatch_lo["status"] == "FAILED"
+    assert rep_fail_mismatch_lo["stop_reason"] == "counter_db_mismatch"
+    assert rep_fail_mismatch_lo["withdraw_db_recorded"] == 0
+    assert rep_fail_mismatch_lo["drain_verifications_count"] == 1
+
     assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
-
-
-

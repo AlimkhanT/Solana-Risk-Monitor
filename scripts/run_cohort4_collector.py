@@ -894,12 +894,14 @@ class Cohort4Collector:
         """Collect operational metrics and completion status for a non-cohort --shakedown verification run.
 
         Completion status rules:
-        - FAILED: withdraw_db_error > 0, OR admission occurred (admitted_pools_count > 0) with
-          missing pool_creator (pools_with_creator_count < admitted_pools_count), OR matched
-          Withdraw was not recorded in DB (withdraw_matched > withdraw_db_recorded or
-          drain_verifications_count < withdraw_matched).
-        - PASSED: not FAILED, withdraw_db_recorded >= shakedown_min_drains, and withdraw_db_error == 0.
-        - INCONCLUSIVE: time limit expired (or run stopped), withdraw_db_recorded < shakedown_min_drains,
+        - FAILED (stop_reason="counter_db_mismatch"): withdraw_db_recorded != drain_verifications_count.
+        - FAILED (stop_reason="pipeline_error"): withdraw_db_error > 0, OR admission occurred
+          (admitted_pools_count > 0) with missing pool_creator (pools_with_creator_count < admitted_pools_count),
+          OR matched Withdraw was not recorded in DB (withdraw_matched > withdraw_db_recorded or
+          drain_verifications_count < self.withdraw_matched).
+        - PASSED: not FAILED, withdraw_db_recorded >= shakedown_min_drains,
+          drain_verifications_count >= shakedown_min_drains, and withdraw_db_error == 0.
+        - INCONCLUSIVE: time limit expired (or run stopped), drains < shakedown_min_drains,
           and no pipeline errors (not FAILED).
         """
         conn = db.connect(self.db_path)
@@ -932,6 +934,7 @@ class Cohort4Collector:
         else:
             elapsed_minutes = round(max(0.0, time.time() - self.start_time) / 60.0, 2)
 
+        has_counter_db_mismatch = self.withdraw_db_recorded != drain_verifications_count
         has_db_error = self.withdraw_db_error > 0
         has_missing_creator = (
             admitted_pools_count > 0 and pools_with_creator_count < admitted_pools_count
@@ -941,22 +944,21 @@ class Cohort4Collector:
             or drain_verifications_count < self.withdraw_matched
         )
 
-        if has_db_error or has_missing_creator or has_unrecorded_match:
+        if has_counter_db_mismatch:
             status = "FAILED"
+            stop_reason = "counter_db_mismatch"
+        elif has_db_error or has_missing_creator or has_unrecorded_match:
+            status = "FAILED"
+            stop_reason = self.shakedown_stop_reason or "pipeline_error"
         elif (
             self.withdraw_db_recorded >= self.shakedown_min_drains
             and drain_verifications_count >= self.shakedown_min_drains
             and self.withdraw_db_error == 0
         ):
             status = "PASSED"
-        else:
-            status = "INCONCLUSIVE"
-
-        if status == "FAILED":
-            stop_reason = self.shakedown_stop_reason or "pipeline_error"
-        elif status == "PASSED":
             stop_reason = self.shakedown_stop_reason or "min_drains_reached"
         else:
+            status = "INCONCLUSIVE"
             stop_reason = self.shakedown_stop_reason or "max_minutes_reached"
 
         return {
@@ -1701,10 +1703,35 @@ class Cohort4Collector:
                     pools_with_creator_count = sum(
                         1 for obs in cohort4_obs if obs["pool_creator"] and str(obs["pool_creator"]).strip()
                     )
+                    tables = [
+                        r[0]
+                        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    ]
+                    if "cohort4_drain_verifications" in tables:
+                        drain_verifications_count = conn.execute(
+                            "SELECT count(*) FROM cohort4_drain_verifications"
+                        ).fetchone()[0]
+                    else:
+                        drain_verifications_count = 0
+
+                    if self.withdraw_db_recorded != drain_verifications_count:
+                        self.shakedown_stop_reason = "counter_db_mismatch"
+                        self.status = "FAILED"
+                        self.discovery_probe._stop_requested = True
+                        print(
+                            f"\n[SHAKEDOWN] Counter/DB mismatch detected at {now_dt.isoformat()} "
+                            f"(withdraw_db_recorded={self.withdraw_db_recorded}, "
+                            f"drain_verifications_count={drain_verifications_count}; "
+                            f"stop_reason=counter_db_mismatch, status=FAILED)."
+                        )
+                        conn.close()
+                        break
+
                     has_pipeline_error = (
                         self.withdraw_db_error > 0
                         or (len(cohort4_obs) > 0 and pools_with_creator_count < len(cohort4_obs))
                         or (self.withdraw_matched > self.withdraw_db_recorded)
+                        or (drain_verifications_count < self.withdraw_matched)
                     )
                     if has_pipeline_error:
                         self.shakedown_stop_reason = "pipeline_error"
@@ -1716,7 +1743,10 @@ class Cohort4Collector:
                         )
                         conn.close()
                         break
-                    if self.withdraw_db_recorded >= self.shakedown_min_drains:
+                    if (
+                        self.withdraw_db_recorded >= self.shakedown_min_drains
+                        and drain_verifications_count >= self.shakedown_min_drains
+                    ):
                         self.shakedown_stop_reason = "min_drains_reached"
                         self.status = "PASSED"
                         self.discovery_probe._stop_requested = True
