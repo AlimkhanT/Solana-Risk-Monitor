@@ -490,15 +490,43 @@ Adopted after completion of the Cohort 6 live collection session (`2026-11-03T18
 
 ---
 
+## 17. AMENDMENT 8 (2026-11-05, PRE-COHORT 7 REGISTRATION: UNVERIFIED THRESHOLD INVARIANCE, ISOLATED `--shakedown` MODE & COHORT 7 WINDOW PLACEHOLDER)
+
+Adopted and frozen **prior to any Cohort 7 data collection** and strictly **independent of Cohort 6's empirical outcome**:
+
+1. **Preservation of `unverified_ratio <= 10.0%` Completeness Threshold**:
+   - The pre-registered verification completeness threshold from Amendment 3 & Amendment 4 (`unverified_ratio = k_unverified / k_post_baseline <= 10.0%`) is **preserved without change** for Cohort 7 and all subsequent sessions.
+   - All other decision boundaries ($N_{\min} = 30$, primary metric $p_4 = k_B / N$, replication bounds $[45.0\%, 85.0\%]$, conformity thresholds $\ge 90.0\%$ / $100.0\%$, Option 4B post-baseline verification scope, and zero-backfill enforcement) likewise remain **completely unchanged**.
+
+2. **Authorization of Non-Cohort Full-Path Verification Mode (`--shakedown`)**:
+   - Prior to launching Cohort 7, the operator is authorized to run `scripts/run_cohort4_collector.py --shakedown` as an operational full-pipeline verification (`WebSocket -> watch_queue -> admission -> observations (with pool_creator) -> Stream A Withdraw -> cohort4_drain_verifications`).
+   - **Strict Isolation & Non-Cohort Status**:
+     - `--shakedown` executes exclusively against an isolated temporary SQLite database and temporary artifact directory (`tmp`); writing to `data/monitor.sqlite3` or `data/monitor_cohort6_final_backup.sqlite3` is strictly forbidden in code (`RuntimeError`).
+     - Protocol window enforcement (`validate_execution_window`) is not applied in `--shakedown` mode.
+     - Results of `--shakedown` are tagged `cohort = "shakedown_non_cohort"`, are **never counted as a cohort**, and are **never written to the main database**.
+     - Upon completion, `--shakedown` prints an operational verification report summarizing: admitted pools count (`admitted_pools_count`), admitted pools with populated `pool_creator` (`pools_with_creator_count`), and `Withdraw` funnel counts (`withdraw_received`, `withdraw_fetched`, `withdraw_fetch_failed`, `withdraw_matched`, `withdraw_unmatched`, `withdraw_db_recorded`, `withdraw_db_error`).
+
+3. **Unambiguous Standby Countdown Format (`--wait-for-window`)**:
+   - In `--wait-for-window` mode, the standby countdown heartbeat is formatted unconditionally as `Waiting for authorized window (T-HH:MM:SS)` (e.g., `Waiting for authorized window (T-00:09:48)`).
+
+4. **Cohort 7 Authorized Intake Window (`TBD_PENDING_OPERATOR_CONFIRMATION`)**:
+   - **`start_utc`**: `TBD_PENDING_OPERATOR_CONFIRMATION`
+   - **`end_utc`**: `TBD_PENDING_OPERATOR_CONFIRMATION`
+   - **`start tolerance`**: `start_utc + 5 minutes`
+   - The exact UTC timestamps for Cohort 7 will be substituted into this protocol and CLI defaults only after explicit confirmation by the operator prior to launching Cohort 7.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6 & 7 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7 & 8 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
 - Cohort 6 Amendment 5 Window (`2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z`): MISSED_DURING_SMOKE_DIAGNOSTICS (0 runs, 0 observations with `started_at >= 1793729400`, `cohort6_session_summary.json` not created).
 - Cohort 6 session completed (`2026-11-03T18:10:11Z` .. `2026-11-04T03:57:48Z`, N6=42, k_post_baseline=17, k_early_rug=5, k_drained=22, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`drain_verifications_count=0`, `k_B=NOT_MEASURED` due to `observations.pool_creator IS NULL` -> 24 `IntegrityError` after saving 24 live `withdraw_*.json` files; post-hoc **EXPLORATORY** audit on saved live files only: `k_B=15/15` verified, `unverified=2/17` [11.76%]; see §16 Amendment 7).
-- Cohort 6 pre-registered Option 4B scope (preserved for future sessions):
+- Cohort 7 Authorized Window: `TBD_PENDING_OPERATOR_CONFIRMATION` (pre-registered under §17 Amendment 8; `unverified_ratio <= 10.0%` preserved; isolated non-cohort `--shakedown` mode authorized).
+- Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
   - Primary metric: `p4 = k_B / N` (verified post-baseline drains only); exploratory total drain `(DROP_90 + EARLY_RUG) / N` reported separately.
@@ -510,3 +538,4 @@ Adopted after completion of the Cohort 6 live collection session (`2026-11-03T18
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
+
