@@ -96,9 +96,15 @@ class Cohort4Collector:
         wait_for_window: bool = False,
         cohort: str | None = None,
         shakedown: bool = False,
+        shakedown_min_drains: int = 1,
+        shakedown_max_minutes: float = 120.0,
     ):
         self.db_path = Path(db_path)
         self.shakedown = bool(shakedown)
+        self.shakedown_min_drains = int(shakedown_min_drains)
+        self.shakedown_max_minutes = float(shakedown_max_minutes)
+        self.shakedown_stop_reason: str | None = None
+        self.shakedown_elapsed_minutes: float | None = None
         default_prod_db = (ROOT_DIR / "data" / "monitor.sqlite3").resolve()
         backup_cohort6_db = (ROOT_DIR / "data" / "monitor_cohort6_final_backup.sqlite3").resolve()
         data_root_dir = (ROOT_DIR / "data").resolve()
@@ -872,6 +878,10 @@ class Cohort4Collector:
             "target_batch": self.target_batch,
             "pool_ceiling": self.pool_ceiling,
             "status": self.status,
+            "stop_reason": self.shakedown_stop_reason if self.shakedown else None,
+            "elapsed_minutes": self.shakedown_elapsed_minutes if self.shakedown else None,
+            "shakedown_min_drains": self.shakedown_min_drains if self.shakedown else None,
+            "shakedown_max_minutes": self.shakedown_max_minutes if self.shakedown else None,
             "websocket_telemetry": ws_telemetry,
             "withdraw_telemetry": withdraw_telemetry,
         }
@@ -881,7 +891,17 @@ class Cohort4Collector:
             json.dump(summary_data, f, indent=2)
 
     def get_shakedown_report(self) -> dict[str, Any]:
-        """Collect operational metrics for a non-cohort --shakedown verification run."""
+        """Collect operational metrics and completion status for a non-cohort --shakedown verification run.
+
+        Completion status rules:
+        - FAILED: withdraw_db_error > 0, OR admission occurred (admitted_pools_count > 0) with
+          missing pool_creator (pools_with_creator_count < admitted_pools_count), OR matched
+          Withdraw was not recorded in DB (withdraw_matched > withdraw_db_recorded or
+          drain_verifications_count < withdraw_matched).
+        - PASSED: not FAILED, withdraw_db_recorded >= shakedown_min_drains, and withdraw_db_error == 0.
+        - INCONCLUSIVE: time limit expired (or run stopped), withdraw_db_recorded < shakedown_min_drains,
+          and no pipeline errors (not FAILED).
+        """
         conn = db.connect(self.db_path)
         cur = conn.cursor()
         admitted_pools_count = cur.execute(
@@ -901,9 +921,52 @@ class Cohort4Collector:
             drain_verifications_count = 0
         conn.close()
 
+        if self.shakedown_elapsed_minutes is not None:
+            elapsed_minutes = round(float(self.shakedown_elapsed_minutes), 2)
+        elif self.session_start_utc and self.session_end_utc:
+            elapsed_sec = max(
+                0.0,
+                (parse_iso_utc(self.session_end_utc) - parse_iso_utc(self.session_start_utc)).total_seconds(),
+            )
+            elapsed_minutes = round(elapsed_sec / 60.0, 2)
+        else:
+            elapsed_minutes = round(max(0.0, time.time() - self.start_time) / 60.0, 2)
+
+        has_db_error = self.withdraw_db_error > 0
+        has_missing_creator = (
+            admitted_pools_count > 0 and pools_with_creator_count < admitted_pools_count
+        )
+        has_unrecorded_match = (
+            self.withdraw_matched > self.withdraw_db_recorded
+            or drain_verifications_count < self.withdraw_matched
+        )
+
+        if has_db_error or has_missing_creator or has_unrecorded_match:
+            status = "FAILED"
+        elif (
+            self.withdraw_db_recorded >= self.shakedown_min_drains
+            and drain_verifications_count >= self.shakedown_min_drains
+            and self.withdraw_db_error == 0
+        ):
+            status = "PASSED"
+        else:
+            status = "INCONCLUSIVE"
+
+        if status == "FAILED":
+            stop_reason = self.shakedown_stop_reason or "pipeline_error"
+        elif status == "PASSED":
+            stop_reason = self.shakedown_stop_reason or "min_drains_reached"
+        else:
+            stop_reason = self.shakedown_stop_reason or "max_minutes_reached"
+
         return {
             "cohort": self.cohort,
             "shakedown": self.shakedown,
+            "status": status,
+            "stop_reason": stop_reason,
+            "elapsed_minutes": elapsed_minutes,
+            "shakedown_min_drains": self.shakedown_min_drains,
+            "shakedown_max_minutes": self.shakedown_max_minutes,
             "db_path": str(self.db_path),
             "admitted_pools_count": admitted_pools_count,
             "pools_with_creator_count": pools_with_creator_count,
@@ -925,6 +988,9 @@ class Cohort4Collector:
             "SHAKEDOWN FULL-PATH VERIFICATION REPORT (NON-COHORT / ISOLATED DB)",
             "=" * 70,
             f"Mode:                     {rep['cohort']} (protocol window not applied)",
+            f"Status:                   {rep['status']} (status={rep['status']})",
+            f"Stop Reason:              {rep['stop_reason']} (stop_reason={rep['stop_reason']})",
+            f"Elapsed Minutes:          {rep['elapsed_minutes']} (elapsed_minutes={rep['elapsed_minutes']}, max={rep['shakedown_max_minutes']}, min_drains={rep['shakedown_min_drains']})",
             f"Isolated DB:              {rep['db_path']}",
             f"Admitted Pools:           {rep['admitted_pools_count']}",
             f"Pools with pool_creator:  {rep['pools_with_creator_count']}",
@@ -1624,17 +1690,56 @@ class Cohort4Collector:
                         except Exception as ex:
                             print(f"[COHORT 4 ERROR] Label evaluation failed for Obs #{oid}: {ex}")
 
-                # Check for session completion if window end_utc has arrived
-                if is_after_window:
-                    if self.shakedown:
+                # In --shakedown mode, evaluate pipeline health, min_drains, and max_minutes
+                if self.shakedown:
+                    elapsed_sec = max(
+                        0.0,
+                        (now_dt - parse_iso_utc(self.session_start_utc)).total_seconds(),
+                    )
+                    elapsed_min = elapsed_sec / 60.0
+                    self.shakedown_elapsed_minutes = round(elapsed_min, 2)
+                    pools_with_creator_count = sum(
+                        1 for obs in cohort4_obs if obs["pool_creator"] and str(obs["pool_creator"]).strip()
+                    )
+                    has_pipeline_error = (
+                        self.withdraw_db_error > 0
+                        or (len(cohort4_obs) > 0 and pools_with_creator_count < len(cohort4_obs))
+                        or (self.withdraw_matched > self.withdraw_db_recorded)
+                    )
+                    if has_pipeline_error:
+                        self.shakedown_stop_reason = "pipeline_error"
+                        self.status = "FAILED"
                         self.discovery_probe._stop_requested = True
                         print(
-                            f"\n[SHAKEDOWN] Shakedown duration completed at {now_dt.isoformat()} "
-                            f"({len(cohort4_obs)} admitted pools)."
+                            f"\n[SHAKEDOWN] Pipeline error detected at {now_dt.isoformat()} "
+                            f"(stop_reason=pipeline_error, status=FAILED)."
                         )
-                        self.status = "COMPLETED"
                         conn.close()
                         break
+                    if self.withdraw_db_recorded >= self.shakedown_min_drains:
+                        self.shakedown_stop_reason = "min_drains_reached"
+                        self.status = "PASSED"
+                        self.discovery_probe._stop_requested = True
+                        print(
+                            f"\n[SHAKEDOWN] Target min_drains={self.shakedown_min_drains} reached at {now_dt.isoformat()} "
+                            f"(stop_reason=min_drains_reached, status=PASSED)."
+                        )
+                        conn.close()
+                        break
+                    if elapsed_min >= self.shakedown_max_minutes or is_after_window:
+                        self.shakedown_stop_reason = "max_minutes_reached"
+                        self.status = "INCONCLUSIVE"
+                        self.discovery_probe._stop_requested = True
+                        print(
+                            f"\n[SHAKEDOWN] Max runtime {self.shakedown_max_minutes}m reached at {now_dt.isoformat()} "
+                            f"({len(cohort4_obs)} admitted pools, {self.withdraw_db_recorded}/{self.shakedown_min_drains} drains; "
+                            f"stop_reason=max_minutes_reached, status=INCONCLUSIVE)."
+                        )
+                        conn.close()
+                        break
+
+                # Check for session completion if window end_utc has arrived
+                if is_after_window:
                     all_evaluated = len(cohort4_obs) > 0 and (evaluated_cohort4 >= len(cohort4_obs))
                     max_cutoff_dt = self.end_utc + timedelta(minutes=65)
                     if all_evaluated or now_dt >= max_cutoff_dt or len(cohort4_obs) == 0:
@@ -1676,8 +1781,21 @@ class Cohort4Collector:
         finally:
             self._stop_requested.set()
             self.discovery_probe._stop_requested = True
-            self.session_end_utc = datetime.now(timezone.utc).isoformat()
-            if self.rpc_backfill_events_count > 0:
+            if self.shakedown and self.session_start_utc and self.shakedown_elapsed_minutes is None:
+                end_dt = parse_iso_utc(now_func() if now_func else datetime.now(timezone.utc))
+                self.session_end_utc = end_dt.isoformat()
+                self.shakedown_elapsed_minutes = round(
+                    max(0.0, (end_dt - parse_iso_utc(self.session_start_utc)).total_seconds()) / 60.0,
+                    2,
+                )
+            else:
+                self.session_end_utc = datetime.now(timezone.utc).isoformat()
+            if self.shakedown:
+                rep = self.get_shakedown_report()
+                self.status = rep["status"]
+                self.shakedown_stop_reason = rep["stop_reason"]
+                self.shakedown_elapsed_minutes = rep["elapsed_minutes"]
+            elif self.rpc_backfill_events_count > 0:
                 self.status = "QUARANTINE"
             self._update_session_summary()
             http_client.close()
@@ -1694,7 +1812,9 @@ def main():
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
     parser.add_argument("--smoke-withdraw", action="store_true", help="Run live smoke test for Stream A Withdraw capture (isolated from production DB)")
     parser.add_argument("--shakedown", action="store_true", help="Run live full-path shakedown on an isolated temporary DB (protocol window not applied, not counted as a cohort)")
-    parser.add_argument("--shakedown-duration", type=int, default=900, help="Duration in seconds for --shakedown mode (default: 900)")
+    parser.add_argument("--shakedown-min-drains", type=int, default=1, help="Minimum recorded drains required for PASSED status in --shakedown mode (default: 1)")
+    parser.add_argument("--shakedown-max-minutes", type=float, default=120.0, help="Maximum runtime in minutes for --shakedown mode before stopping (default: 120)")
+    parser.add_argument("--shakedown-duration", type=int, default=None, help="Optional override duration in seconds for --shakedown mode")
     parser.add_argument("--start-utc", default="2026-11-03T18:10:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-03T18:10:00Z)")
     parser.add_argument("--end-utc", default="2026-11-04T03:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-04T03:00:00Z)")
     parser.add_argument("--wait-for-window", action="store_true", help="Wait up to 6 hours before start-utc and start automatically when start-utc arrives")
@@ -1757,8 +1877,13 @@ def main():
         tmp_dir = Path(tempfile.mkdtemp(prefix="cohort_shakedown_"))
         shakedown_db = args.db if args.db is not None else (tmp_dir / "shakedown_monitor.sqlite3")
         base_dt = parse_iso_utc(args.now_utc) if args.now_utc else datetime.now(timezone.utc)
+        max_minutes = (
+            float(args.shakedown_duration) / 60.0
+            if args.shakedown_duration is not None
+            else float(args.shakedown_max_minutes)
+        )
         shakedown_start = base_dt - timedelta(minutes=5)
-        shakedown_end = base_dt + timedelta(seconds=max(1, args.shakedown_duration))
+        shakedown_end = base_dt + timedelta(minutes=max(0.01, max_minutes))
         try:
             shakedown_collector = Cohort4Collector(
                 db_path=shakedown_db,
@@ -1772,6 +1897,8 @@ def main():
                 audit_cohort4_dir=tmp_dir / "shakedown_tx_audit",
                 discovery_output_dir=tmp_dir / "shakedown_discovery",
                 shakedown=True,
+                shakedown_min_drains=args.shakedown_min_drains,
+                shakedown_max_minutes=max_minutes,
             )
         except Exception as e:
             print(f"ERROR: {e}", file=sys.stderr)

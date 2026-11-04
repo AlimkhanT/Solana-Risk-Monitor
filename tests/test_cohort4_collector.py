@@ -3636,6 +3636,11 @@ def test_shakedown_mode_full_path_and_strict_db_isolation(tmp_path: Path, capsys
     rep = collector.get_shakedown_report()
     assert rep["cohort"] == "shakedown_non_cohort"
     assert rep["shakedown"] is True
+    assert rep["status"] == "PASSED"
+    assert rep["stop_reason"] == "min_drains_reached"
+    assert rep["elapsed_minutes"] == 4.0
+    assert rep["shakedown_min_drains"] == 1
+    assert rep["shakedown_max_minutes"] == 120.0
     assert rep["admitted_pools_count"] == 1
     assert rep["pools_with_creator_count"] == 1
     assert rep["withdraw_received"] == 1
@@ -3649,6 +3654,9 @@ def test_shakedown_mode_full_path_and_strict_db_isolation(tmp_path: Path, capsys
 
     out = capsys.readouterr().out
     assert "SHAKEDOWN FULL-PATH VERIFICATION REPORT (NON-COHORT / ISOLATED DB)" in out
+    assert "Status:                   PASSED (status=PASSED)" in out
+    assert "Stop Reason:              min_drains_reached (stop_reason=min_drains_reached)" in out
+    assert "elapsed_minutes=4.0" in out
     assert "Admitted Pools:           1" in out
     assert "Pools with pool_creator:  1" in out
     assert "Withdraw Received:        1" in out
@@ -3658,5 +3666,168 @@ def test_shakedown_mode_full_path_and_strict_db_isolation(tmp_path: Path, capsys
 
     # 5. Verify main DB was never modified
     assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
+
+
+def test_shakedown_statuses_passed_inconclusive_failed_and_max_minutes_stop(tmp_path: Path, capsys):
+    """Verify --shakedown completion statuses (PASSED, INCONCLUSIVE, FAILED),
+    elapsed_minutes, stop_reason, and stopping by --shakedown-max-minutes time limit.
+    """
+    import hashlib
+    import unittest.mock as mock
+
+    main_db = ROOT_DIR / "data" / "monitor.sqlite3"
+    main_sha_before = hashlib.sha256(main_db.read_bytes()).hexdigest()
+
+    # -------------------------------------------------------------------------
+    # Case 1: INCONCLUSIVE + stopping by --shakedown-max-minutes time limit
+    # (end_utc is 2 hours away, but shakedown_max_minutes=10.0 stops loop at T+10m)
+    # -------------------------------------------------------------------------
+    db_inconc = tmp_path / "inconc_shakedown.sqlite3"
+    _init_test_db(db_inconc)
+    c_inconc = Cohort4Collector(
+        db_path=db_inconc,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T12:00:00Z",
+        end_utc="2026-11-05T14:00:00Z",
+        shakedown=True,
+        shakedown_min_drains=2,
+        shakedown_max_minutes=10.0,
+    )
+    # Insert 1 healthy admitted pool with pool_creator populated, 0 drains
+    conn = db.connect(db_inconc)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (501, 'mint_501', 'PoolInconclusive501', 1793880000, 3600, 60, '85000000000', 'Creator501', 'cohort_4_live_websocket')"
+    )
+    conn.commit()
+    conn.close()
+
+    inconc_times = [
+        "2026-11-05T12:00:00Z",  # start
+        "2026-11-05T12:00:00Z",  # loop 1 (elapsed 0.0m < 10.0m)
+        "2026-11-05T12:05:00Z",  # loop 2 (elapsed 5.0m < 10.0m)
+        "2026-11-05T12:10:00Z",  # loop 3 (elapsed 10.0m >= 10.0m -> stops by max_minutes!)
+        "2026-11-05T12:15:00Z",  # should never be reached
+    ]
+    inconc_idx = 0
+    inconc_sleeps = 0
+
+    def now_inconc():
+        nonlocal inconc_idx
+        val = inconc_times[min(inconc_idx, len(inconc_times) - 1)]
+        inconc_idx += 1
+        return val
+
+    def sleep_inconc(_sec: float):
+        nonlocal inconc_sleeps
+        inconc_sleeps += 1
+
+    c_inconc.run_discovery_thread = lambda: None
+    c_inconc.run(now_func=now_inconc, sleep_func=sleep_inconc)
+
+    # Loop stopped at 12:10:00Z (after 2 sleeps: at 0m and 5m), NOT continuing to 12:15:00Z or 14:00:00Z
+    assert inconc_sleeps == 2
+    rep_inconc = c_inconc.get_shakedown_report()
+    assert rep_inconc["status"] == "INCONCLUSIVE"
+    assert rep_inconc["stop_reason"] == "max_minutes_reached"
+    assert rep_inconc["elapsed_minutes"] == 10.0
+    assert rep_inconc["admitted_pools_count"] == 1
+    assert rep_inconc["pools_with_creator_count"] == 1
+    assert rep_inconc["withdraw_db_recorded"] == 0
+    assert rep_inconc["withdraw_db_error"] == 0
+    out_inconc = capsys.readouterr().out
+    assert "status=INCONCLUSIVE" in out_inconc
+    assert "stop_reason=max_minutes_reached" in out_inconc
+    assert "elapsed_minutes=10.0" in out_inconc
+
+    # -------------------------------------------------------------------------
+    # Case 2: FAILED (2a: withdraw_db_error > 0 stops immediately with pipeline_error)
+    # -------------------------------------------------------------------------
+    db_fail_err = tmp_path / "fail_err_shakedown.sqlite3"
+    _init_test_db(db_fail_err)
+    c_fail_err = Cohort4Collector(
+        db_path=db_fail_err,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T12:00:00Z",
+        end_utc="2026-11-05T14:00:00Z",
+        shakedown=True,
+        shakedown_min_drains=1,
+        shakedown_max_minutes=120.0,
+    )
+    c_fail_err.withdraw_db_error = 1
+    c_fail_err.run_discovery_thread = lambda: None
+    c_fail_err.run(
+        now_func=lambda: "2026-11-05T12:02:00Z",
+        sleep_func=lambda _s: None,
+    )
+    rep_fail_err = c_fail_err.get_shakedown_report()
+    assert rep_fail_err["status"] == "FAILED"
+    assert rep_fail_err["stop_reason"] == "pipeline_error"
+    assert rep_fail_err["elapsed_minutes"] == 0.0
+    out_fail_err = capsys.readouterr().out
+    assert "status=FAILED" in out_fail_err
+    assert "stop_reason=pipeline_error" in out_fail_err
+
+    # -------------------------------------------------------------------------
+    # Case 3: FAILED (2b: admission occurred, but pool_creator is NULL/empty)
+    # -------------------------------------------------------------------------
+    db_fail_creator = tmp_path / "fail_creator_shakedown.sqlite3"
+    _init_test_db(db_fail_creator)
+    c_fail_creator = Cohort4Collector(
+        db_path=db_fail_creator,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T12:00:00Z",
+        end_utc="2026-11-05T14:00:00Z",
+        shakedown=True,
+        shakedown_min_drains=1,
+        shakedown_max_minutes=120.0,
+    )
+    conn = db.connect(db_fail_creator)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (502, 'mint_502', 'PoolMissingCreator502', 1793880000, 3600, 60, '85000000000', NULL, 'cohort_4_live_websocket')"
+    )
+    conn.commit()
+    conn.close()
+    c_fail_creator.run_discovery_thread = lambda: None
+    c_fail_creator.run(
+        now_func=lambda: "2026-11-05T12:03:00Z",
+        sleep_func=lambda _s: None,
+    )
+    rep_fail_creator = c_fail_creator.get_shakedown_report()
+    assert rep_fail_creator["status"] == "FAILED"
+    assert rep_fail_creator["stop_reason"] == "pipeline_error"
+    assert rep_fail_creator["admitted_pools_count"] == 1
+    assert rep_fail_creator["pools_with_creator_count"] == 0
+
+    # -------------------------------------------------------------------------
+    # Case 4: FAILED (2c: matched Withdraw was not recorded in DB)
+    # -------------------------------------------------------------------------
+    db_fail_unrec = tmp_path / "fail_unrec_shakedown.sqlite3"
+    _init_test_db(db_fail_unrec)
+    c_fail_unrec = Cohort4Collector(
+        db_path=db_fail_unrec,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T12:00:00Z",
+        end_utc="2026-11-05T14:00:00Z",
+        shakedown=True,
+        shakedown_min_drains=1,
+        shakedown_max_minutes=120.0,
+    )
+    c_fail_unrec.withdraw_received = 1
+    c_fail_unrec.withdraw_fetched = 1
+    c_fail_unrec.withdraw_matched = 1
+    c_fail_unrec.withdraw_db_recorded = 0
+    c_fail_unrec.run_discovery_thread = lambda: None
+    c_fail_unrec.run(
+        now_func=lambda: "2026-11-05T12:04:00Z",
+        sleep_func=lambda _s: None,
+    )
+    rep_fail_unrec = c_fail_unrec.get_shakedown_report()
+    assert rep_fail_unrec["status"] == "FAILED"
+    assert rep_fail_unrec["stop_reason"] == "pipeline_error"
+
+    assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
+
 
 
