@@ -3256,5 +3256,128 @@ def test_stream_a_stays_open_after_end_utc_until_horizons_complete(tmp_path: Pat
     assert collector.discovery_probe._stop_requested is True
 
 
+def test_replay_cohort6_24_saved_withdraw_files_against_backup_db(tmp_path: Path):
+    """Replay Test (Item 3):
+    Copy data/monitor_cohort6_final_backup.sqlite3 into an isolated temporary DB,
+    replay all 24 saved live files (data/tx_audit/cohort4/pool_*/withdraw_*.json)
+    through process_live_withdraw_event with mocked fetch_transaction (zero RPC),
+    and verify cohort4_drain_verifications rows and withdraw_* counters without
+    ever opening the main DB for writing.
+    """
+    import hashlib
+    import shutil
 
+    main_db = ROOT_DIR / "data" / "monitor.sqlite3"
+    backup_db = ROOT_DIR / "data" / "monitor_cohort6_final_backup.sqlite3"
+    source_db = backup_db if backup_db.exists() else main_db
+    assert source_db.exists()
 
+    main_sha_before = hashlib.sha256(main_db.read_bytes()).hexdigest()
+    backup_sha_before = hashlib.sha256(backup_db.read_bytes()).hexdigest() if backup_db.exists() else None
+
+    temp_db = tmp_path / "cohort6_replay_temp.sqlite3"
+    shutil.copy2(source_db, temp_db)
+
+    # Verify initial state in temporary DB copy
+    conn = sqlite3.connect(f"file:{temp_db}?mode=ro", uri=True)
+    init_dv_count = conn.execute("SELECT count(*) FROM cohort4_drain_verifications").fetchone()[0]
+    c6_obs_count = conn.execute(
+        "SELECT count(*) FROM observations WHERE cohort_label='cohort_4_live_websocket' AND started_at >= 1793729400 AND started_at <= 1793761200"
+    ).fetchone()[0]
+    conn.close()
+    assert init_dv_count == 0
+    assert c6_obs_count == 42
+
+    # Load all 24 saved live withdraw_*.json files
+    saved_files = sorted((ROOT_DIR / "data" / "tx_audit" / "cohort4").glob("pool_*/withdraw_*.json"))
+    assert len(saved_files) == 24
+
+    tx_by_sig: dict[str, dict] = {}
+    for jf in saved_files:
+        sig = jf.stem.removeprefix("withdraw_")
+        tx_by_sig[sig] = json.loads(jf.read_text(encoding="utf-8"))
+    assert len(tx_by_sig) == 24
+
+    summary_file = tmp_path / "cohort6_session_summary.json"
+    replay_audit_dir = tmp_path / "replay_tx_audit"
+    replay_csv = tmp_path / "replay_drain_verification.csv"
+    replay_discovery_dir = tmp_path / "replay_discovery"
+
+    collector = Cohort4Collector(
+        db_path=temp_db,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=offline_replay_only",
+        start_utc="2026-11-03T18:10:00Z",
+        end_utc="2026-11-04T03:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=replay_audit_dir,
+        drain_csv_path=replay_csv,
+        discovery_output_dir=replay_discovery_dir,
+    )
+    collector.fetch_transaction = lambda s: tx_by_sig[s]
+
+    # Replay all 24 signatures through process_live_withdraw_event (resolving pool_creator via COALESCE)
+    records = []
+    for sig in tx_by_sig:
+        rec = collector.process_live_withdraw_event(signature=sig)
+        assert rec is not None, f"Expected non-None verification record for {sig}"
+        records.append(rec)
+
+    assert len(records) == 24
+    assert collector.rpc_backfill_events_count == 0
+    assert collector.withdraw_received == 24
+    assert collector.withdraw_fetched == 24
+    assert collector.withdraw_fetch_failed == 0
+    assert collector.withdraw_matched == 24
+    assert collector.withdraw_unmatched == 0
+    assert collector.withdraw_db_recorded == 24
+    assert collector.withdraw_db_error == 0
+
+    # Verify rows in cohort4_drain_verifications in temporary DB
+    conn = sqlite3.connect(f"file:{temp_db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    dv_rows = conn.execute("SELECT * FROM cohort4_drain_verifications ORDER BY observation_id, id").fetchall()
+    assert len(dv_rows) == 24
+    for r in dv_rows:
+        assert r["pool_creator"] is not None and len(str(r["pool_creator"]).strip()) > 0
+        assert r["instruction_name"] == "Withdraw"
+
+    # Check post-baseline POOL_RESERVE_DROP_90 == POSITIVE pools (15 pools with 18 files)
+    drop90_verif = conn.execute(
+        """
+        SELECT dv.observation_id, COUNT(*) AS tx_cnt, MAX(dv.criterion_b_passed) AS any_crit_b
+        FROM cohort4_drain_verifications dv
+        JOIN label_results lr ON lr.observation_id = dv.observation_id
+        WHERE lr.label = 'POOL_RESERVE_DROP_90' AND lr.outcome = 'POSITIVE'
+        GROUP BY dv.observation_id
+        ORDER BY dv.observation_id
+        """
+    ).fetchall()
+    conn.close()
+
+    assert len(drop90_verif) == 15
+    assert sum(r["tx_cnt"] for r in drop90_verif) == 18
+    assert [r["observation_id"] for r in drop90_verif] == [
+        174, 177, 179, 182, 184, 186, 190, 194, 195, 198, 203, 205, 208, 212, 213
+    ]
+    assert all(r["any_crit_b"] == 1 for r in drop90_verif)
+
+    # Verify session summary counters
+    collector._update_session_summary()
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary["cohort"] == "cohort_6"
+    assert summary["admitted_pools_count"] == 42
+    assert summary["incomplete_snapshots_count"] == 5
+    assert summary["rpc_backfill_events_count"] == 0
+    assert summary["withdraw_received"] == 24
+    assert summary["fetched"] == 24
+    assert summary["fetch_failed"] == 0
+    assert summary["matched"] == 24
+    assert summary["unmatched"] == 0
+    assert summary["db_recorded"] == 24
+    assert summary["db_error"] == 0
+    assert summary["drain_verifications_count"] == 24
+
+    # Verify main DB and backup DB were never opened for writing or modified
+    assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
+    if backup_sha_before is not None:
+        assert hashlib.sha256(backup_db.read_bytes()).hexdigest() == backup_sha_before
