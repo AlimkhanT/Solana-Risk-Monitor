@@ -95,8 +95,24 @@ class Cohort4Collector:
         max_consecutive_reconnect_failures: int = 5,
         wait_for_window: bool = False,
         cohort: str | None = None,
+        shakedown: bool = False,
     ):
-        self.db_path = db_path
+        self.db_path = Path(db_path)
+        self.shakedown = bool(shakedown)
+        default_prod_db = (ROOT_DIR / "data" / "monitor.sqlite3").resolve()
+        backup_cohort6_db = (ROOT_DIR / "data" / "monitor_cohort6_final_backup.sqlite3").resolve()
+        data_root_dir = (ROOT_DIR / "data").resolve()
+
+        if self.shakedown:
+            resolved_db = self.db_path.resolve()
+            if (
+                resolved_db in (default_prod_db, backup_cohort6_db)
+                or resolved_db.parent == data_root_dir
+            ):
+                raise RuntimeError(
+                    f"Shakedown mode strictly forbids using production or data/ directory database: {self.db_path}"
+                )
+
         self.rpc_url = rpc_url
         self.start_utc = parse_iso_utc(start_utc)
         self.end_utc = parse_iso_utc(end_utc)
@@ -107,24 +123,46 @@ class Cohort4Collector:
         self.pool_ceiling = pool_ceiling
         self.max_consecutive_reconnect_failures = max_consecutive_reconnect_failures
         self.wait_for_window = bool(wait_for_window)
-        self.session_summary_path = Path(
-            session_summary_path
-            or summary_path
-            or ROOT_DIR / "data" / "cohort6_session_summary.json"
-        )
-        if cohort and str(cohort).strip():
-            self.cohort = str(cohort).strip()
-        else:
-            m = re.search(r"cohort[_-]?(\d+)", self.session_summary_path.name, flags=re.IGNORECASE)
-            self.cohort = f"cohort_{m.group(1)}" if m else "cohort_6"
 
-        self.drain_csv_path = (
-            drain_csv_path
-            or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
-        )
+        if self.shakedown:
+            self.session_summary_path = Path(
+                session_summary_path
+                or summary_path
+                or (self.db_path.parent / "shakedown_session_summary.json")
+            )
+            if self.session_summary_path.resolve().parent == data_root_dir:
+                raise RuntimeError(
+                    f"Shakedown mode strictly forbids writing session summary into data/: {self.session_summary_path}"
+                )
+            self.cohort = "shakedown_non_cohort"
+            self.drain_csv_path = Path(
+                drain_csv_path
+                or (self.db_path.parent / "shakedown_drain_verification.csv")
+            )
+            self.audit_cohort4_dir = Path(
+                audit_cohort4_dir
+                or (self.db_path.parent / "shakedown_tx_audit")
+            )
+        else:
+            self.session_summary_path = Path(
+                session_summary_path
+                or summary_path
+                or ROOT_DIR / "data" / "cohort6_session_summary.json"
+            )
+            if cohort and str(cohort).strip():
+                self.cohort = str(cohort).strip()
+            else:
+                m = re.search(r"cohort[_-]?(\d+)", self.session_summary_path.name, flags=re.IGNORECASE)
+                self.cohort = f"cohort_{m.group(1)}" if m else "cohort_6"
+
+            self.drain_csv_path = (
+                drain_csv_path
+                or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
+            )
+            self.audit_cohort4_dir = audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
+
         self.raw_dir = self.db_path.parent / "raw"
         self.raw_dir.mkdir(parents=True, exist_ok=True)
-        self.audit_cohort4_dir = audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
         self.audit_cohort4_dir.mkdir(parents=True, exist_ok=True)
 
         self._stop_requested = threading.Event()
@@ -174,9 +212,10 @@ class Cohort4Collector:
         ).fetchone()[0]
         conn.close()
 
-        default_prod_db = (ROOT_DIR / "data" / "monitor.sqlite3").resolve()
         if discovery_output_dir is not None:
             resolved_discovery_dir = discovery_output_dir
+        elif self.shakedown:
+            resolved_discovery_dir = self.db_path.parent / "shakedown_discovery"
         elif self.db_path.resolve() == default_prod_db:
             resolved_discovery_dir = ROOT_DIR / "data_test" / "discovery"
         else:
@@ -275,12 +314,16 @@ class Cohort4Collector:
     ) -> None:
         """Verify that current execution time is within the authorized window.
 
-        Enforces:
+        In --shakedown mode, protocol window enforcement is not applied.
+        Otherwise enforces:
         - Without wait_for_window: must not be before start_utc.
         - With wait_for_window: if now < start_utc, must not be earlier than start_utc - 6 hours.
         - Launch time (session_start_utc) must be <= start_utc + 5 minutes (dynamic start tolerance).
         - Must not be after end_utc.
         """
+        if self.shakedown:
+            return
+
         if now is None:
             now = datetime.now(timezone.utc)
         else:
@@ -316,15 +359,12 @@ class Cohort4Collector:
             )
 
     def format_waiting_heartbeat(self, now: datetime | str | None = None) -> str:
-        """Format standby countdown heartbeat line while waiting for start_utc."""
+        """Format unambiguous T-HH:MM:SS standby countdown heartbeat line while waiting for start_utc."""
         now_dt = parse_iso_utc(now) if now is not None else datetime.now(timezone.utc)
         remaining_sec = max(0, int((self.start_utc - now_dt).total_seconds()))
         hours, rem = divmod(remaining_sec, 3600)
         minutes, seconds = divmod(rem, 60)
-        if hours > 0:
-            countdown = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-        else:
-            countdown = f"{minutes:02d}:{seconds:02d}"
+        countdown = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
         return f"Waiting for authorized window (T-{countdown})"
 
     def wait_until_window_start(
@@ -695,12 +735,21 @@ class Cohort4Collector:
         start_ts = self.start_utc.timestamp()
         end_ts = self.end_utc.timestamp()
 
-        cohort4_obs = cur.execute(
-            "SELECT id, pool, pool_creator, started_at, baseline_raw, failed_start FROM observations "
-            "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
-            (start_ts, end_ts),
-        ).fetchall()
+        if self.shakedown:
+            cohort4_obs = cur.execute(
+                "SELECT id, pool, pool_creator, started_at, baseline_raw, failed_start FROM observations "
+                "WHERE cohort_label = 'cohort_4_live_websocket'"
+            ).fetchall()
+        else:
+            cohort4_obs = cur.execute(
+                "SELECT id, pool, pool_creator, started_at, baseline_raw, failed_start FROM observations "
+                "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                (start_ts, end_ts),
+            ).fetchall()
         admitted_count = len(cohort4_obs)
+        pools_with_creator_count = sum(
+            1 for obs in cohort4_obs if obs["pool_creator"] and str(obs["pool_creator"]).strip()
+        )
 
         # Count incomplete snapshots
         incomplete_count = 0
@@ -733,18 +782,25 @@ class Cohort4Collector:
 
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
         if "cohort4_drain_verifications" in tables:
-            drain_rows = cur.execute(
-                "SELECT count(*), sum(dv.criterion_b_passed) FROM cohort4_drain_verifications dv "
-                "JOIN observations o ON o.id = dv.observation_id "
-                "WHERE o.cohort_label = 'cohort_4_live_websocket' "
-                "AND o.started_at >= ? AND o.started_at <= ? "
-                "AND COALESCE(o.failed_start, 0) = 0 "
-                "AND NOT EXISTS ("
-                "    SELECT 1 FROM label_results lr "
-                "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
-                ")",
-                (start_ts, end_ts),
-            ).fetchone()
+            if self.shakedown:
+                drain_rows = cur.execute(
+                    "SELECT count(*), sum(dv.criterion_b_passed) FROM cohort4_drain_verifications dv "
+                    "JOIN observations o ON o.id = dv.observation_id "
+                    "WHERE o.cohort_label = 'cohort_4_live_websocket'"
+                ).fetchone()
+            else:
+                drain_rows = cur.execute(
+                    "SELECT count(*), sum(dv.criterion_b_passed) FROM cohort4_drain_verifications dv "
+                    "JOIN observations o ON o.id = dv.observation_id "
+                    "WHERE o.cohort_label = 'cohort_4_live_websocket' "
+                    "AND o.started_at >= ? AND o.started_at <= ? "
+                    "AND COALESCE(o.failed_start, 0) = 0 "
+                    "AND NOT EXISTS ("
+                    "    SELECT 1 FROM label_results lr "
+                    "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
+                    ")",
+                    (start_ts, end_ts),
+                ).fetchone()
             drain_verifications_count = drain_rows[0] or 0
             if drain_verifications_count == 0:
                 criterion_b_passed_count = "NOT_MEASURED"
@@ -784,6 +840,7 @@ class Cohort4Collector:
 
         summary_data = {
             "cohort": self.cohort,
+            "shakedown": self.shakedown,
             "protocol_file": "docs/cohort4_protocol.md",
             "intake_mode": "LIVE_WEBSOCKET_ONLY",
             "start_utc": self.start_utc.isoformat(),
@@ -791,6 +848,7 @@ class Cohort4Collector:
             "session_start_utc": self.session_start_utc,
             "session_end_utc": self.session_end_utc,
             "admitted_pools_count": admitted_count,
+            "pools_with_creator_count": pools_with_creator_count,
             "rejected_pools_count": rejected_count,
             "excluded_pools_count": excluded_count,
             "incomplete_snapshots_count": incomplete_count,
@@ -821,6 +879,63 @@ class Cohort4Collector:
         self.session_summary_path.parent.mkdir(parents=True, exist_ok=True)
         with self.session_summary_path.open("w", encoding="utf-8") as f:
             json.dump(summary_data, f, indent=2)
+
+    def get_shakedown_report(self) -> dict[str, Any]:
+        """Collect operational metrics for a non-cohort --shakedown verification run."""
+        conn = db.connect(self.db_path)
+        cur = conn.cursor()
+        admitted_pools_count = cur.execute(
+            "SELECT count(*) FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+        ).fetchone()[0]
+        pools_with_creator_count = cur.execute(
+            "SELECT count(*) FROM observations "
+            "WHERE cohort_label = 'cohort_4_live_websocket' "
+            "AND pool_creator IS NOT NULL AND TRIM(pool_creator) != ''"
+        ).fetchone()[0]
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        if "cohort4_drain_verifications" in tables:
+            drain_verifications_count = cur.execute(
+                "SELECT count(*) FROM cohort4_drain_verifications"
+            ).fetchone()[0]
+        else:
+            drain_verifications_count = 0
+        conn.close()
+
+        return {
+            "cohort": self.cohort,
+            "shakedown": self.shakedown,
+            "db_path": str(self.db_path),
+            "admitted_pools_count": admitted_pools_count,
+            "pools_with_creator_count": pools_with_creator_count,
+            "withdraw_received": self.withdraw_received,
+            "withdraw_fetched": self.withdraw_fetched,
+            "withdraw_fetch_failed": self.withdraw_fetch_failed,
+            "withdraw_matched": self.withdraw_matched,
+            "withdraw_unmatched": self.withdraw_unmatched,
+            "withdraw_db_recorded": self.withdraw_db_recorded,
+            "withdraw_db_error": self.withdraw_db_error,
+            "drain_verifications_count": drain_verifications_count,
+        }
+
+    def format_shakedown_report(self) -> str:
+        """Format final operational verification report for --shakedown mode."""
+        rep = self.get_shakedown_report()
+        lines = [
+            "=" * 70,
+            "SHAKEDOWN FULL-PATH VERIFICATION REPORT (NON-COHORT / ISOLATED DB)",
+            "=" * 70,
+            f"Mode:                     {rep['cohort']} (protocol window not applied)",
+            f"Isolated DB:              {rep['db_path']}",
+            f"Admitted Pools:           {rep['admitted_pools_count']}",
+            f"Pools with pool_creator:  {rep['pools_with_creator_count']}",
+            f"Withdraw Received:        {rep['withdraw_received']}",
+            f"Withdraw Fetched:         {rep['withdraw_fetched']} (fetch_failed: {rep['withdraw_fetch_failed']})",
+            f"Withdraw Matched:         {rep['withdraw_matched']} (unmatched: {rep['withdraw_unmatched']})",
+            f"Withdraw DB Recorded:     {rep['withdraw_db_recorded']} (cohort4_drain_verifications rows: {rep['drain_verifications_count']})",
+            f"Withdraw DB Errors:       {rep['withdraw_db_error']}",
+            "=" * 70,
+        ]
+        return "\n".join(lines)
 
     def run_discovery_thread(self):
         """Run WebSocket discovery loop in background thread."""
@@ -1356,8 +1471,8 @@ class Cohort4Collector:
                     # until all admitted pools finish their 60-minute monitoring horizons.
                     self.discovery_probe.intake_closed = True
 
-                # Do not admit anything before start_utc
-                if now_dt < self.start_utc:
+                # Do not admit anything before start_utc (unless in shakedown mode where protocol window does not apply)
+                if not self.shakedown and now_dt < self.start_utc:
                     sleep_func(5.0)
                     continue
 
@@ -1383,11 +1498,16 @@ class Cohort4Collector:
                 end_ts = self.end_utc.timestamp()
 
                 # Check current admitted count for active session window
-                cohort4_admitted_count = conn.execute(
-                    "SELECT count(*) FROM observations "
-                    "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
-                    (start_ts, end_ts),
-                ).fetchone()[0]
+                if self.shakedown:
+                    cohort4_admitted_count = conn.execute(
+                        "SELECT count(*) FROM observations WHERE cohort_label = 'cohort_4_live_websocket'"
+                    ).fetchone()[0]
+                else:
+                    cohort4_admitted_count = conn.execute(
+                        "SELECT count(*) FROM observations "
+                        "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                        (start_ts, end_ts),
+                    ).fetchone()[0]
 
                 # Watch queue pacing: check closed windows and admit pending pools if under ceiling
                 # Note: after end_utc, intake is closed (no new pools admitted).
@@ -1462,11 +1582,17 @@ class Cohort4Collector:
                     print(f"[COHORT 4 ERROR] Observation step failed: {e}")
 
                 # Check for completed horizons & evaluate labels & save drain artifacts
-                cohort4_obs = conn.execute(
-                    "SELECT id, pool, pool_creator, started_at, horizon_s, baseline_raw FROM observations "
-                    "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
-                    (start_ts, end_ts),
-                ).fetchall()
+                if self.shakedown:
+                    cohort4_obs = conn.execute(
+                        "SELECT id, pool, pool_creator, started_at, horizon_s, baseline_raw FROM observations "
+                        "WHERE cohort_label = 'cohort_4_live_websocket'"
+                    ).fetchall()
+                else:
+                    cohort4_obs = conn.execute(
+                        "SELECT id, pool, pool_creator, started_at, horizon_s, baseline_raw FROM observations "
+                        "WHERE cohort_label = 'cohort_4_live_websocket' AND started_at >= ? AND started_at <= ?",
+                        (start_ts, end_ts),
+                    ).fetchall()
                 evaluated_cohort4 = 0
 
                 for obs in cohort4_obs:
@@ -1500,6 +1626,15 @@ class Cohort4Collector:
 
                 # Check for session completion if window end_utc has arrived
                 if is_after_window:
+                    if self.shakedown:
+                        self.discovery_probe._stop_requested = True
+                        print(
+                            f"\n[SHAKEDOWN] Shakedown duration completed at {now_dt.isoformat()} "
+                            f"({len(cohort4_obs)} admitted pools)."
+                        )
+                        self.status = "COMPLETED"
+                        conn.close()
+                        break
                     all_evaluated = len(cohort4_obs) > 0 and (evaluated_cohort4 >= len(cohort4_obs))
                     max_cutoff_dt = self.end_utc + timedelta(minutes=65)
                     if all_evaluated or now_dt >= max_cutoff_dt or len(cohort4_obs) == 0:
@@ -1546,16 +1681,20 @@ class Cohort4Collector:
                 self.status = "QUARANTINE"
             self._update_session_summary()
             http_client.close()
+            if self.shakedown:
+                print(self.format_shakedown_report(), flush=True)
             print(f"[COHORT 4] Collector stopped at {self.session_end_utc} with status {self.status}.")
 
 
 def main():
     _load_env_file()
-    parser = argparse.ArgumentParser(description="Cohort 4/6 Live WebSocket Collector")
+    parser = argparse.ArgumentParser(description="Cohort 4/6/7 Live WebSocket Collector")
     parser.add_argument("--db", type=Path, default=None, help="Path to SQLite database (default: data/monitor.sqlite3)")
     parser.add_argument("--rpc-url", default=os.environ.get("HELIUS_RPC_URL"))
     parser.add_argument("--preflight", action="store_true", help="Run WebSocket and SSL preflight check without data intake")
     parser.add_argument("--smoke-withdraw", action="store_true", help="Run live smoke test for Stream A Withdraw capture (isolated from production DB)")
+    parser.add_argument("--shakedown", action="store_true", help="Run live full-path shakedown on an isolated temporary DB (protocol window not applied, not counted as a cohort)")
+    parser.add_argument("--shakedown-duration", type=int, default=900, help="Duration in seconds for --shakedown mode (default: 900)")
     parser.add_argument("--start-utc", default="2026-11-03T18:10:00Z", help="Authorized intake window start ISO UTC (default: 2026-11-03T18:10:00Z)")
     parser.add_argument("--end-utc", default="2026-11-04T03:00:00Z", help="Authorized intake window end ISO UTC (default: 2026-11-04T03:00:00Z)")
     parser.add_argument("--wait-for-window", action="store_true", help="Wait up to 6 hours before start-utc and start automatically when start-utc arrives")
@@ -1613,6 +1752,51 @@ def main():
         res = smoke_collector.run_smoke_withdraw(timeout_seconds=900.0)
         smoke_ok = bool(res is not None and res.get("smoke_ok") is True)
         sys.exit(0 if smoke_ok else 1)
+
+    if args.shakedown:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="cohort_shakedown_"))
+        shakedown_db = args.db if args.db is not None else (tmp_dir / "shakedown_monitor.sqlite3")
+        base_dt = parse_iso_utc(args.now_utc) if args.now_utc else datetime.now(timezone.utc)
+        shakedown_start = base_dt - timedelta(minutes=5)
+        shakedown_end = base_dt + timedelta(seconds=max(1, args.shakedown_duration))
+        try:
+            shakedown_collector = Cohort4Collector(
+                db_path=shakedown_db,
+                rpc_url=args.rpc_url,
+                start_utc=shakedown_start,
+                end_utc=shakedown_end,
+                target_batch=args.target_batch,
+                pool_ceiling=args.pool_ceiling,
+                session_summary_path=tmp_dir / "shakedown_session_summary.json",
+                drain_csv_path=tmp_dir / "shakedown_drain_verification.csv",
+                audit_cohort4_dir=tmp_dir / "shakedown_tx_audit",
+                discovery_output_dir=tmp_dir / "shakedown_discovery",
+                shakedown=True,
+            )
+        except Exception as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
+
+        def shakedown_sig_handler(sig, frame):
+            shakedown_collector._stop_requested.set()
+            shakedown_collector.discovery_probe._stop_requested = True
+
+        signal.signal(signal.SIGINT, shakedown_sig_handler)
+        signal.signal(signal.SIGTERM, shakedown_sig_handler)
+
+        if args.now_utc is not None:
+            elapsed = [0.0]
+
+            def _sim_now():
+                return base_dt + timedelta(seconds=elapsed[0])
+
+            def _sim_sleep(sec: float):
+                elapsed[0] += sec
+
+            shakedown_collector.run(now_func=_sim_now, sleep_func=_sim_sleep)
+        else:
+            shakedown_collector.run()
+        sys.exit(0)
 
     db_path = args.db if args.db is not None else Path("data/monitor.sqlite3")
 
