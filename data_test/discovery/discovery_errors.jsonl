@@ -67,3 +67,55 @@
 {"utc_time": "2026-10-29T02:36:20.546053+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #13, backoff 30.0s)", "downtime_s": 490.41}
 {"utc_time": "2026-10-29T02:37:13.835116+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #14, backoff 30.0s)", "downtime_s": 543.7}
 {"utc_time": "2026-10-29T02:37:44.346512+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 574.21s", "downtime_s": 574.21}
+{"utc_time": "2026-11-03T18:40:55.462021+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.47s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T18:40:59.014492+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.55s", "downtime_s": 3.55}
+{"utc_time": "2026-11-03T18:50:45.015644+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.13s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T18:50:47.671509+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.66s", "downtime_s": 2.66}
+{"utc_time": "2026-11-03T18:56:52.333879+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.18s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T18:56:55.012467+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.68s", "downtime_s": 2.68}
+{"utc_time": "2026-11-03T19:28:51.412683+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.21s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T19:28:54.334182+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.92s", "downtime_s": 2.92}
+{"utc_time": "2026-11-03T19:48:16.651311+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.3s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T19:48:19.472366+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.82s", "downtime_s": 2.82}
+{"utc_time": "2026-11-03T20:19:29.681755+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.11s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T20:19:32.314615+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.63s", "downtime_s": 2.63}
+{"utc_time": "2026-11-03T21:00:01.951850+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.04s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T21:00:04.496352+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.54s", "downtime_s": 2.54}
+{"utc_time": "2026-11-03T21:19:13.893277+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T21:19:16.451672+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.56s", "downtime_s": 2.56}
+{"utc_time": "2026-11-03T21:31:31.073490+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.23s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T21:31:34.238228+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.16s", "downtime_s": 3.16}
+{"utc_time": "2026-11-03T21:43:07.565055+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.39s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T21:43:10.539376+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.97s", "downtime_s": 2.97}
+{"utc_time": "2026-11-03T22:00:29.846047+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.01s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:00:32.394043+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.55s", "downtime_s": 2.55}
+{"utc_time": "2026-11-03T22:13:32.143620+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.35s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:13:35.187180+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.04s", "downtime_s": 3.04}
+{"utc_time": "2026-11-03T22:26:28.718414+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.03s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:26:31.302719+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.58s", "downtime_s": 2.58}
+{"utc_time": "2026-11-03T22:30:29.430500+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.32s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:30:32.297564+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.87s", "downtime_s": 2.87}
+{"utc_time": "2026-11-03T22:34:21.067377+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.02s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:34:24.080943+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.01s", "downtime_s": 3.01}
+{"utc_time": "2026-11-03T22:37:42.833713+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.36s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:37:45.779802+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.95s", "downtime_s": 2.95}
+{"utc_time": "2026-11-03T22:38:38.534299+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.27s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:38:41.354984+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.82s", "downtime_s": 2.82}
+{"utc_time": "2026-11-03T22:52:25.012159+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.38s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T22:52:27.912196+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.90s", "downtime_s": 2.9}
+{"utc_time": "2026-11-03T23:53:05.082131+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.14s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-03T23:53:08.076387+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.99s", "downtime_s": 2.99}
+{"utc_time": "2026-11-04T00:15:55.202571+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.2s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T00:15:58.575712+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.37s", "downtime_s": 3.37}
+{"utc_time": "2026-11-04T00:26:26.580399+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.29s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T00:26:29.458103+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.88s", "downtime_s": 2.88}
+{"utc_time": "2026-11-04T01:14:24.893407+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.2s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T01:14:27.735340+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.84s", "downtime_s": 2.84}
+{"utc_time": "2026-11-04T01:43:47.663459+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.32s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T01:43:51.164252+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.50s", "downtime_s": 3.5}
+{"utc_time": "2026-11-04T02:34:22.668837+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.41s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T02:34:25.693220+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.02s", "downtime_s": 3.02}
+{"utc_time": "2026-11-04T02:41:34.371894+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.02s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T02:41:36.927632+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.56s", "downtime_s": 2.56}
+{"utc_time": "2026-11-04T02:56:00.123600+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.32s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-04T02:56:03.126549+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.00s", "downtime_s": 3.0}

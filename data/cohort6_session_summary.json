@@ -1,0 +1,28 @@
+{
+  "cohort": "cohort_4",
+  "protocol_file": "docs/cohort4_protocol.md",
+  "intake_mode": "LIVE_WEBSOCKET_ONLY",
+  "start_utc": "2026-11-03T18:10:00+00:00",
+  "end_utc": "2026-11-04T03:00:00+00:00",
+  "session_start_utc": "2026-11-03T18:10:11.843747+00:00",
+  "session_end_utc": "2026-11-04T03:57:48.831354+00:00",
+  "admitted_pools_count": 42,
+  "rejected_pools_count": 13,
+  "excluded_pools_count": 0,
+  "incomplete_snapshots_count": 5,
+  "rpc_backfill_events_count": 0,
+  "drain_verifications_count": 0,
+  "criterion_b_passed_count": "NOT_MEASURED",
+  "target_batch": 50,
+  "pool_ceiling": null,
+  "status": "COMPLETED",
+  "websocket_telemetry": {
+    "ws_connections_count": 27,
+    "reconnect_count": 26,
+    "connection_drops": 26,
+    "total_downtime_seconds": 75.4,
+    "unobserved_gaps_count": 26,
+    "estimated_missed_events": 0,
+    "cpmm_other_notifications_count": 691641
+  }
+}
