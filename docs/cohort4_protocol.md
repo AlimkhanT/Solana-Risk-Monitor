@@ -509,23 +509,60 @@ Adopted and frozen **prior to any Cohort 7 data collection** and strictly **inde
 3. **Unambiguous Standby Countdown Format (`--wait-for-window`)**:
    - In `--wait-for-window` mode, the standby countdown heartbeat is formatted unconditionally as `Waiting for authorized window (T-HH:MM:SS)` (e.g., `Waiting for authorized window (T-00:09:48)`).
 
-4. **Cohort 7 Authorized Intake Window (`TBD_PENDING_OPERATOR_CONFIRMATION`)**:
-   - **`start_utc`**: `TBD_PENDING_OPERATOR_CONFIRMATION`
-   - **`end_utc`**: `TBD_PENDING_OPERATOR_CONFIRMATION`
-   - **`start tolerance`**: `start_utc + 5 minutes`
-   - The exact UTC timestamps for Cohort 7 will be substituted into this protocol and CLI defaults only after explicit confirmation by the operator prior to launching Cohort 7.
+4. **Cohort 7 Authorized Intake Window (Substituted Under §18 Amendment 9)**:
+   - **`start_utc`**: `2026-11-05T18:10:00Z` (`23:10 +05`)
+   - **`end_utc`**: `2026-11-06T04:00:00Z` (`09:00 +05`, `9h50m` intake window)
+   - **`start tolerance`**: `start_utc + 5 minutes` (`2026-11-05T18:15:00Z`)
+
+---
+
+## 18. AMENDMENT 9 (2026-11-05, PRE-COHORT 7 REGISTRATION: AUTHORIZED COHORT 7 WINDOW, BOUNDED `getTransaction` `null` RETRY & MODIFIED MODULES)
+
+Adopted and frozen **prior to any Cohort 7 data collection** (`2026-11-05`, prior to `17:30:00Z` deadline):
+
+1. **Pre-Cohort Isolated `--shakedown` Verification Result**:
+   - Executed on an isolated temporary SQLite database and temporary artifact directory (`cohort = "shakedown_non_cohort"`, zero writes to `data/monitor.sqlite3`):
+     - `status = PASSED`, `stop_reason = min_drains_reached`, `elapsed_minutes = 76.01`
+     - `admitted_pools_count = 4`, `pools_with_creator_count = 4` (`100%`)
+     - `withdraw_received = 333`, `withdraw_fetched = 207`, `withdraw_fetch_failed = 126` (`result = null` on immediate `getTransaction(commitment="confirmed")` due to sub-second RPC indexing lag)
+     - `withdraw_matched = 1`, `withdraw_db_recorded = 1`, `drain_verifications_count = 1` (`Criterion B = True`), `withdraw_db_error = 0`.
+
+2. **Minimal Bounded `getTransaction` Retry for `null`/`None` on Live `Withdraw` Events**:
+   - In `Cohort4Collector.process_live_withdraw_event`, after the single-use live permit is verified (`record_live_event(sig)` -> `record_rpc_call("getTransaction", sig)`), if the initial `fetch_transaction(sig)` returns `null`/`None` (`tx_resp is None` or `tx_resp.get("result") is None` with `tx_resp.get("error") is None`), the collector performs **at most 2 retries** for that same authorized live signature with pauses of **`1.0s`** and **`2.0s`**.
+   - **Strict Scope (`null`/`None` Only — Never RPC Errors)**:
+     - Retries apply **exclusively** when `getTransaction` returns `null`/`None`.
+     - If `getTransaction` returns a JSON-RPC `error` (`tx_resp.get("error") is not None`), **zero retries** are performed and the event is immediately counted in `withdraw_fetch_failed` (`reason="rpc_error"`).
+     - `rpc_backfill_events_count` remains strictly `0` (retrying an already-permitted live WebSocket signature after 1s/2s indexing delay does not poll historical signatures).
+   - **Session Summary Telemetry Counters**:
+     - `withdraw_fetch_retried`: number of live `Withdraw` events whose initial `getTransaction` returned `null`/`None` and triggered bounded retry.
+     - `withdraw_fetch_recovered`: number of retried live `Withdraw` events that returned a valid non-null transaction on the 1st or 2nd retry.
+
+3. **Cohort 7 Authorized Intake Window & Threshold Invariance**:
+   - **`start_utc`**: `2026-11-05T18:10:00Z` (`23:10 +05`, epoch `1793902200`)
+   - **`end_utc`**: `2026-11-06T04:00:00Z` (`09:00 +05`, `9h50m` intake window, epoch `1793937600`)
+   - **`start tolerance`**: `start_utc + 5 minutes` (`2026-11-05T18:15:00Z`)
+   - **Intake Cut-off & Horizon Completion**: At `2026-11-06T04:00:00Z`, new pool admission intake closes (`intake_closed = True`), while Stream A and active observation steps continue until all admitted pools complete their full 60-minute monitoring horizons (`horizon_s = 3600`).
+   - **Unchanged Verification & Decision Thresholds**:
+     - **`unverified_ratio <= 10.0%`** (`k_unverified / k_post_baseline <= 0.10`) is **preserved without change**.
+     - All rules of Amendment 4, Amendment 5, and Amendment 8 ($N_{\min} = 30$, Option 4B post-baseline verification scope, primary metric $p_4 = k_B / N_7$, replication bounds $[45.0\%, 85.0\%]$, conformity thresholds, `--wait-for-window` up to 6 hours prior to `start_utc`, and zero-backfill enforcement) remain **completely unchanged**.
+
+4. **Modified Files & Modules (Amendment 9 Instrumentation)**:
+   - `scripts/run_cohort4_collector.py` (`Cohort4Collector.__init__`, `_is_null_get_transaction_response`, `process_live_withdraw_event`, `_update_session_summary`, `get_shakedown_report`, `main`): adds bounded retry (up to 2 retries with `1.0s` and `2.0s` pauses strictly on `null`/`None` responses, excluding RPC errors), tracks and exports `withdraw_fetch_retried` and `withdraw_fetch_recovered` in session summary JSON and shakedown report, and defaults summary path to `data/cohort7_session_summary.json` (`cohort = "cohort_7"`) for Cohort 7 windows (`start_utc >= 2026-11-05T00:00:00Z`).
+   - `tests/test_cohort4_collector.py` (`test_withdraw_fetch_null_retry_and_recovery_counters`): mock unit tests verifying recovery on 1st retry, recovery on 2nd retry, failure after 2nd retry, zero retries on immediate success, zero retries on RPC error, and session summary export of `withdraw_fetch_retried` and `withdraw_fetch_recovered`.
+   - `docs/cohort4_protocol.md` (§17.4, §18 Amendment 9, `PRE_REGISTRATION_STATUS`): registers Cohort 7 window (`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`), start tolerance (`+5 minutes`), unchanged `10.0%` unverified threshold, and modified modules list.
 
 ---
 
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7 & 8 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8 & 9 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
 - Cohort 6 Amendment 5 Window (`2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z`): MISSED_DURING_SMOKE_DIAGNOSTICS (0 runs, 0 observations with `started_at >= 1793729400`, `cohort6_session_summary.json` not created).
 - Cohort 6 session completed (`2026-11-03T18:10:11Z` .. `2026-11-04T03:57:48Z`, N6=42, k_post_baseline=17, k_early_rug=5, k_drained=22, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`drain_verifications_count=0`, `k_B=NOT_MEASURED` due to `observations.pool_creator IS NULL` -> 24 `IntegrityError` after saving 24 live `withdraw_*.json` files; post-hoc **EXPLORATORY** audit on saved live files only: `k_B=15/15` verified, `unverified=2/17` [11.76%]; see §16 Amendment 7).
-- Cohort 7 Authorized Window: `TBD_PENDING_OPERATOR_CONFIRMATION` (pre-registered under §17 Amendment 8; `unverified_ratio <= 10.0%` preserved; isolated non-cohort `--shakedown` mode authorized).
+- Non-Cohort Shakedown (`2026-11-04T20:38:28Z` .. `2026-11-04T21:54:30Z`, isolated tmp DB): **PASSED** (`admitted=4`, `pools_with_creator=4`, `withdraw_matched=1`, `withdraw_db_recorded=1`, `drain_verifications_count=1`, `withdraw_db_error=0`).
+- Cohort 7 Authorized Window: **`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-05T18:15:00Z`; pre-registered under §17 Amendment 8 & §18 Amendment 9; `unverified_ratio <= 10.0%` preserved; bounded `getTransaction` `null` retry enabled).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
@@ -538,4 +575,3 @@ Adopted and frozen **prior to any Cohort 7 data collection** and strictly **inde
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
-
