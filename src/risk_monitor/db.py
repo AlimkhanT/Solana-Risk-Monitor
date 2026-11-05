@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
+import threading
 
 SCHEMA_VERSION = 10
+_MIGRATE_LOCK = threading.RLock()
 
 PILOT_QUOTES_DDL = """
 CREATE TABLE IF NOT EXISTS pilot_quotes(
@@ -390,13 +392,23 @@ def migrate(c):
 
 
 def connect(path):
-    if str(path) != ":memory:":
+    is_mem = str(path) == ":memory:"
+    if not is_mem:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(path))
+    c = sqlite3.connect(str(path), timeout=30.0)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA busy_timeout=30000")
     c.execute("PRAGMA foreign_keys=ON")
-    c.executescript(SCHEMA)
-    migrate(c)
+    with _MIGRATE_LOCK:
+        if not is_mem:
+            c.execute("PRAGMA journal_mode=WAL")
+        user_ver = c.execute("PRAGMA user_version").fetchone()[0]
+        has_dv = c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cohort4_drain_verifications'"
+        ).fetchone()
+        if user_ver != SCHEMA_VERSION or not has_dv:
+            c.executescript(SCHEMA)
+            migrate(c)
     return c
 
 

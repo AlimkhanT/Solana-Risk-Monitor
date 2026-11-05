@@ -4272,5 +4272,145 @@ def test_ws_intake_not_blocked_during_withdraw_retry_sleep(tmp_path: Path, monke
     assert summary["withdraw_fetch_recovered"] == 1
     assert summary["withdraw_retry_sleep_seconds"] == 1.0
     assert summary["withdraw_ws_block_seconds"] < 0.05
+    assert summary["withdraw_queue_max_depth"] >= 1
+    assert summary["withdraw_queue_latency_max_seconds"] > 0.0
     assert summary["drain_verifications_count"] == 1
+
+
+def test_cohort6_24_withdraws_via_worker_queue_with_concurrent_main_thread_writes(tmp_path: Path):
+    """Integration test on real tmp DB and real worker thread (Item 2 & Item 3):
+    - Copy data/monitor_cohort6_final_backup.sqlite3 to a temporary file;
+    - Enqueue all 24 saved withdraw_*.json signatures via DiscoveryProbe._enqueue_withdraw_callback
+      -> background worker thread -> process_live_withdraw_event with mocked fetch_transaction;
+    - Concurrently from the main thread, perform repeated writes to observations (INSERT + UPDATE)
+      to stress-test SQLite write contention between the main thread and the Withdraw worker thread;
+    - Verify 24 rows in cohort4_drain_verifications, withdraw_db_error == 0,
+      withdraw_db_recorded == total rows in cohort4_drain_verifications (24),
+      and withdraw_queue_max_depth / withdraw_queue_latency_max_seconds in session summary;
+    - Never open main DB for writing.
+    """
+    import hashlib
+    import shutil
+    import threading
+    import time
+
+    main_db = ROOT_DIR / "data" / "monitor.sqlite3"
+    backup_db = ROOT_DIR / "data" / "monitor_cohort6_final_backup.sqlite3"
+    if not backup_db.exists():
+        pytest.skip("Backup DB data/monitor_cohort6_final_backup.sqlite3 not present; skipping worker integration replay.")
+
+    main_sha_before = hashlib.sha256(main_db.read_bytes()).hexdigest() if main_db.exists() else None
+    backup_sha_before = hashlib.sha256(backup_db.read_bytes()).hexdigest()
+
+    temp_db = tmp_path / "cohort6_worker_concurrency.sqlite3"
+    shutil.copy2(backup_db, temp_db)
+
+    saved_files = sorted((ROOT_DIR / "data" / "tx_audit" / "cohort4").glob("pool_*/withdraw_*.json"))
+    assert len(saved_files) == 24
+
+    tx_by_sig: dict[str, dict] = {}
+    for jf in saved_files:
+        sig = jf.stem.removeprefix("withdraw_")
+        tx_by_sig[sig] = json.loads(jf.read_text(encoding="utf-8"))
+    assert len(tx_by_sig) == 24
+
+    summary_file = tmp_path / "cohort6_worker_summary.json"
+    replay_audit_dir = tmp_path / "worker_tx_audit"
+    replay_csv = tmp_path / "worker_drain_verification.csv"
+    replay_discovery_dir = tmp_path / "worker_discovery"
+
+    collector = Cohort4Collector(
+        db_path=temp_db,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=offline_worker_replay",
+        start_utc="2026-11-03T18:10:00Z",
+        end_utc="2026-11-04T03:00:00Z",
+        session_summary_path=summary_file,
+        audit_cohort4_dir=replay_audit_dir,
+        drain_csv_path=replay_csv,
+        discovery_output_dir=replay_discovery_dir,
+    )
+
+    worker_thread_names: set[str] = set()
+    first_withdraw_started = threading.Event()
+
+    def mocked_fetch_tx(sig: str) -> dict:
+        worker_thread_names.add(threading.current_thread().name)
+        first_withdraw_started.set()
+        # Small pause to overlap worker DB writes with main-thread observations writes
+        time.sleep(0.005)
+        return tx_by_sig[sig]
+
+    collector.fetch_transaction = mocked_fetch_tx
+
+    main_thread_writes = 0
+    with collector.discovery_probe._withdraw_worker_scope():
+        # Enqueue all 24 saved Withdraw signatures via DiscoveryProbe._enqueue_withdraw_callback
+        for sig in tx_by_sig:
+            collector.discovery_probe._enqueue_withdraw_callback(sig)
+
+        # Wait until worker thread is actively processing, then concurrently write to observations from main thread
+        assert first_withdraw_started.wait(timeout=5.0)
+        for i in range(30):
+            conn_main = db.connect(temp_db)
+            try:
+                conn_main.execute(
+                    "INSERT INTO observations(mint, pool, started_at, horizon_s, interval_s, baseline_raw, cohort_label, pool_creator) "
+                    "VALUES (?, ?, ?, 3600, 60, '1000000000', 'concurrent_main_thread_write', 'CreatorConcurrentMain')",
+                    (f"mint_concurrent_{i}", f"pool_concurrent_{i}", 1700000000.0 + i),
+                )
+                conn_main.execute(
+                    "UPDATE observations SET pool_creator = COALESCE(NULLIF(TRIM(pool_creator), ''), 'CreatorFallback') "
+                    "WHERE cohort_label = 'concurrent_main_thread_write'"
+                )
+                conn_main.commit()
+                main_thread_writes += 1
+            finally:
+                conn_main.close()
+            time.sleep(0.003)
+
+    assert main_thread_writes == 30
+    assert worker_thread_names == {"discovery-withdraw-worker"}
+    assert threading.main_thread().name not in worker_thread_names
+
+    # Verify all 24 Withdraw events were processed without a single DB error
+    assert collector.withdraw_received == 24
+    assert collector.withdraw_fetched == 24
+    assert collector.withdraw_fetch_failed == 0
+    assert collector.withdraw_matched == 24
+    assert collector.withdraw_unmatched == 0
+    assert collector.withdraw_db_recorded == 24
+    assert collector.withdraw_db_error == 0
+
+    conn_ro = sqlite3.connect(f"file:{temp_db}?mode=ro", uri=True)
+    conn_ro.row_factory = sqlite3.Row
+    total_dv_rows = conn_ro.execute("SELECT count(*) FROM cohort4_drain_verifications").fetchone()[0]
+    concurrent_obs_rows = conn_ro.execute(
+        "SELECT count(*) FROM observations WHERE cohort_label = 'concurrent_main_thread_write'"
+    ).fetchone()[0]
+    conn_ro.close()
+
+    assert total_dv_rows == 24
+    assert collector.withdraw_db_recorded == total_dv_rows
+    assert concurrent_obs_rows == 30
+
+    collector._update_session_summary()
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary["withdraw_received"] == 24
+    assert summary["withdraw_fetched"] == 24
+    assert summary["withdraw_matched"] == 24
+    assert summary["withdraw_db_recorded"] == 24
+    assert summary["withdraw_db_error"] == 0
+    assert summary["withdraw_queue_max_depth"] >= 1
+    assert summary["withdraw_queue_max_depth"] <= 24
+    assert summary["withdraw_queue_latency_max_seconds"] > 0.0
+    assert summary["withdraw_telemetry"]["withdraw_queue_max_depth"] == summary["withdraw_queue_max_depth"]
+    assert (
+        summary["withdraw_telemetry"]["withdraw_queue_latency_max_seconds"]
+        == summary["withdraw_queue_latency_max_seconds"]
+    )
+
+    if main_sha_before is not None:
+        assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
+    assert hashlib.sha256(backup_db.read_bytes()).hexdigest() == backup_sha_before
+
 

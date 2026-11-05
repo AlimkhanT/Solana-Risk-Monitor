@@ -206,6 +206,8 @@ class Cohort4Collector:
         self.withdraw_fetch_recovered: int = 0
         self.withdraw_ws_block_seconds: float = 0.0
         self.withdraw_retry_sleep_seconds: float = 0.0
+        self.withdraw_queue_max_depth: int = 0
+        self.withdraw_queue_latency_max_seconds: float = 0.0
         self.withdraw_matched: int = 0
         self.withdraw_unmatched: int = 0
         self.withdraw_db_recorded: int = 0
@@ -844,6 +846,12 @@ class Cohort4Collector:
         self.withdraw_ws_block_seconds = round(
             float(getattr(self.discovery_probe, "withdraw_ws_block_seconds", 0.0)), 6
         )
+        self.withdraw_queue_max_depth = int(
+            getattr(self.discovery_probe, "withdraw_queue_max_depth", 0)
+        )
+        self.withdraw_queue_latency_max_seconds = round(
+            float(getattr(self.discovery_probe, "withdraw_queue_latency_max_seconds", 0.0)), 6
+        )
 
         ws_telemetry = {
             "ws_connections_count": getattr(self.discovery_probe, "ws_connections_count", 0),
@@ -854,6 +862,8 @@ class Cohort4Collector:
             "estimated_missed_events": getattr(self.discovery_probe, "estimated_missed_events", 0),
             "cpmm_other_notifications_count": getattr(self.discovery_probe, "cpmm_other_notifications_count", 0),
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
+            "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
+            "withdraw_queue_latency_max_seconds": self.withdraw_queue_latency_max_seconds,
         }
 
         withdraw_telemetry = {
@@ -866,6 +876,8 @@ class Cohort4Collector:
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
             "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
+            "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
+            "withdraw_queue_latency_max_seconds": self.withdraw_queue_latency_max_seconds,
             "matched": self.withdraw_matched,
             "unmatched": self.withdraw_unmatched,
             "db_recorded": self.withdraw_db_recorded,
@@ -903,6 +915,8 @@ class Cohort4Collector:
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
             "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
+            "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
+            "withdraw_queue_latency_max_seconds": self.withdraw_queue_latency_max_seconds,
             "withdraw_matched": self.withdraw_matched,
             "withdraw_unmatched": self.withdraw_unmatched,
             "withdraw_db_recorded": self.withdraw_db_recorded,

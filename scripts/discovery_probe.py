@@ -204,7 +204,9 @@ class DiscoveryProbe:
         self.estimated_missed_events: int = 0
         self.withdraw_handler_error_count: int = 0
         self.withdraw_ws_block_seconds: float = 0.0
-        self._withdraw_queue: queue.Queue[str | None] = queue.Queue()
+        self.withdraw_queue_max_depth: int = 0
+        self.withdraw_queue_latency_max_seconds: float = 0.0
+        self._withdraw_queue: queue.Queue[ tuple[str, float] | str | None ] = queue.Queue()
         self._withdraw_worker_thread: threading.Thread | None = None
         self.events_data: list[dict] = []
         self.delays: list[float] = []
@@ -233,38 +235,57 @@ class DiscoveryProbe:
     def _withdraw_worker_loop(self) -> None:
         """Background worker thread that processes queued Withdraw events off the WebSocket recv loop."""
         while True:
-            sig = self._withdraw_queue.get()
+            item = self._withdraw_queue.get()
             try:
-                if sig is None:
+                if item is None:
                     break
+                if isinstance(item, tuple):
+                    sig, enqueued_at = item
+                else:
+                    sig, enqueued_at = item, time.monotonic()
                 self._invoke_withdraw_callback(sig)
+                latency_s = max(0.0, time.monotonic() - enqueued_at)
+                if latency_s > self.withdraw_queue_latency_max_seconds:
+                    self.withdraw_queue_latency_max_seconds = latency_s
             finally:
                 self._withdraw_queue.task_done()
+
+    def _ensure_withdraw_worker_started(self) -> None:
+        """Ensure background Withdraw worker thread is running."""
+        if self._withdraw_worker_thread is None or not self._withdraw_worker_thread.is_alive():
+            self._withdraw_worker_thread = threading.Thread(
+                target=self._withdraw_worker_loop,
+                name="discovery-withdraw-worker",
+                daemon=True,
+            )
+            self._withdraw_worker_thread.start()
 
     def _enqueue_withdraw_callback(self, signature: str) -> None:
         """Enqueue a live Withdraw signature for background processing without blocking the WebSocket recv loop."""
         if not self.on_withdraw_notification:
             return
         t0 = time.monotonic()
-        self._withdraw_queue.put_nowait(signature)
+        self._ensure_withdraw_worker_started()
+        self._withdraw_queue.put_nowait((signature, t0))
+        depth = self._withdraw_queue.qsize()
+        if depth > self.withdraw_queue_max_depth:
+            self.withdraw_queue_max_depth = depth
         self.withdraw_ws_block_seconds += time.monotonic() - t0
+
+    def flush_withdraw_queue(self, timeout: float = 30.0) -> None:
+        """Wait for all queued Withdraw items to complete and cleanly stop the worker thread."""
+        if self._withdraw_worker_thread is not None and self._withdraw_worker_thread.is_alive():
+            self._withdraw_queue.put_nowait(None)
+            self._withdraw_worker_thread.join(timeout=timeout)
 
     @contextlib.contextmanager
     def _withdraw_worker_scope(self):
         """Start background Withdraw worker thread on entry and drain/join cleanly on exit."""
-        self._withdraw_queue = queue.Queue()
-        self._withdraw_worker_thread = threading.Thread(
-            target=self._withdraw_worker_loop,
-            name="discovery-withdraw-worker",
-            daemon=True,
-        )
-        self._withdraw_worker_thread.start()
+        self._ensure_withdraw_worker_started()
         try:
             yield
         finally:
-            if self._withdraw_worker_thread is not None and self._withdraw_worker_thread.is_alive():
-                self._withdraw_queue.put_nowait(None)
-                self._withdraw_worker_thread.join(timeout=30.0)
+            self.flush_withdraw_queue(timeout=30.0)
 
     def compute_reconnect_backoff(self, attempt: int) -> float:
         """Compute exponential reconnect backoff with random jitter."""
