@@ -150,16 +150,29 @@ class Cohort4Collector:
                 or (self.db_path.parent / "shakedown_tx_audit")
             )
         else:
+            default_summary_name = (
+                "cohort7_session_summary.json"
+                if (
+                    (cohort and str(cohort).strip() == "cohort_7")
+                    or self.start_utc >= parse_iso_utc("2026-11-05T00:00:00Z")
+                )
+                else "cohort6_session_summary.json"
+            )
             self.session_summary_path = Path(
                 session_summary_path
                 or summary_path
-                or ROOT_DIR / "data" / "cohort6_session_summary.json"
+                or ROOT_DIR / "data" / default_summary_name
             )
             if cohort and str(cohort).strip():
                 self.cohort = str(cohort).strip()
             else:
                 m = re.search(r"cohort[_-]?(\d+)", self.session_summary_path.name, flags=re.IGNORECASE)
-                self.cohort = f"cohort_{m.group(1)}" if m else "cohort_6"
+                if m:
+                    self.cohort = f"cohort_{m.group(1)}"
+                elif self.start_utc >= parse_iso_utc("2026-11-05T00:00:00Z"):
+                    self.cohort = "cohort_7"
+                else:
+                    self.cohort = "cohort_6"
 
             self.drain_csv_path = (
                 drain_csv_path
@@ -189,12 +202,15 @@ class Cohort4Collector:
         self.withdraw_received: int = 0
         self.withdraw_fetched: int = 0
         self.withdraw_fetch_failed: int = 0
+        self.withdraw_fetch_retried: int = 0
+        self.withdraw_fetch_recovered: int = 0
         self.withdraw_matched: int = 0
         self.withdraw_unmatched: int = 0
         self.withdraw_db_recorded: int = 0
         self.withdraw_db_error: int = 0
         self.withdraw_unmatched_reasons: dict[str, int] = {}
         self.last_withdraw_outcome: dict[str, Any] | None = None
+        self._withdraw_retry_sleep = time.sleep
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -837,6 +853,10 @@ class Cohort4Collector:
             "withdraw_received": self.withdraw_received,
             "fetched": self.withdraw_fetched,
             "fetch_failed": self.withdraw_fetch_failed,
+            "fetch_retried": self.withdraw_fetch_retried,
+            "fetch_recovered": self.withdraw_fetch_recovered,
+            "withdraw_fetch_retried": self.withdraw_fetch_retried,
+            "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
             "matched": self.withdraw_matched,
             "unmatched": self.withdraw_unmatched,
             "db_recorded": self.withdraw_db_recorded,
@@ -870,6 +890,8 @@ class Cohort4Collector:
             "db_error": self.withdraw_db_error,
             "withdraw_fetched": self.withdraw_fetched,
             "withdraw_fetch_failed": self.withdraw_fetch_failed,
+            "withdraw_fetch_retried": self.withdraw_fetch_retried,
+            "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
             "withdraw_matched": self.withdraw_matched,
             "withdraw_unmatched": self.withdraw_unmatched,
             "withdraw_db_recorded": self.withdraw_db_recorded,
@@ -975,6 +997,8 @@ class Cohort4Collector:
             "withdraw_received": self.withdraw_received,
             "withdraw_fetched": self.withdraw_fetched,
             "withdraw_fetch_failed": self.withdraw_fetch_failed,
+            "withdraw_fetch_retried": self.withdraw_fetch_retried,
+            "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
             "withdraw_matched": self.withdraw_matched,
             "withdraw_unmatched": self.withdraw_unmatched,
             "withdraw_db_recorded": self.withdraw_db_recorded,
@@ -1232,12 +1256,25 @@ class Cohort4Collector:
                 pass
             return None
 
+    @staticmethod
+    def _is_null_get_transaction_response(tx_resp: Any) -> bool:
+        """Return True if getTransaction returned null/None (and strictly NOT an RPC error)."""
+        if tx_resp is None:
+            return True
+        if isinstance(tx_resp, dict):
+            if tx_resp.get("error") is not None:
+                return False
+            if "result" in tx_resp and tx_resp.get("result") is None:
+                return True
+        return False
+
     def process_live_withdraw_event(
         self,
         signature: str,
         oid: int | None = None,
         pool: str | None = None,
         creator: str | None = None,
+        sleep_func=None,
     ) -> dict | None:
         """Process live WebSocket Withdraw event under single-use authorization guard.
 
@@ -1245,7 +1282,9 @@ class Cohort4Collector:
         0. Deduplicate by signature (return None if already processed)
         1. record_live_event(sig)
         2. record_rpc_call('getTransaction', sig)  -> verifies and consumes permit
-        3. fetch_transaction(sig)                  -> called strictly after permit
+        3. fetch_transaction(sig)                  -> called strictly after permit;
+           if getTransaction returns null/None (not RPC error), retries up to 2 times
+           with pauses of 1s and 2s, tracking withdraw_fetch_retried and withdraw_fetch_recovered.
         4. Match admitted observation & resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator)
         5. If creator is missing -> mark UNMATCHED with reason='missing_pool_creator' (do not crash)
         6. Otherwise parse Criterion B -> save to DB & CSV
@@ -1261,8 +1300,24 @@ class Cohort4Collector:
         # Step 2: Verification of single-use authorization permit
         self.record_rpc_call("getTransaction", signature=signature)
 
-        # Step 3: Fetch transaction strictly after permit
+        # Step 3: Fetch transaction strictly after permit (up to 2 retries at 1s, 2s for null/None only)
         tx_resp = self.fetch_transaction(signature)
+        if self._is_null_get_transaction_response(tx_resp):
+            self.withdraw_fetch_retried += 1
+            sleep_fn = sleep_func if sleep_func is not None else self._withdraw_retry_sleep
+            for delay_s in (1.0, 2.0):
+                sleep_fn(delay_s)
+                tx_resp = self.fetch_transaction(signature)
+                if not self._is_null_get_transaction_response(tx_resp):
+                    break
+            if (
+                isinstance(tx_resp, dict)
+                and tx_resp.get("error") is None
+                and ("result" not in tx_resp or tx_resp.get("result") is not None)
+                and bool(tx_resp)
+            ):
+                self.withdraw_fetch_recovered += 1
+
         if not tx_resp or not isinstance(tx_resp, dict):
             self.withdraw_fetch_failed += 1
             self.last_withdraw_outcome = {
@@ -1857,8 +1912,8 @@ def main():
         "--session-summary-path",
         dest="summary_path",
         type=Path,
-        default=ROOT_DIR / "data" / "cohort6_session_summary.json",
-        help="Path to session summary JSON (default: data/cohort6_session_summary.json)",
+        default=None,
+        help="Path to session summary JSON (default: data/cohort7_session_summary.json for Cohort 7 window, or data/cohort6_session_summary.json)",
     )
 
     args = parser.parse_args()

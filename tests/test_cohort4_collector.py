@@ -3916,3 +3916,180 @@ def test_shakedown_statuses_passed_inconclusive_failed_and_max_minutes_stop(tmp_
     assert rep_fail_mismatch_lo["drain_verifications_count"] == 1
 
     assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
+
+
+def test_withdraw_fetch_null_retry_and_recovery_counters(tmp_path: Path):
+    """Amendment 9: Verify bounded getTransaction retry on null/None (up to 2 retries with 1s and 2s pauses):
+    1. Recovery on 1st retry (pauses=[1.0], withdraw_fetch_retried=1, withdraw_fetch_recovered=1).
+    2. Recovery on 2nd retry (pauses=[1.0, 2.0], withdraw_fetch_retried=1, withdraw_fetch_recovered=1).
+    3. Failure after 2nd retry (pauses=[1.0, 2.0], withdraw_fetch_retried=1, withdraw_fetch_recovered=0, withdraw_fetch_failed=1).
+    4. No retries on immediate success (pauses=[], withdraw_fetch_retried=0, withdraw_fetch_recovered=0).
+    5. No retries on RPC error (pauses=[], withdraw_fetch_retried=0, withdraw_fetch_recovered=0, withdraw_fetch_failed=1).
+    6. Session summary JSON exports withdraw_fetch_retried and withdraw_fetch_recovered.
+    """
+    import copy
+
+    sample_file = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    sample_tx = json.loads(sample_file.read_text(encoding="utf-8"))
+    raw_keys = (sample_tx.get("result") or {}).get("transaction", {}).get("message", {}).get("accountKeys", [])
+    acc_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+    creator_addr = acc_keys[0]
+
+    def _make_collector_with_pool(name: str, oid: int, pool_addr: str) -> Cohort4Collector:
+        db_file = tmp_path / f"{name}.sqlite3"
+        _init_test_db(db_file)
+        conn = db.connect(db_file)
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+            "VALUES (?, ?, ?, ?, 3600, 60, '85000000000', ?, 'cohort_4_live_websocket')",
+            (oid, f"mint_{oid}", pool_addr, parse_iso_utc("2026-11-05T18:15:00Z").timestamp(), creator_addr),
+        )
+        conn.commit()
+        conn.close()
+        return Cohort4Collector(
+            db_path=db_file,
+            rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+            start_utc="2026-11-05T18:10:00Z",
+            end_utc="2026-11-06T04:00:00Z",
+            session_summary_path=tmp_path / f"{name}_summary.json",
+            drain_csv_path=tmp_path / f"{name}_drain.csv",
+            audit_cohort4_dir=tmp_path / f"{name}_audit",
+        )
+
+    def _make_valid_tx(pool_addr: str) -> dict:
+        tx_copy = copy.deepcopy(sample_tx)
+        msg_keys = tx_copy["result"]["transaction"]["message"]["accountKeys"]
+        if isinstance(msg_keys[2], dict):
+            msg_keys[2]["pubkey"] = pool_addr
+        else:
+            msg_keys[2] = pool_addr
+        return tx_copy
+
+    # 1. Recovery on 1st retry: [result=None, valid_tx] -> 1 retry (1.0s sleep), recovered=1
+    c1 = _make_collector_with_pool("retry_1st", 601, "PoolRetryFirst601")
+    valid_tx_1 = _make_valid_tx("PoolRetryFirst601")
+    seq_1 = [{"jsonrpc": "2.0", "result": None, "id": 1}, valid_tx_1]
+    calls_1: list[str] = []
+    sleeps_1: list[float] = []
+
+    def fetch_1(sig: str):
+        idx = len(calls_1)
+        calls_1.append(sig)
+        return seq_1[idx]
+
+    c1.fetch_transaction = fetch_1
+    res_1 = c1.process_live_withdraw_event("sig_retry_1st_601", sleep_func=sleeps_1.append)
+    assert res_1 is not None
+    assert len(calls_1) == 2
+    assert sleeps_1 == [1.0]
+    assert c1.withdraw_received == 1
+    assert c1.withdraw_fetch_retried == 1
+    assert c1.withdraw_fetch_recovered == 1
+    assert c1.withdraw_fetched == 1
+    assert c1.withdraw_fetch_failed == 0
+    assert c1.withdraw_db_recorded == 1
+    assert c1.rpc_backfill_events_count == 0
+
+    # 2. Recovery on 2nd retry: [None, result=None, valid_tx] -> 2 retries (1.0s, 2.0s), recovered=1
+    c2 = _make_collector_with_pool("retry_2nd", 602, "PoolRetrySecond602")
+    valid_tx_2 = _make_valid_tx("PoolRetrySecond602")
+    seq_2 = [None, {"jsonrpc": "2.0", "result": None, "id": 1}, valid_tx_2]
+    calls_2: list[str] = []
+    sleeps_2: list[float] = []
+
+    def fetch_2(sig: str):
+        idx = len(calls_2)
+        calls_2.append(sig)
+        return seq_2[idx]
+
+    c2.fetch_transaction = fetch_2
+    res_2 = c2.process_live_withdraw_event("sig_retry_2nd_602", sleep_func=sleeps_2.append)
+    assert res_2 is not None
+    assert len(calls_2) == 3
+    assert sleeps_2 == [1.0, 2.0]
+    assert c2.withdraw_received == 1
+    assert c2.withdraw_fetch_retried == 1
+    assert c2.withdraw_fetch_recovered == 1
+    assert c2.withdraw_fetched == 1
+    assert c2.withdraw_fetch_failed == 0
+    assert c2.withdraw_db_recorded == 1
+    assert c2.rpc_backfill_events_count == 0
+
+    # 3. Failure after 2nd retry: [result=None, None, result=None] -> 2 retries (1.0s, 2.0s), recovered=0, failed=1
+    c3 = _make_collector_with_pool("retry_fail", 603, "PoolRetryFail603")
+    seq_3 = [
+        {"jsonrpc": "2.0", "result": None, "id": 1},
+        None,
+        {"jsonrpc": "2.0", "result": None, "id": 1},
+    ]
+    calls_3: list[str] = []
+    sleeps_3: list[float] = []
+
+    def fetch_3(sig: str):
+        idx = len(calls_3)
+        calls_3.append(sig)
+        return seq_3[idx]
+
+    c3.fetch_transaction = fetch_3
+    res_3 = c3.process_live_withdraw_event("sig_retry_fail_603", sleep_func=sleeps_3.append)
+    assert res_3 is None
+    assert len(calls_3) == 3
+    assert sleeps_3 == [1.0, 2.0]
+    assert c3.withdraw_received == 1
+    assert c3.withdraw_fetch_retried == 1
+    assert c3.withdraw_fetch_recovered == 0
+    assert c3.withdraw_fetched == 0
+    assert c3.withdraw_fetch_failed == 1
+    assert c3.withdraw_db_recorded == 0
+
+    # 4. No retries on immediate success: [valid_tx] -> 0 retries, sleeps=[], retried=0, recovered=0
+    c4 = _make_collector_with_pool("no_retry_ok", 604, "PoolNoRetryOk604")
+    valid_tx_4 = _make_valid_tx("PoolNoRetryOk604")
+    calls_4: list[str] = []
+    sleeps_4: list[float] = []
+
+    def fetch_4(sig: str):
+        calls_4.append(sig)
+        return valid_tx_4
+
+    c4.fetch_transaction = fetch_4
+    res_4 = c4.process_live_withdraw_event("sig_no_retry_ok_604", sleep_func=sleeps_4.append)
+    assert res_4 is not None
+    assert len(calls_4) == 1
+    assert sleeps_4 == []
+    assert c4.withdraw_received == 1
+    assert c4.withdraw_fetch_retried == 0
+    assert c4.withdraw_fetch_recovered == 0
+    assert c4.withdraw_fetched == 1
+    assert c4.withdraw_fetch_failed == 0
+    assert c4.withdraw_db_recorded == 1
+
+    # 5. No retries on RPC error: [{"error": ...}] -> 0 retries, sleeps=[], retried=0, recovered=0, failed=1
+    c5 = _make_collector_with_pool("no_retry_rpc_err", 605, "PoolNoRetryErr605")
+    calls_5: list[str] = []
+    sleeps_5: list[float] = []
+
+    def fetch_5(sig: str):
+        calls_5.append(sig)
+        return {"jsonrpc": "2.0", "error": {"code": -32005, "message": "Node unhealthy"}, "id": 1}
+
+    c5.fetch_transaction = fetch_5
+    res_5 = c5.process_live_withdraw_event("sig_no_retry_err_605", sleep_func=sleeps_5.append)
+    assert res_5 is None
+    assert len(calls_5) == 1
+    assert sleeps_5 == []
+    assert c5.withdraw_received == 1
+    assert c5.withdraw_fetch_retried == 0
+    assert c5.withdraw_fetch_recovered == 0
+    assert c5.withdraw_fetched == 0
+    assert c5.withdraw_fetch_failed == 1
+    assert c5.last_withdraw_outcome["reason"] == "rpc_error"
+
+    # 6. Verify session summary exports withdraw_fetch_retried and withdraw_fetch_recovered
+    c2._update_session_summary()
+    summary_data = json.loads(c2.session_summary_path.read_text(encoding="utf-8"))
+    assert summary_data["cohort"] == "cohort_7"
+    assert summary_data["withdraw_fetch_retried"] == 1
+    assert summary_data["withdraw_fetch_recovered"] == 1
+    assert summary_data["withdraw_telemetry"]["withdraw_fetch_retried"] == 1
+    assert summary_data["withdraw_telemetry"]["withdraw_fetch_recovered"] == 1
