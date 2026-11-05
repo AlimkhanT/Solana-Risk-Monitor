@@ -652,6 +652,108 @@ def test_cohort4_drain_verifications_table_created_on_migration(tmp_path):
     c.close()
 
 
+def test_in_memory_db_connect_behavior_unchanged():
+    c = db.connect(":memory:")
+    try:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert c.execute("PRAGMA journal_mode").fetchone()[0].lower() == "memory"
+        assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "observations" in tables
+        assert "cohort4_drain_verifications" in tables
+    finally:
+        c.close()
+
+
+def test_migrate_copies_of_all_existing_databases_in_data_dir(tmp_path):
+    """Copy data/monitor.sqlite3, data/monitor_cohort6_final_backup.sqlite3, and all older
+    backups in data/ to tmp_path, run db.connect on each copy, and verify user_version,
+    tables, key table row counts before/after, WAL mode, integrity_check, and zero changes
+    to original files in data/.
+    """
+    import hashlib
+    from pathlib import Path
+    import shutil
+
+    root_dir = Path(__file__).resolve().parent.parent
+    data_dir = root_dir / "data"
+    sqlite_files = sorted(data_dir.rglob("*.sqlite3"))
+    assert len(sqlite_files) >= 1
+
+    key_tables = (
+        "discoveries",
+        "admissions",
+        "sampling_windows",
+        "observations",
+        "scheduled_checks",
+        "snapshots",
+        "label_results",
+        "source_gaps",
+        "usage_counters",
+        "pilot_quotes",
+        "simulations",
+        "watch_queue",
+        "fee_account_events",
+        "cohort4_drain_verifications",
+    )
+
+    sha_before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in sqlite_files}
+
+    for idx, orig_db in enumerate(sqlite_files):
+        rel_name = orig_db.relative_to(data_dir).as_posix().replace("/", "__")
+        tmp_copy = tmp_path / f"{idx:02d}_{rel_name}"
+        shutil.copy2(orig_db, tmp_copy)
+
+        # Read-only inspection of the copy BEFORE db.connect
+        ro_before = sqlite3.connect(f"file:{tmp_copy}?mode=ro", uri=True)
+        try:
+            uv_before = ro_before.execute("PRAGMA user_version").fetchone()[0]
+            tables_before = {
+                r[0] for r in ro_before.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            counts_before = {
+                tbl: ro_before.execute(f"SELECT count(*) FROM {tbl}").fetchone()[0]
+                for tbl in key_tables
+                if tbl in tables_before
+            }
+        finally:
+            ro_before.close()
+
+        # Connect and migrate on the temporary copy
+        conn = db.connect(tmp_copy)
+        try:
+            uv_after = conn.execute("PRAGMA user_version").fetchone()[0]
+            jm_after = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            tables_after = {
+                r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            counts_after = {
+                tbl: conn.execute(f"SELECT count(*) FROM {tbl}").fetchone()[0]
+                for tbl in key_tables
+            }
+        finally:
+            conn.close()
+
+        assert uv_before <= db.SCHEMA_VERSION
+        assert uv_after == db.SCHEMA_VERSION, f"{orig_db}: expected user_version={db.SCHEMA_VERSION}, got {uv_after}"
+        assert jm_after == "wal", f"{orig_db}: expected journal_mode=wal, got {jm_after}"
+        assert integrity == "ok", f"{orig_db}: integrity_check={integrity}"
+
+        for req_tbl in key_tables:
+            assert req_tbl in tables_after, f"{orig_db}: missing table {req_tbl} after db.connect"
+
+        for tbl, cnt_before in counts_before.items():
+            assert counts_after[tbl] == cnt_before, (
+                f"{orig_db} table {tbl}: row count changed from {cnt_before} to {counts_after[tbl]}"
+            )
+
+    # Verify all original DB files in data/ remain 100% untouched
+    for p, digest in sha_before.items():
+        assert hashlib.sha256(p.read_bytes()).hexdigest() == digest, f"Original DB modified: {p}"
+
+
+
 
 
 
