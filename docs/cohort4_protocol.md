@@ -524,18 +524,21 @@ Adopted and frozen **prior to any Cohort 7 data collection** (`2026-11-05`, prio
    - Executed on an isolated temporary SQLite database and temporary artifact directory (`cohort = "shakedown_non_cohort"`, zero writes to `data/monitor.sqlite3`):
      - `status = PASSED`, `stop_reason = min_drains_reached`, `elapsed_minutes = 76.01`
      - `admitted_pools_count = 4`, `pools_with_creator_count = 4` (`100%`)
-     - `withdraw_received = 333`, `withdraw_fetched = 207`, `withdraw_fetch_failed = 126` (`result = null` on immediate `getTransaction(commitment="confirmed")` due to sub-second RPC indexing lag)
-     - `withdraw_matched = 1`, `withdraw_db_recorded = 1`, `drain_verifications_count = 1` (`Criterion B = True`), `withdraw_db_error = 0`.
+      - `withdraw_received = 333`, `withdraw_fetched = 207`, `withdraw_fetch_failed = 126` (`result = null` on immediate `getTransaction(commitment="confirmed")`; предполагаемая причина, не установлена)
+      - `withdraw_matched = 1`, `withdraw_db_recorded = 1`, `drain_verifications_count = 1` (`Criterion B = True`), `withdraw_db_error = 0`.
 
-2. **Minimal Bounded `getTransaction` Retry for `null`/`None` on Live `Withdraw` Events**:
+2. **Minimal Bounded `getTransaction` Retry for `null`/`None` on Live `Withdraw` Events (Offloaded from WebSocket Read Loop)**:
+   - In `DiscoveryProbe.run()`, live `Withdraw` notifications are enqueued via `_enqueue_withdraw_callback(signature)` into a dedicated background worker queue (`_withdraw_queue` / `_withdraw_worker_loop`) rather than blocking the WebSocket `recv()` loop during HTTP `getTransaction` calls and retry pauses.
    - In `Cohort4Collector.process_live_withdraw_event`, after the single-use live permit is verified (`record_live_event(sig)` -> `record_rpc_call("getTransaction", sig)`), if the initial `fetch_transaction(sig)` returns `null`/`None` (`tx_resp is None` or `tx_resp.get("result") is None` with `tx_resp.get("error") is None`), the collector performs **at most 2 retries** for that same authorized live signature with pauses of **`1.0s`** and **`2.0s`**.
    - **Strict Scope (`null`/`None` Only — Never RPC Errors)**:
      - Retries apply **exclusively** when `getTransaction` returns `null`/`None`.
      - If `getTransaction` returns a JSON-RPC `error` (`tx_resp.get("error") is not None`), **zero retries** are performed and the event is immediately counted in `withdraw_fetch_failed` (`reason="rpc_error"`).
-     - `rpc_backfill_events_count` remains strictly `0` (retrying an already-permitted live WebSocket signature after 1s/2s indexing delay does not poll historical signatures).
+     - `rpc_backfill_events_count` remains strictly `0` (retrying an already-permitted live WebSocket signature after 1s/2s pauses does not poll historical signatures).
    - **Session Summary Telemetry Counters**:
      - `withdraw_fetch_retried`: number of live `Withdraw` events whose initial `getTransaction` returned `null`/`None` and triggered bounded retry.
      - `withdraw_fetch_recovered`: number of retried live `Withdraw` events that returned a valid non-null transaction on the 1st or 2nd retry.
+     - `withdraw_ws_block_seconds`: cumulative time spent on the WebSocket receive loop enqueuing `Withdraw` notifications.
+     - `withdraw_retry_sleep_seconds`: cumulative retry sleep duration (`1.0s` / `2.0s`) executed on the background `Withdraw` worker.
 
 3. **Cohort 7 Authorized Intake Window & Threshold Invariance**:
    - **`start_utc`**: `2026-11-05T18:10:00Z` (`23:10 +05`, epoch `1793902200`)
@@ -547,8 +550,9 @@ Adopted and frozen **prior to any Cohort 7 data collection** (`2026-11-05`, prio
      - All rules of Amendment 4, Amendment 5, and Amendment 8 ($N_{\min} = 30$, Option 4B post-baseline verification scope, primary metric $p_4 = k_B / N_7$, replication bounds $[45.0\%, 85.0\%]$, conformity thresholds, `--wait-for-window` up to 6 hours prior to `start_utc`, and zero-backfill enforcement) remain **completely unchanged**.
 
 4. **Modified Files & Modules (Amendment 9 Instrumentation)**:
-   - `scripts/run_cohort4_collector.py` (`Cohort4Collector.__init__`, `_is_null_get_transaction_response`, `process_live_withdraw_event`, `_update_session_summary`, `get_shakedown_report`, `main`): adds bounded retry (up to 2 retries with `1.0s` and `2.0s` pauses strictly on `null`/`None` responses, excluding RPC errors), tracks and exports `withdraw_fetch_retried` and `withdraw_fetch_recovered` in session summary JSON and shakedown report, and defaults summary path to `data/cohort7_session_summary.json` (`cohort = "cohort_7"`) for Cohort 7 windows (`start_utc >= 2026-11-05T00:00:00Z`).
-   - `tests/test_cohort4_collector.py` (`test_withdraw_fetch_null_retry_and_recovery_counters`): mock unit tests verifying recovery on 1st retry, recovery on 2nd retry, failure after 2nd retry, zero retries on immediate success, zero retries on RPC error, and session summary export of `withdraw_fetch_retried` and `withdraw_fetch_recovered`.
+   - `scripts/discovery_probe.py` (`DiscoveryProbe.__init__`, `_withdraw_worker_loop`, `_enqueue_withdraw_callback`, `_withdraw_worker_scope`, `run`): offloads live `Withdraw` callback execution from the WebSocket `recv()` loop to a background worker queue and tracks `withdraw_ws_block_seconds`.
+   - `scripts/run_cohort4_collector.py` (`Cohort4Collector.__init__`, `_is_null_get_transaction_response`, `process_live_withdraw_event`, `_update_session_summary`, `get_shakedown_report`, `main`): adds bounded retry (up to 2 retries with `1.0s` and `2.0s` pauses strictly on `null`/`None` responses, excluding RPC errors), tracks and exports `withdraw_fetch_retried`, `withdraw_fetch_recovered`, `withdraw_ws_block_seconds`, and `withdraw_retry_sleep_seconds` in session summary JSON and shakedown report, and defaults summary path to `data/cohort7_session_summary.json` (`cohort = "cohort_7"`) for Cohort 7 windows (`start_utc >= 2026-11-05T00:00:00Z`).
+   - `tests/test_cohort4_collector.py` (`test_withdraw_fetch_null_retry_and_recovery_counters`, `test_ws_intake_not_blocked_during_withdraw_retry_sleep`): mock unit tests verifying recovery on 1st retry, recovery on 2nd retry, failure after 2nd retry, zero retries on immediate success, zero retries on RPC error, non-blocking WebSocket `recv()` intake during a `Withdraw` retry pause, and session summary export of retry and blocking counters.
    - `docs/cohort4_protocol.md` (§17.4, §18 Amendment 9, `PRE_REGISTRATION_STATUS`): registers Cohort 7 window (`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`), start tolerance (`+5 minutes`), unchanged `10.0%` unverified threshold, and modified modules list.
 
 ---
