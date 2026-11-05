@@ -10,13 +10,16 @@ Read-only. No wallets, signing, or transactions. Never logs API keys.
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import random
 import signal
 import ssl
 import sys
+import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -200,6 +203,9 @@ class DiscoveryProbe:
         self.unobserved_gaps_count: int = 0
         self.estimated_missed_events: int = 0
         self.withdraw_handler_error_count: int = 0
+        self.withdraw_ws_block_seconds: float = 0.0
+        self._withdraw_queue: queue.Queue[str | None] = queue.Queue()
+        self._withdraw_worker_thread: threading.Thread | None = None
         self.events_data: list[dict] = []
         self.delays: list[float] = []
         self._stop_requested: bool = False
@@ -223,6 +229,42 @@ class DiscoveryProbe:
                 except Exception:
                     pass
             return None
+
+    def _withdraw_worker_loop(self) -> None:
+        """Background worker thread that processes queued Withdraw events off the WebSocket recv loop."""
+        while True:
+            sig = self._withdraw_queue.get()
+            try:
+                if sig is None:
+                    break
+                self._invoke_withdraw_callback(sig)
+            finally:
+                self._withdraw_queue.task_done()
+
+    def _enqueue_withdraw_callback(self, signature: str) -> None:
+        """Enqueue a live Withdraw signature for background processing without blocking the WebSocket recv loop."""
+        if not self.on_withdraw_notification:
+            return
+        t0 = time.monotonic()
+        self._withdraw_queue.put_nowait(signature)
+        self.withdraw_ws_block_seconds += time.monotonic() - t0
+
+    @contextlib.contextmanager
+    def _withdraw_worker_scope(self):
+        """Start background Withdraw worker thread on entry and drain/join cleanly on exit."""
+        self._withdraw_queue = queue.Queue()
+        self._withdraw_worker_thread = threading.Thread(
+            target=self._withdraw_worker_loop,
+            name="discovery-withdraw-worker",
+            daemon=True,
+        )
+        self._withdraw_worker_thread.start()
+        try:
+            yield
+        finally:
+            if self._withdraw_worker_thread is not None and self._withdraw_worker_thread.is_alive():
+                self._withdraw_queue.put_nowait(None)
+                self._withdraw_worker_thread.join(timeout=30.0)
 
     def compute_reconnect_backoff(self, attempt: int) -> float:
         """Compute exponential reconnect backoff with random jitter."""
@@ -488,7 +530,7 @@ class DiscoveryProbe:
 
         sub_payloads = self.build_subscription_payloads()
 
-        with httpx.Client(verify=certifi.where()) as http_client:
+        with httpx.Client(verify=certifi.where()) as http_client, self._withdraw_worker_scope():
             drop_start: float | None = None
             consecutive_failures: int = 0
             while not (self.stop_on_target and self.target_reached) and not self._stop_requested:
@@ -624,7 +666,7 @@ class DiscoveryProbe:
                                         continue
                                     self.processed_withdraw_signatures.add(signature)
                                     self.processed_signatures.add(signature)
-                                    self._invoke_withdraw_callback(signature)
+                                    self._enqueue_withdraw_callback(signature)
                                 continue
 
                             # Fee-account / primary discovery subscription (Stream B)
@@ -660,7 +702,7 @@ class DiscoveryProbe:
 
                             # Check for Stream A: live Raydium CPMM Withdraw instruction
                             if is_valid_withdraw:
-                                self._invoke_withdraw_callback(signature)
+                                self._enqueue_withdraw_callback(signature)
                                 continue
 
                             self.logs_notifications += 1

@@ -4085,11 +4085,192 @@ def test_withdraw_fetch_null_retry_and_recovery_counters(tmp_path: Path):
     assert c5.withdraw_fetch_failed == 1
     assert c5.last_withdraw_outcome["reason"] == "rpc_error"
 
-    # 6. Verify session summary exports withdraw_fetch_retried and withdraw_fetch_recovered
+    # 6. Verify session summary exports withdraw_fetch_retried, withdraw_fetch_recovered, and blocking/sleep counters
     c2._update_session_summary()
     summary_data = json.loads(c2.session_summary_path.read_text(encoding="utf-8"))
     assert summary_data["cohort"] == "cohort_7"
     assert summary_data["withdraw_fetch_retried"] == 1
     assert summary_data["withdraw_fetch_recovered"] == 1
+    assert summary_data["withdraw_retry_sleep_seconds"] == 3.0
+    assert summary_data["withdraw_ws_block_seconds"] == 0.0
     assert summary_data["withdraw_telemetry"]["withdraw_fetch_retried"] == 1
     assert summary_data["withdraw_telemetry"]["withdraw_fetch_recovered"] == 1
+    assert summary_data["withdraw_telemetry"]["withdraw_retry_sleep_seconds"] == 3.0
+    assert summary_data["withdraw_telemetry"]["withdraw_ws_block_seconds"] == 0.0
+
+
+def test_ws_intake_not_blocked_during_withdraw_retry_sleep(tmp_path: Path, monkeypatch):
+    """Verify DiscoveryProbe.run() WebSocket recv loop is NOT blocked while a Withdraw
+    event is sleeping during a null getTransaction retry on the background worker thread.
+    """
+    import asyncio
+    import copy
+    import threading
+    import scripts.discovery_probe as dp_mod
+
+    db_file = tmp_path / "ws_nonblocking.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort7_session_summary.json"
+    drain_csv = tmp_path / "drain.csv"
+    audit_dir = tmp_path / "audit"
+    disco_dir = tmp_path / "disco"
+
+    base_tx_path = sorted(ROOT_DIR.glob("data/tx_audit/pool_11/withdraw_*.json"))[0]
+    base_tx = json.loads(base_tx_path.read_text(encoding="utf-8"))
+    res_tx = base_tx.get("result") or base_tx
+    raw_keys = res_tx["transaction"]["message"]["accountKeys"]
+    creator_pubkey = raw_keys[0]["pubkey"] if isinstance(raw_keys[0], dict) else str(raw_keys[0])
+    pool_pubkey = "PoolNonBlocking70111111111111111111111111111"
+
+    valid_tx = copy.deepcopy(base_tx)
+    msg_keys = (valid_tx.get("result") or valid_tx)["transaction"]["message"]["accountKeys"]
+    if isinstance(msg_keys[2], dict):
+        msg_keys[2]["pubkey"] = pool_pubkey
+    else:
+        msg_keys[2] = pool_pubkey
+
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, pool_creator, started_at, horizon_s, interval_s, baseline_raw, failed_start, cohort_label) "
+        "VALUES (701, 'MintNonBlocking701', ?, ?, ?, 3600, 60, '1000000000', 0, 'cohort_4_live_websocket')",
+        (pool_pubkey, creator_pubkey, parse_iso_utc("2026-11-05T18:15:00Z").timestamp()),
+    )
+    conn.commit()
+    conn.close()
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-05T18:10:00Z",
+        end_utc="2026-11-06T04:00:00Z",
+        summary_path=summary_file,
+        drain_csv_path=drain_csv,
+        audit_cohort4_dir=audit_dir,
+        discovery_output_dir=disco_dir,
+    )
+    collector.discovery_probe.max_duration_seconds = 10
+
+    retry_sleep_started = threading.Event()
+    second_ws_msg_received_during_retry = threading.Event()
+    retry_unblocked_by_second_msg: list[bool] = []
+    fetch_calls: list[str] = []
+
+    def mock_fetch_tx(sig: str):
+        fetch_calls.append(sig)
+        if len(fetch_calls) == 1:
+            return {"jsonrpc": "2.0", "result": None, "id": 1}
+        return valid_tx
+
+    def handshake_retry_sleep(delay_s: float):
+        # Signal that the Withdraw worker is now paused in its retry sleep
+        retry_sleep_started.set()
+        # Wait for the WebSocket recv loop to receive the NEXT message while we are still in retry sleep!
+        # If the WS loop were blocked by Withdraw retry, this wait would time out (False).
+        unblocked = second_ws_msg_received_during_retry.wait(timeout=2.0)
+        retry_unblocked_by_second_msg.append(unblocked)
+
+    collector.fetch_transaction = mock_fetch_tx
+    collector._withdraw_retry_sleep = handshake_retry_sleep
+
+    ws_messages = [
+        json.dumps({"jsonrpc": "2.0", "result": 101, "id": 1}),
+        json.dumps({"jsonrpc": "2.0", "result": 202, "id": 2}),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "method": "logsNotification",
+                "params": {
+                    "subscription": 202,
+                    "result": {
+                        "context": {"slot": 310000001},
+                        "value": {
+                            "signature": "sig_withdraw_slow_701",
+                            "logs": [
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                                "Program log: Instruction: Withdraw",
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                            ],
+                            "err": None,
+                        },
+                    },
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "method": "logsNotification",
+                "params": {
+                    "subscription": 101,
+                    "result": {
+                        "context": {"slot": 310000002},
+                        "value": {
+                            "signature": "sig_subsequent_ws_msg_702",
+                            "logs": [
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                                "Program log: Instruction: SwapBaseInput",
+                                "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                            ],
+                            "err": None,
+                        },
+                    },
+                },
+            }
+        ),
+    ]
+
+    class FakeNonBlockingWS:
+        def __init__(self, probe):
+            self.probe = probe
+            self.idx = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def send(self, payload: str):
+            return None
+
+        async def recv(self) -> str:
+            if self.idx < len(ws_messages):
+                msg = ws_messages[self.idx]
+                self.idx += 1
+                if self.idx == 4:
+                    # Before delivering the 4th WS message (subsequent event after Withdraw),
+                    # wait briefly until the background worker has entered its retry sleep,
+                    # then deliver the 4th WS message and signal that WS recv was NOT blocked.
+                    await asyncio.to_thread(retry_sleep_started.wait, 2.0)
+                    second_ws_msg_received_during_retry.set()
+                return msg
+            self.probe._stop_requested = True
+            raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(
+        dp_mod.websockets,
+        "connect",
+        lambda *a, **kw: FakeNonBlockingWS(collector.discovery_probe),
+    )
+
+    asyncio.run(collector.discovery_probe.run())
+
+    # Prove that the 2nd WS event was received WHILE the 1st Withdraw was paused inside retry sleep
+    assert retry_unblocked_by_second_msg == [True]
+    assert collector.discovery_probe.logs_notifications == 1
+    assert collector.withdraw_received == 1
+    assert collector.withdraw_fetch_retried == 1
+    assert collector.withdraw_fetch_recovered == 1
+    assert collector.withdraw_fetched == 1
+    assert collector.withdraw_db_recorded == 1
+    assert collector.withdraw_retry_sleep_seconds == 1.0
+    assert collector.discovery_probe.withdraw_ws_block_seconds < 0.05
+
+    collector._update_session_summary()
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    assert summary["withdraw_fetch_retried"] == 1
+    assert summary["withdraw_fetch_recovered"] == 1
+    assert summary["withdraw_retry_sleep_seconds"] == 1.0
+    assert summary["withdraw_ws_block_seconds"] < 0.05
+    assert summary["drain_verifications_count"] == 1
+

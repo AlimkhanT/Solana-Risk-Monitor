@@ -204,6 +204,8 @@ class Cohort4Collector:
         self.withdraw_fetch_failed: int = 0
         self.withdraw_fetch_retried: int = 0
         self.withdraw_fetch_recovered: int = 0
+        self.withdraw_ws_block_seconds: float = 0.0
+        self.withdraw_retry_sleep_seconds: float = 0.0
         self.withdraw_matched: int = 0
         self.withdraw_unmatched: int = 0
         self.withdraw_db_recorded: int = 0
@@ -839,6 +841,10 @@ class Cohort4Collector:
         elif getattr(self.discovery_probe, "degraded", False) and self.status not in ("QUARANTINE", "COMPLETED"):
             self.status = "DEGRADED"
 
+        self.withdraw_ws_block_seconds = round(
+            float(getattr(self.discovery_probe, "withdraw_ws_block_seconds", 0.0)), 6
+        )
+
         ws_telemetry = {
             "ws_connections_count": getattr(self.discovery_probe, "ws_connections_count", 0),
             "reconnect_count": getattr(self.discovery_probe, "reconnect_count", 0),
@@ -847,6 +853,7 @@ class Cohort4Collector:
             "unobserved_gaps_count": getattr(self.discovery_probe, "unobserved_gaps_count", 0),
             "estimated_missed_events": getattr(self.discovery_probe, "estimated_missed_events", 0),
             "cpmm_other_notifications_count": getattr(self.discovery_probe, "cpmm_other_notifications_count", 0),
+            "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
         }
 
         withdraw_telemetry = {
@@ -857,6 +864,8 @@ class Cohort4Collector:
             "fetch_recovered": self.withdraw_fetch_recovered,
             "withdraw_fetch_retried": self.withdraw_fetch_retried,
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
+            "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
+            "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
             "matched": self.withdraw_matched,
             "unmatched": self.withdraw_unmatched,
             "db_recorded": self.withdraw_db_recorded,
@@ -892,6 +901,8 @@ class Cohort4Collector:
             "withdraw_fetch_failed": self.withdraw_fetch_failed,
             "withdraw_fetch_retried": self.withdraw_fetch_retried,
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
+            "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
+            "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
             "withdraw_matched": self.withdraw_matched,
             "withdraw_unmatched": self.withdraw_unmatched,
             "withdraw_db_recorded": self.withdraw_db_recorded,
@@ -1306,6 +1317,7 @@ class Cohort4Collector:
             self.withdraw_fetch_retried += 1
             sleep_fn = sleep_func if sleep_func is not None else self._withdraw_retry_sleep
             for delay_s in (1.0, 2.0):
+                self.withdraw_retry_sleep_seconds += float(delay_s)
                 sleep_fn(delay_s)
                 tx_resp = self.fetch_transaction(signature)
                 if not self._is_null_get_transaction_response(tx_resp):
