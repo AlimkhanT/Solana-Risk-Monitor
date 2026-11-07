@@ -561,6 +561,73 @@ Adopted and frozen **prior to any Cohort 7 data collection** (`2026-11-05`, prio
 
 ---
 
+## 19. Cohort 7 Result (post-session, exploratory)
+
+Completed session (`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`, final 60-minute horizon closed `2026-11-06T04:44:58Z`, `rpc_backfill_events_count = 0`):
+
+1. **Primary Protocol Outcome (`MEASUREMENT_INCOMPLETE`)**:
+   - $N_7 = 35$ admitted pools (`observations.id` `215..249`, exceeding $N_{\min} = 30$). All 35 pools had `pool_creator` populated live upon admission ($100\%$).
+   - Post-baseline reserve drop: $k_{\text{post\_baseline}} = 14$ pools (`POOL_RESERVE_DROP_90 == POSITIVE`).
+   - Early unobserved rugs: $k_{\text{early\_rug}} = 9$ pools (`EARLY_RUG == POSITIVE`, tagged `UNVERIFIED_PRE_ADMISSION`). Total drains: $k_{\text{drained}} = 14 + 9 = 23$ ($65.71\%$).
+   - Live drain verifications: $k_{\text{verified}} = 11$ post-baseline pools captured live with Criterion B passed (`criterion_b_passed = 1`).
+   - Unverified post-baseline drains: $k_{\text{unverified}} = 3$ pools (`observations.id` in `[223, 227, 249]`).
+   - **Verification Completeness**:
+     $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{post\_baseline}}} = \frac{3}{14} \approx 21.43\% > 10.0\%$$
+     Because $\text{unverified\_ratio} > 10.0\%$, the session is classified strictly by pre-registered rule (§13.1, §16.1, §18.3) as **`MEASUREMENT_INCOMPLETE`**.
+   - Primary metric $p_4 = k_B / N_7 = 11 / 35 = 31.43\%$ **формально не оценивается** (formal rate status is not classified due to incomplete measurement).
+
+2. **Exploratory Bounds for $p_4$**:
+   - **`31.4%` (измеренный пол)**: $11 / 35$ — доля пулов с подтверждённым Критерием B исключительно среди фактически верифицированных.
+   - **`40.0%` (сценарий)**: $(11 + 3) / 35 = 14 / 35$ — сценарий, в котором 3 неверифицированных пула вели бы себя так же, как 11 проверенных (100% Criterion B). *Это моделирующее допущение, а не результат*.
+   - **`65.7%` (теоретический потолок)**: $23 / 35$ — теоретический верхний предел, если бы все 23 слитых пула (14 post-baseline + 9 early rug) прошли Критерий B. *9 ранних сливов не измерялись и не верифицировались*.
+
+3. **Conformity on Verified Scope**:
+   - На верифицированных post-baseline пулах: $k_B / k_{\text{verified}} = 11 / 11 = 100.0\%$.
+   - **Подпись**: *«механизм подтверждён там, где был измерен; охват 11 из 23 слитых = 47.8%»* ($11 / 23$).
+
+4. **Exploratory Cross-Cohort Comparison (Uniform Metric Definitions)**:
+   Определения колонок:
+   - $N$: число допущенных пулов по окну `started_at` $\in [\text{start\_utc}, \text{end\_utc}]$.
+   - $k_{\text{DROP\_90}}$: число допущенных пулов с `POOL_RESERVE_DROP_90 == POSITIVE`.
+   - $k_{\text{EARLY\_RUG}}$: число допущенных пулов с `EARLY_RUG == POSITIVE` (`UNVERIFIED_PRE_ADMISSION`).
+   - Доля `DROP_90`: $k_{\text{DROP\_90}} / N$ и двухсторонний Wilson score 95% CI.
+   - Доля `DROP_90 + EARLY_RUG`: $(k_{\text{DROP\_90}} + k_{\text{EARLY\_RUG}}) / N$ и двухсторонний Wilson score 95% CI.
+
+| Когорта | $N$ | $k_{\text{DROP\_90}}$ | $k_{\text{EARLY\_RUG}}$ | Доля DROP_90 | Wilson 95% CI (DROP_90) | Доля DROP+EARLY | Wilson 95% CI (Total) |
+|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Когорта 2** | 30 | 20 | 0 | 66.67% ($20/30$) | [48.78%, 80.77%] | 66.67% ($20/30$) | [48.78%, 80.77%] |
+| **Когорта 4** | 27 | 11 | 4 | 40.74% ($11/27$) | [24.51%, 59.27%] | 55.56% ($15/27$) | [37.31%, 72.41%] |
+| **Когорта 5** | 50 | 17 | 9 | 34.00% ($17/50$) | [22.44%, 47.85%] | 52.00% ($26/50$) | [38.51%, 65.20%] |
+| **Когорта 6** | 42 | 17 | 5 | 40.48% ($17/42$) | [27.04%, 55.51%] | 52.38% ($22/42$) | [37.72%, 66.64%] |
+| **Когорта 7** | 35 | 14 | 9 | 40.00% ($14/35$) | [25.55%, 56.43%] | 65.71% ($23/35$) | [49.15%, 79.17%] |
+
+*Проверка заявления «К4: 11/27»*: 11/27 ($40.74\%$) — это строго post-baseline $k_{\text{DROP\_90}} / N_4$. Полная частота сливов Когорты 4 с учётом 4 ранних сливов (`EARLY_RUG`) составляет $15 / 27 = 55.56\%$ [37.31%, 72.41%].
+
+5. **Operational Diagnostics & Telemetry Facts (Cohort 7)**:
+   - **`fetch_failed` (951 из 2696)** при `withdraw_fetch_retried = 0`:
+     - Строки кода в `scripts/run_cohort4_collector.py`:
+       * `_is_null_get_transaction_response(tx_resp)` возвращает `False`, если `tx_resp.get("error") is not None` (строки 1289–1291).
+       * Повтор запускается только при `_is_null_get_transaction_response(tx_resp) == True` (строка 1330).
+       * `withdraw_fetch_failed` увеличивается в трёх ветках: при не-dict ответе (`http_or_network_failure`, строка 1348), при `tx_resp.get("error") is not None` (`rpc_error`, строка 1356), и при `result=None` после исчерпания повторов (`rpc_result_null`, строка 1364).
+     - Посекундная / категориальная разбивка 951 неудачи по конкретным причинам (`result=null` / `rpc_error` / `HTTP 429` / `timeout`) в сводке JSON, логах или БД **не сохранялась** (отсутствует структура сбора статистики причин неудачных `getTransaction`).
+     - Связь неудач с пиками очереди (max depth 9, latency 3.64s): очередь воркера в `DiscoveryProbe` является неограниченной `queue.Queue()`, ни одно событие не было сброшено из-за переполнения очереди; все 2696 событий были обработаны воркером ($1745 + 951 = 2696$).
+   - **Три неверифицированных пула (obs 223, 227, 249)**:
+     - Окно слива 223: `2026-11-05T20:39:15Z` .. `20:57:35Z` (1100.5s);
+     - Окно слива 227: `2026-11-05T21:08:13Z` .. `21:20:31Z` (738.4s);
+     - Окно слива 249: `2026-11-06T03:44:13Z` .. `04:22:25Z` (2292.0s);
+     - Ни одно из этих трёх окон **не пересекалось** с 5 разрывами WebSocket (`WS_CLOSED Code 1006`, суммарный простой 14.66с).
+     - В указанных окнах Stream A доставил соответственно 97, 40 и 165 сигнатур `Instruction: Withdraw`. В `raw_fee_account_events.jsonl` адреса пулов в открытых логах отсутствуют (CPMM не логирует адрес пула в тексте `msg!()`). Из поступивших в эти интервалы сигнатур совпали с другими активными пулами сигнатуры `z82AaFwm...` (пул 222) и `5AYihjVZ...` (пул 228); для пулов 223, 227, 249 совпадений не найдено (транзакции либо оказались среди 951 `fetch_failed`, либо не поступили в Stream A, либо слив произошёл через свап/дамп).
+   - **Сверки определений**:
+     - `incomplete_snapshots_count = 8` против `9 пулов EARLY_RUG`: 8 пулов имели `failed_start = 1` (`died_before_first_quote`), что дало 8 в `incomplete_snapshots_count`. Девятый пул (219) имел `failed_start = 0` и прошёл 61 из 61 запланированных снимков (100% coverage), но получил `EARLY_RUG == POSITIVE` по причине `reserve_drop_in_unobserved_window`.
+     - `rejected_pools_count = 43`: сумма счетчиков `no_wsol_count + migrations_detected + failed_tx_count` на этапе probe. Не включает `discoveries.id = 216`, который прошёл фильтры зонда как wSOL, но был отклонён позже в `watch_queue` (`rejection_reason = 'not_found_on_chain'`).
+     - 14 строк `cohort4_drain_verifications`: 11 post-baseline пулов (у пула 229 две строки), плюс 2 строки у пулов 220 и 239 с `POOL_RESERVE_DROP_90 == NEGATIVE` (частичный вывод ликвидности).
+
+6. **Неизменность протокола**:
+   - Пороги, критерии и определения протокола **не менялись**.
+   - Новая когорта потребует отдельной предрегистрации.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8 & 9 — Option 4B.
@@ -570,7 +637,7 @@ Adopted and frozen **prior to any Cohort 7 data collection** (`2026-11-05`, prio
 - Cohort 6 Amendment 5 Window (`2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z`): MISSED_DURING_SMOKE_DIAGNOSTICS (0 runs, 0 observations with `started_at >= 1793729400`, `cohort6_session_summary.json` not created).
 - Cohort 6 session completed (`2026-11-03T18:10:11Z` .. `2026-11-04T03:57:48Z`, N6=42, k_post_baseline=17, k_early_rug=5, k_drained=22, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`drain_verifications_count=0`, `k_B=NOT_MEASURED` due to `observations.pool_creator IS NULL` -> 24 `IntegrityError` after saving 24 live `withdraw_*.json` files; post-hoc **EXPLORATORY** audit on saved live files only: `k_B=15/15` verified, `unverified=2/17` [11.76%]; see §16 Amendment 7).
 - Non-Cohort Shakedown (`2026-11-04T20:38:28Z` .. `2026-11-04T21:54:30Z`, isolated tmp DB): **PASSED** (`admitted=4`, `pools_with_creator=4`, `withdraw_matched=1`, `withdraw_db_recorded=1`, `drain_verifications_count=1`, `withdraw_db_error=0`).
-- Cohort 7 Authorized Window: **`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-05T18:15:00Z`; pre-registered under §17 Amendment 8 & §18 Amendment 9; `unverified_ratio <= 10.0%` preserved; bounded `getTransaction` `null` retry enabled).
+- Cohort 7 session completed (`2026-11-05T18:10:00Z` .. `2026-11-06T04:44:58Z`, N7=35, k_post_baseline=14, k_early_rug=9, k_drained=23, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 3/14 = 21.43% > 10.0%`, `k_B=11/11` on verified post-baseline pools; see §19).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
@@ -583,3 +650,4 @@ Adopted and frozen **prior to any Cohort 7 data collection** (`2026-11-05`, prio
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
+
