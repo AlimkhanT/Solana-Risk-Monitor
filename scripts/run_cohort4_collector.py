@@ -1324,7 +1324,7 @@ class Cohort4Collector:
                 signature,
                 {
                     "encoding": "json",
-                    "maxSupportedTransactionVersion": 0,
+                    "maxSupportedTransactionVersion": 1,
                     "commitment": "confirmed",
                 },
             ],
@@ -1723,7 +1723,7 @@ class Cohort4Collector:
                         sig,
                         {
                             "encoding": "json",
-                            "maxSupportedTransactionVersion": 0,
+                            "maxSupportedTransactionVersion": 1,
                             "commitment": "confirmed",
                         },
                     ],
@@ -2146,6 +2146,8 @@ def main():
         default=None,
         help="Path to session summary JSON (default: data/cohort7_session_summary.json for Cohort 7 window, or data/cohort6_session_summary.json)",
     )
+    parser.add_argument("--drain-csv", type=Path, default=None, help="Path to drain verification CSV")
+    parser.add_argument("--audit-dir", type=Path, default=None, help="Path to tx audit directory")
 
     args = parser.parse_args()
     if not args.rpc_url:
@@ -2190,7 +2192,7 @@ def main():
         sys.exit(0 if smoke_ok else 1)
 
     if args.shakedown:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="cohort_shakedown_"))
+        tmp_dir = args.db.parent if args.db is not None else Path(tempfile.mkdtemp(prefix="cohort_shakedown_"))
         shakedown_db = args.db if args.db is not None else (tmp_dir / "shakedown_monitor.sqlite3")
         base_dt = parse_iso_utc(args.now_utc) if args.now_utc else datetime.now(timezone.utc)
         max_minutes = (
@@ -2208,9 +2210,9 @@ def main():
                 end_utc=shakedown_end,
                 target_batch=args.target_batch,
                 pool_ceiling=args.pool_ceiling,
-                session_summary_path=tmp_dir / "shakedown_session_summary.json",
-                drain_csv_path=tmp_dir / "shakedown_drain_verification.csv",
-                audit_cohort4_dir=tmp_dir / "shakedown_tx_audit",
+                session_summary_path=args.summary_path or (tmp_dir / "shakedown_session_summary.json"),
+                drain_csv_path=args.drain_csv or (tmp_dir / "shakedown_drain_verification.csv"),
+                audit_cohort4_dir=args.audit_dir or (tmp_dir / "shakedown_tx_audit"),
                 discovery_output_dir=tmp_dir / "shakedown_discovery",
                 shakedown=True,
                 shakedown_min_drains=args.shakedown_min_drains,

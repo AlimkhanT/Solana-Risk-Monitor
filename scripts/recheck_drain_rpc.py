@@ -156,7 +156,7 @@ def run_recheck() -> list[dict[str, Any]]:
             client,
             rpc_url,
             "getTransaction",
-            [sig, {"encoding": "json", "maxSupportedTransactionVersion": 0}],
+            [sig, {"encoding": "json", "maxSupportedTransactionVersion": 1}],
         )
         rpc_data = {"jsonrpc": "2.0", "result": rpc_result, "id": 1}
 
