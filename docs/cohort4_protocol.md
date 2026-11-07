@@ -595,11 +595,13 @@ Completed session (`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`, final 60-mi
 
 | Когорта | $N$ | $k_{\text{DROP\_90}}$ | $k_{\text{EARLY\_RUG}}$ | Доля DROP_90 | Wilson 95% CI (DROP_90) | Доля DROP+EARLY | Wilson 95% CI (Total) |
 |:---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Когорта 2** | 30 | 20 | 0 | 66.67% ($20/30$) | [48.78%, 80.77%] | 66.67% ($20/30$) | [48.78%, 80.77%] |
+| **Когорта 2** | 30 | 20 | н/д* | 66.67% ($20/30$) | [48.78%, 80.77%] | 66.67% ($20/30$) | [48.78%, 80.77%] |
 | **Когорта 4** | 27 | 11 | 4 | 40.74% ($11/27$) | [24.51%, 59.27%] | 55.56% ($15/27$) | [37.31%, 72.41%] |
 | **Когорта 5** | 50 | 17 | 9 | 34.00% ($17/50$) | [22.44%, 47.85%] | 52.00% ($26/50$) | [38.51%, 65.20%] |
 | **Когорта 6** | 42 | 17 | 5 | 40.48% ($17/42$) | [27.04%, 55.51%] | 52.38% ($22/42$) | [37.72%, 66.64%] |
 | **Когорта 7** | 35 | 14 | 9 | 40.00% ($14/35$) | [25.55%, 56.43%] | 65.71% ($23/35$) | [49.15%, 79.17%] |
+
+*\*Для Когорты 2 метка EARLY_RUG не входила в исходный протокол v1 (указано «н/д»). В базе данных при ретроспективном расчёте по определению v2 получается 0 (запрос: `SELECT outcome, count(*) FROM label_results WHERE label = 'EARLY_RUG' AND observation_id BETWEEN 11 AND 40 GROUP BY outcome` возвращает 30 `NEGATIVE`).*
 
 *Проверка заявления «К4: 11/27»*: 11/27 ($40.74\%$) — это строго post-baseline $k_{\text{DROP\_90}} / N_4$. Полная частота сливов Когорты 4 с учётом 4 ранних сливов (`EARLY_RUG`) составляет $15 / 27 = 55.56\%$ [37.31%, 72.41%].
 
@@ -637,6 +639,7 @@ Completed session (`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`, final 60-mi
 - Cohort 6 Amendment 5 Window (`2026-11-02T18:10:00Z` .. `2026-11-03T03:00:00Z`): MISSED_DURING_SMOKE_DIAGNOSTICS (0 runs, 0 observations with `started_at >= 1793729400`, `cohort6_session_summary.json` not created).
 - Cohort 6 session completed (`2026-11-03T18:10:11Z` .. `2026-11-04T03:57:48Z`, N6=42, k_post_baseline=17, k_early_rug=5, k_drained=22, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`drain_verifications_count=0`, `k_B=NOT_MEASURED` due to `observations.pool_creator IS NULL` -> 24 `IntegrityError` after saving 24 live `withdraw_*.json` files; post-hoc **EXPLORATORY** audit on saved live files only: `k_B=15/15` verified, `unverified=2/17` [11.76%]; see §16 Amendment 7).
 - Non-Cohort Shakedown (`2026-11-04T20:38:28Z` .. `2026-11-04T21:54:30Z`, isolated tmp DB): **PASSED** (`admitted=4`, `pools_with_creator=4`, `withdraw_matched=1`, `withdraw_db_recorded=1`, `drain_verifications_count=1`, `withdraw_db_error=0`).
+- Cohort 7 Authorized Window: **`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-05T18:15:00Z`; pre-registered under §17 Amendment 8 & §18 Amendment 9; `unverified_ratio <= 10.0%` preserved; bounded `getTransaction` `null` retry enabled).
 - Cohort 7 session completed (`2026-11-05T18:10:00Z` .. `2026-11-06T04:44:58Z`, N7=35, k_post_baseline=14, k_early_rug=9, k_drained=23, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 3/14 = 21.43% > 10.0%`, `k_B=11/11` on verified post-baseline pools; see §19).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
