@@ -32,4 +32,6 @@ output/
 *backup*
 data/raw/
 data/raw_backup*
+data/withdraw_fetch_errors.jsonl
+*withdraw_fetch_errors.jsonl
 

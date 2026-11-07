@@ -3283,15 +3283,22 @@ def test_replay_cohort6_24_saved_withdraw_files_against_backup_db(tmp_path: Path
     # Verify initial state in temporary DB copy
     conn = sqlite3.connect(f"file:{temp_db}?mode=ro", uri=True)
     init_dv_count = conn.execute("SELECT count(*) FROM cohort4_drain_verifications").fetchone()[0]
-    c6_obs_count = conn.execute(
-        "SELECT count(*) FROM observations WHERE cohort_label='cohort_4_live_websocket' AND started_at >= 1793729400 AND started_at <= 1793761200"
-    ).fetchone()[0]
+    c6_obs_ids = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM observations WHERE cohort_label='cohort_4_live_websocket' AND started_at >= 1793729400 AND started_at <= 1793761200"
+        ).fetchall()
+    }
     conn.close()
     assert init_dv_count == 0
-    assert c6_obs_count == 42
+    assert len(c6_obs_ids) == 42
 
-    # Load all 24 saved live withdraw_*.json files
-    saved_files = sorted((ROOT_DIR / "data" / "tx_audit" / "cohort4").glob("pool_*/withdraw_*.json"))
+    # Load all 24 saved live withdraw_*.json files belonging to Cohort 6 observation IDs
+    saved_files = sorted(
+        f
+        for f in (ROOT_DIR / "data" / "tx_audit" / "cohort4").glob("pool_*/withdraw_*.json")
+        if int(f.parent.name.removeprefix("pool_")) in c6_obs_ids
+    )
     assert len(saved_files) == 24
 
     tx_by_sig: dict[str, dict] = {}
@@ -4305,7 +4312,22 @@ def test_cohort6_24_withdraws_via_worker_queue_with_concurrent_main_thread_write
     temp_db = tmp_path / "cohort6_worker_concurrency.sqlite3"
     shutil.copy2(backup_db, temp_db)
 
-    saved_files = sorted((ROOT_DIR / "data" / "tx_audit" / "cohort4").glob("pool_*/withdraw_*.json"))
+    conn = sqlite3.connect(f"file:{temp_db}?mode=ro", uri=True)
+    c6_obs_ids = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM observations WHERE cohort_label='cohort_4_live_websocket' AND started_at >= 1793729400 AND started_at <= 1793761200"
+        ).fetchall()
+    }
+    conn.close()
+    assert len(c6_obs_ids) == 42
+
+    # Load all 24 saved live withdraw_*.json files belonging to Cohort 6 observation IDs
+    saved_files = sorted(
+        f
+        for f in (ROOT_DIR / "data" / "tx_audit" / "cohort4").glob("pool_*/withdraw_*.json")
+        if int(f.parent.name.removeprefix("pool_")) in c6_obs_ids
+    )
     assert len(saved_files) == 24
 
     tx_by_sig: dict[str, dict] = {}
@@ -4412,5 +4434,269 @@ def test_cohort6_24_withdraws_via_worker_queue_with_concurrent_main_thread_write
     if main_sha_before is not None:
         assert hashlib.sha256(main_db.read_bytes()).hexdigest() == main_sha_before
     assert hashlib.sha256(backup_db.read_bytes()).hexdigest() == backup_sha_before
+
+
+def test_withdraw_fetch_diagnostic_logging_all_scenarios(tmp_path: Path):
+    """Test diagnostic logging for fetch_transaction under all failure and success scenarios.
+
+    Covers:
+    1. HTTP 200 + RPC error (no retry, 1 attempt)
+    2. result=null (2 retries, 3 attempts)
+    3. HTTP 429 (transport failure -> None -> 2 retries, 3 attempts)
+    4. HTTP 503 (transport failure -> None -> 2 retries, 3 attempts)
+    5. Timeout (transport exception -> None -> 2 retries, 3 attempts)
+    6. Invalid JSON (decode error -> None -> 2 retries, 3 attempts)
+    7. JSON list (non-dict -> no retry, 1 attempt)
+    8. Empty dict {} (no retry, 1 attempt)
+    9. Successful response (valid dict -> no failure logged, 1 request)
+
+    Verifies:
+    - Diagnostic log records conform to schema:
+      session_id, utc_time, signature, attempt_number, http_status,
+      exception_type, response_type, rpc_error_code, rpc_error_message,
+      reason, request_duration_seconds.
+    - Zero leakage of API key.
+    - Separate counters for failed attempts and failed events.
+    """
+    from unittest.mock import MagicMock, patch
+    import httpx
+
+    db_file = tmp_path / "test_diag.sqlite3"
+    _init_test_db(db_file)
+    diag_log = tmp_path / "withdraw_fetch_errors.jsonl"
+    secret_key = "secret_rpc_api_key_12345"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url=f"https://mainnet.helius-rpc.com/?api-key={secret_key}",
+        start_utc="2026-11-03T18:10:00Z",
+        end_utc="2026-11-04T03:00:00Z",
+        session_summary_path=tmp_path / "summary.json",
+        audit_cohort4_dir=tmp_path / "audit",
+        drain_csv_path=tmp_path / "drain.csv",
+        discovery_output_dir=tmp_path / "discovery",
+        withdraw_diag_log_path=diag_log,
+    )
+
+    # 1. HTTP 200 + RPC error
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=200)
+        resp_mock.json.return_value = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32005, "message": "Resource exhausted or rate limited"},
+        }
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_rpc_error", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 1
+        assert collector.withdraw_fetch_retried == 0
+        assert collector.withdraw_fetch_failed == 1
+        assert collector.withdraw_fetch_attempt_failed == 1
+
+    # 2. result=null (triggers 2 retries at 1s, 2s -> 3 attempts total)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=200)
+        resp_mock.json.return_value = {"jsonrpc": "2.0", "id": 1, "result": None}
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_null", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 3
+        assert collector.withdraw_fetch_retried == 1
+        assert collector.withdraw_fetch_failed == 2
+        assert collector.withdraw_fetch_attempt_failed == 4  # 1 from scenario 1 + 3
+
+    # 3. HTTP 429 (returns None -> enters null-retry path -> 3 attempts)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=429)
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_429", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 3
+        assert collector.withdraw_fetch_retried == 2
+        assert collector.withdraw_fetch_failed == 3
+        assert collector.withdraw_fetch_attempt_failed == 7
+
+    # 4. HTTP 503 (returns None -> 3 attempts)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=503)
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_503", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 3
+        assert collector.withdraw_fetch_retried == 3
+        assert collector.withdraw_fetch_failed == 4
+        assert collector.withdraw_fetch_attempt_failed == 10
+
+    # 5. Timeout (raises ConnectTimeout -> returns None -> 3 attempts)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        client_mock.post.side_effect = httpx.ConnectTimeout("Connection timed out")
+
+        res = collector.process_live_withdraw_event("sig_timeout", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 3
+        assert collector.withdraw_fetch_retried == 4
+        assert collector.withdraw_fetch_failed == 5
+        assert collector.withdraw_fetch_attempt_failed == 13
+
+    # 6. Invalid JSON (raises JSONDecodeError -> returns None -> 3 attempts)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=200)
+        resp_mock.json.side_effect = json.JSONDecodeError("Invalid JSON", "<html>", 0)
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_bad_json", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 3
+        assert collector.withdraw_fetch_retried == 5
+        assert collector.withdraw_fetch_failed == 6
+        assert collector.withdraw_fetch_attempt_failed == 16
+
+    # 7. JSON list (valid JSON but not dict -> 1 attempt, no retry)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=200)
+        resp_mock.json.return_value = [1, 2, 3]
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_list", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 1
+        assert collector.withdraw_fetch_retried == 5
+        assert collector.withdraw_fetch_failed == 7
+        assert collector.withdraw_fetch_attempt_failed == 17
+
+    # 8. Empty dict {} (valid JSON dict but empty -> 1 attempt, no retry)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=200)
+        resp_mock.json.return_value = {}
+        client_mock.post.return_value = resp_mock
+
+        res = collector.process_live_withdraw_event("sig_empty_dict", sleep_func=lambda s: None)
+        assert res is None
+        assert client_mock.post.call_count == 1
+        assert collector.withdraw_fetch_retried == 5
+        assert collector.withdraw_fetch_failed == 8
+        assert collector.withdraw_fetch_attempt_failed == 18
+
+    # 9. Successful response (valid dict with result -> 0 failures logged)
+    with patch("httpx.Client") as mock_client_cls:
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=200)
+        resp_mock.json.return_value = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "slot": 100,
+                "transaction": {"message": {"accountKeys": ["11111111111111111111111111111111"]}},
+            },
+        }
+        client_mock.post.return_value = resp_mock
+
+        res = collector.fetch_transaction("sig_success")
+        assert res is not None
+        assert res.get("result") is not None
+        assert collector.withdraw_fetch_attempt_failed == 18  # unchanged
+
+    # Validate diagnostic log content
+    assert diag_log.exists()
+    raw_log = diag_log.read_text(encoding="utf-8")
+    assert secret_key not in raw_log  # No API key leaked!
+    lines = [json.loads(line) for line in raw_log.strip().split("\n")]
+    assert len(lines) == 18
+
+    # Inspect records for required fields
+    for rec in lines:
+        assert rec["session_id"] == collector.session_id
+        assert "utc_time" in rec and rec["utc_time"]
+        assert "signature" in rec and rec["signature"]
+        assert rec["attempt_number"] in (1, 2, 3)
+        assert "reason" in rec and rec["reason"]
+        assert "request_duration_seconds" in rec and isinstance(rec["request_duration_seconds"], float)
+
+    # Verify specific reasons
+    assert lines[0]["reason"] == "rpc_error"
+    assert lines[0]["rpc_error_code"] == -32005
+    assert lines[0]["rpc_error_message"] == "Resource exhausted or rate limited"
+
+    assert lines[1]["reason"] == "result_null"
+    assert lines[1]["attempt_number"] == 1
+    assert lines[2]["reason"] == "result_null"
+    assert lines[2]["attempt_number"] == 2
+    assert lines[3]["reason"] == "result_null"
+    assert lines[3]["attempt_number"] == 3
+
+    assert lines[4]["reason"] == "http_429"
+    assert lines[4]["http_status"] == 429
+
+    assert lines[7]["reason"] == "http_503"
+    assert lines[7]["http_status"] == 503
+
+    assert lines[10]["reason"] == "transport_exception"
+    assert lines[10]["exception_type"] == "ConnectTimeout"
+
+    assert lines[13]["reason"] == "json_decode_error"
+    assert lines[13]["exception_type"] == "JSONDecodeError"
+
+    assert lines[16]["reason"] == "non_dict_json"
+    assert lines[16]["response_type"] == "list"
+
+    assert lines[17]["reason"] == "empty_dict"
+    assert lines[17]["response_type"] == "dict"
+
+
+def test_withdraw_diag_log_write_failure_increments_counter_and_warns(tmp_path: Path):
+    """Test that failure to write to the diagnostic log file increments counter and emits a warning without crashing."""
+    from unittest.mock import MagicMock, patch
+
+    db_file = tmp_path / "test_diag_err.sqlite3"
+    _init_test_db(db_file)
+    unwritable_dir = tmp_path / "unwritable_dir"
+    unwritable_dir.mkdir()
+    unwritable_path = unwritable_dir / "sub" / "diag.jsonl"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-03T18:10:00Z",
+        end_utc="2026-11-04T03:00:00Z",
+        session_summary_path=tmp_path / "summary.json",
+        audit_cohort4_dir=tmp_path / "audit",
+        drain_csv_path=tmp_path / "drain.csv",
+        discovery_output_dir=tmp_path / "discovery",
+        withdraw_diag_log_path=unwritable_path,
+    )
+
+    with patch("httpx.Client") as mock_client_cls, patch("pathlib.Path.open", side_effect=OSError("Disk full")):
+        client_mock = MagicMock()
+        mock_client_cls.return_value.__enter__.return_value = client_mock
+        resp_mock = MagicMock(status_code=500)
+        client_mock.post.return_value = resp_mock
+
+        with pytest.warns(RuntimeWarning, match=r"\[WITHDRAW_DIAG\] Failed to write diagnostic log"):
+            res = collector.fetch_transaction("sig_unwritable")
+            assert res is None
+
+        assert collector.withdraw_diag_log_error >= 1
 
 

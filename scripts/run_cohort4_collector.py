@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import defaultdict
 import csv
 from datetime import datetime, timezone, timedelta
 import json
@@ -34,7 +35,8 @@ import tempfile
 import threading
 import time
 from typing import Any
-
+import uuid
+import warnings
 import certifi
 import httpx
 import websockets
@@ -98,6 +100,7 @@ class Cohort4Collector:
         shakedown: bool = False,
         shakedown_min_drains: int = 1,
         shakedown_max_minutes: float = 120.0,
+        withdraw_diag_log_path: Path | str | None = None,
     ):
         self.db_path = Path(db_path)
         self.shakedown = bool(shakedown)
@@ -149,6 +152,10 @@ class Cohort4Collector:
                 audit_cohort4_dir
                 or (self.db_path.parent / "shakedown_tx_audit")
             )
+            self.withdraw_diag_log_path = Path(
+                withdraw_diag_log_path
+                or (self.db_path.parent / "shakedown_withdraw_fetch_errors.jsonl")
+            )
         else:
             default_summary_name = (
                 "cohort7_session_summary.json"
@@ -179,6 +186,16 @@ class Cohort4Collector:
                 or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
             )
             self.audit_cohort4_dir = audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
+            if self.db_path.resolve() == default_prod_db:
+                self.withdraw_diag_log_path = Path(
+                    withdraw_diag_log_path
+                    or (ROOT_DIR / "data" / "withdraw_fetch_errors.jsonl")
+                )
+            else:
+                self.withdraw_diag_log_path = Path(
+                    withdraw_diag_log_path
+                    or (self.db_path.parent / "withdraw_fetch_errors.jsonl")
+                )
 
         self.raw_dir = self.db_path.parent / "raw"
         self.raw_dir.mkdir(parents=True, exist_ok=True)
@@ -204,6 +221,11 @@ class Cohort4Collector:
         self.withdraw_fetch_failed: int = 0
         self.withdraw_fetch_retried: int = 0
         self.withdraw_fetch_recovered: int = 0
+        self.withdraw_fetch_attempt_failed: int = 0
+        self.withdraw_diag_log_error: int = 0
+        self.session_id: str = f"session_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+        self._fetch_attempt_lock = threading.Lock()
+        self._signature_fetch_attempts: dict[str, int] = defaultdict(int)
         self.withdraw_ws_block_seconds: float = 0.0
         self.withdraw_retry_sleep_seconds: float = 0.0
         self.withdraw_queue_max_depth: int = 0
@@ -872,8 +894,12 @@ class Cohort4Collector:
             "fetch_failed": self.withdraw_fetch_failed,
             "fetch_retried": self.withdraw_fetch_retried,
             "fetch_recovered": self.withdraw_fetch_recovered,
+            "fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
+            "diag_log_error": self.withdraw_diag_log_error,
             "withdraw_fetch_retried": self.withdraw_fetch_retried,
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
+            "withdraw_fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
+            "withdraw_diag_log_error": self.withdraw_diag_log_error,
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
             "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
             "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
@@ -913,6 +939,8 @@ class Cohort4Collector:
             "withdraw_fetch_failed": self.withdraw_fetch_failed,
             "withdraw_fetch_retried": self.withdraw_fetch_retried,
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
+            "withdraw_fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
+            "withdraw_diag_log_error": self.withdraw_diag_log_error,
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
             "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
             "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
@@ -1022,6 +1050,8 @@ class Cohort4Collector:
             "withdraw_received": self.withdraw_received,
             "withdraw_fetched": self.withdraw_fetched,
             "withdraw_fetch_failed": self.withdraw_fetch_failed,
+            "withdraw_fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
+            "withdraw_diag_log_error": self.withdraw_diag_log_error,
             "withdraw_fetch_retried": self.withdraw_fetch_retried,
             "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
             "withdraw_matched": self.withdraw_matched,
@@ -1046,7 +1076,7 @@ class Cohort4Collector:
             f"Admitted Pools:           {rep['admitted_pools_count']}",
             f"Pools with pool_creator:  {rep['pools_with_creator_count']}",
             f"Withdraw Received:        {rep['withdraw_received']}",
-            f"Withdraw Fetched:         {rep['withdraw_fetched']} (fetch_failed: {rep['withdraw_fetch_failed']})",
+            f"Withdraw Fetched:         {rep['withdraw_fetched']} (fetch_failed: {rep['withdraw_fetch_failed']}, attempt_failed: {rep.get('withdraw_fetch_attempt_failed', 0)}, diag_errors: {rep.get('withdraw_diag_log_error', 0)})",
             f"Withdraw Matched:         {rep['withdraw_matched']} (unmatched: {rep['withdraw_unmatched']})",
             f"Withdraw DB Recorded:     {rep['withdraw_db_recorded']} (cohort4_drain_verifications rows: {rep['drain_verifications_count']})",
             f"Withdraw DB Errors:       {rep['withdraw_db_error']}",
@@ -1229,8 +1259,63 @@ class Cohort4Collector:
         )
         return record
 
-    def fetch_transaction(self, signature: str) -> dict | None:
-        """Fetch parsed transaction details via getTransaction (commitment='confirmed' matching logsSubscribe)."""
+    def _log_withdraw_diag_failure(
+        self,
+        signature: str,
+        attempt_number: int,
+        utc_time: str,
+        http_status: int | None,
+        exception_type: str | None,
+        response_type: str | None,
+        rpc_error_code: int | None,
+        rpc_error_message: str | None,
+        reason: str,
+        request_duration_seconds: float,
+    ) -> None:
+        """Persist a single failed fetch attempt to the diagnostic log file.
+
+        Sanitizes output: excludes URLs and API keys, and truncates error messages.
+        Increments withdraw_fetch_attempt_failed. If file writing fails,
+        increments withdraw_diag_log_error and issues a warning without crashing.
+        """
+        self.withdraw_fetch_attempt_failed += 1
+        record = {
+            "session_id": getattr(self, "session_id", "unknown_session"),
+            "utc_time": utc_time,
+            "signature": signature,
+            "attempt_number": attempt_number,
+            "http_status": http_status,
+            "exception_type": exception_type,
+            "response_type": response_type,
+            "rpc_error_code": rpc_error_code,
+            "rpc_error_message": (str(rpc_error_message)[:200] if rpc_error_message is not None else None),
+            "reason": reason,
+            "request_duration_seconds": request_duration_seconds,
+        }
+        try:
+            target_path = Path(self.withdraw_diag_log_path)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            with target_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as log_err:
+            self.withdraw_diag_log_error += 1
+            warnings.warn(
+                f"[WITHDRAW_DIAG] Failed to write diagnostic log to {self.withdraw_diag_log_path}: {log_err}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+    def fetch_transaction(self, signature: str, attempt_number: int | None = None) -> dict | None:
+        """Fetch parsed transaction details via getTransaction (commitment='confirmed' matching logsSubscribe).
+
+        Emits diagnostic failure records without altering request payload, return values,
+        retry policy, live permit, or pool admission rules.
+        """
+        with self._fetch_attempt_lock:
+            if attempt_number is None:
+                self._signature_fetch_attempts[signature] += 1
+                attempt_number = self._signature_fetch_attempts[signature]
+
         payload = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -1244,13 +1329,133 @@ class Cohort4Collector:
                 },
             ],
         }
+        t0 = time.perf_counter()
+        utc_now = datetime.now(timezone.utc).isoformat()
+        http_status: int | None = None
+        exception_type: str | None = None
+        response_type: str | None = None
+        rpc_error_code: int | None = None
+        rpc_error_message: str | None = None
+
         try:
             with httpx.Client(timeout=20.0, verify=certifi.where()) as client:
                 resp = client.post(self.rpc_url, json=payload)
+                duration_s = round(time.perf_counter() - t0, 6)
+                http_status = resp.status_code
                 if resp.status_code != 200:
+                    self._log_withdraw_diag_failure(
+                        signature=signature,
+                        attempt_number=attempt_number,
+                        utc_time=utc_now,
+                        http_status=http_status,
+                        exception_type=None,
+                        response_type=None,
+                        rpc_error_code=None,
+                        rpc_error_message=None,
+                        reason=f"http_{resp.status_code}",
+                        request_duration_seconds=duration_s,
+                    )
                     return None
-                return resp.json()
-        except Exception:
+
+                try:
+                    body = resp.json()
+                except Exception as json_err:
+                    self._log_withdraw_diag_failure(
+                        signature=signature,
+                        attempt_number=attempt_number,
+                        utc_time=utc_now,
+                        http_status=http_status,
+                        exception_type=type(json_err).__name__,
+                        response_type="invalid_json",
+                        rpc_error_code=None,
+                        rpc_error_message=None,
+                        reason="json_decode_error",
+                        request_duration_seconds=duration_s,
+                    )
+                    return None
+
+                response_type = type(body).__name__
+                if not isinstance(body, dict):
+                    self._log_withdraw_diag_failure(
+                        signature=signature,
+                        attempt_number=attempt_number,
+                        utc_time=utc_now,
+                        http_status=http_status,
+                        exception_type=None,
+                        response_type=response_type,
+                        rpc_error_code=None,
+                        rpc_error_message=None,
+                        reason="non_dict_json",
+                        request_duration_seconds=duration_s,
+                    )
+                    return body
+
+                if not body:
+                    self._log_withdraw_diag_failure(
+                        signature=signature,
+                        attempt_number=attempt_number,
+                        utc_time=utc_now,
+                        http_status=http_status,
+                        exception_type=None,
+                        response_type=response_type,
+                        rpc_error_code=None,
+                        rpc_error_message=None,
+                        reason="empty_dict",
+                        request_duration_seconds=duration_s,
+                    )
+                    return body
+
+                if body.get("error") is not None:
+                    err_obj = body.get("error")
+                    if isinstance(err_obj, dict):
+                        rpc_error_code = err_obj.get("code")
+                        rpc_error_message = err_obj.get("message")
+                    else:
+                        rpc_error_message = str(err_obj)
+                    self._log_withdraw_diag_failure(
+                        signature=signature,
+                        attempt_number=attempt_number,
+                        utc_time=utc_now,
+                        http_status=http_status,
+                        exception_type=None,
+                        response_type=response_type,
+                        rpc_error_code=rpc_error_code,
+                        rpc_error_message=rpc_error_message,
+                        reason="rpc_error",
+                        request_duration_seconds=duration_s,
+                    )
+                    return body
+
+                if "result" in body and body.get("result") is None:
+                    self._log_withdraw_diag_failure(
+                        signature=signature,
+                        attempt_number=attempt_number,
+                        utc_time=utc_now,
+                        http_status=http_status,
+                        exception_type=None,
+                        response_type=response_type,
+                        rpc_error_code=None,
+                        rpc_error_message=None,
+                        reason="result_null",
+                        request_duration_seconds=duration_s,
+                    )
+                    return body
+
+                return body
+        except Exception as exc:
+            duration_s = round(time.perf_counter() - t0, 6)
+            self._log_withdraw_diag_failure(
+                signature=signature,
+                attempt_number=attempt_number,
+                utc_time=utc_now,
+                http_status=http_status,
+                exception_type=type(exc).__name__,
+                response_type=response_type,
+                rpc_error_code=None,
+                rpc_error_message=None,
+                reason="transport_exception",
+                request_duration_seconds=duration_s,
+            )
             return None
 
     def on_stream_a_withdraw_notification(
