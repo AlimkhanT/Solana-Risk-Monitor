@@ -4700,3 +4700,177 @@ def test_withdraw_diag_log_write_failure_increments_counter_and_warns(tmp_path: 
         assert collector.withdraw_diag_log_error >= 1
 
 
+def test_v1_versioned_transaction_parse_and_criterion_b(tmp_path: Path):
+    """Test parsing and Criterion B evaluation of Solana Version 1 (v1) getTransaction response fixture."""
+    from risk_monitor.tx_parser import parse_drain_transaction
+
+    creator = "6TfDwSUxhaQqhtGW1gPvWnXGuGz6jD5tZXGH48UTPoNA"
+    v1_tx = {
+        "jsonrpc": "2.0",
+        "result": {
+            "slot": 466647684,
+            "version": 1,
+            "blockTime": 1794083520,
+            "meta": {
+                "err": None,
+                "fee": 5000,
+                "logMessages": [
+                    "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+                    "Program log: Instruction: Withdraw",
+                    "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+                ],
+                "preTokenBalances": [
+                    {
+                        "accountIndex": 1,
+                        "mint": "So11111111111111111111111111111111111111112",
+                        "owner": "vault_wsol",
+                        "uiTokenAmount": {"amount": "1000000000", "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 2,
+                        "mint": "TargetMint1111111111111111111111111111111111",
+                        "owner": "vault_target",
+                        "uiTokenAmount": {"amount": "5000000000", "decimals": 6},
+                    },
+                    {
+                        "accountIndex": 3,
+                        "mint": "LpMint1111111111111111111111111111111111111111",
+                        "owner": creator,
+                        "uiTokenAmount": {"amount": "2236067977", "decimals": 6},
+                    },
+                ],
+                "postTokenBalances": [
+                    {
+                        "accountIndex": 1,
+                        "mint": "So11111111111111111111111111111111111111112",
+                        "owner": "vault_wsol",
+                        "uiTokenAmount": {"amount": "100000000", "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 2,
+                        "mint": "TargetMint1111111111111111111111111111111111",
+                        "owner": "vault_target",
+                        "uiTokenAmount": {"amount": "500000000", "decimals": 6},
+                    },
+                    {
+                        "accountIndex": 3,
+                        "mint": "LpMint1111111111111111111111111111111111111111",
+                        "owner": creator,
+                        "uiTokenAmount": {"amount": "0", "decimals": 6},
+                    },
+                ],
+            },
+            "transaction": {
+                "signatures": ["5v1SigWithdraw1111111111111111111111111111111111111111111111111111111111111111111111111"],
+                "message": {
+                    "accountKeys": [
+                        creator,
+                        "vault_wsol",
+                        "vault_target",
+                        "LpMint1111111111111111111111111111111111111111",
+                        "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+                    ],
+                    "instructions": [],
+                    "recentBlockhash": "11111111111111111111111111111111",
+                },
+            },
+        },
+        "id": 1,
+    }
+
+    # 1. Direct parser verification on v1 fixture
+    res = parse_drain_transaction(v1_tx, pool_creator=creator)
+    assert res is not None
+    assert res["signer"] == creator
+    assert res["signer_is_creator"] is True
+    assert res["creator_lp_pre"] == 2236067977
+    assert res["creator_lp_post"] == 0
+    assert res["creator_lp_share_pre"] >= 0.90
+    assert res["both_vault_deltas_negative"] is True
+    assert res["criterion_b_passed"] is True
+
+    # 2. Collector record_drain_artifact pipeline verification (DB + CSV + Audit Dir)
+    db_file = tmp_path / "test_v1_drain.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "summary.json"
+    csv_file = tmp_path / "drain_verification.csv"
+    audit_dir = tmp_path / "tx_audit"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-08T18:10:00Z",
+        end_utc="2026-11-09T04:00:00Z",
+        session_summary_path=summary_file,
+        drain_csv_path=csv_file,
+        audit_cohort4_dir=audit_dir,
+    )
+
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label) "
+        "VALUES (301, 'TargetMint1111111111111111111111111111111111', 'PoolAddr11111111111111111111111111111111111', 1794100000, 3600, 60, '1000000000', ?, 'cohort_4_live_websocket')",
+        (creator,),
+    )
+    conn.commit()
+    conn.close()
+
+    sig = "5v1SigWithdraw1111111111111111111111111111111111111111111111111111111111111111111111111"
+    rec = collector.record_drain_artifact(
+        oid=301,
+        pool="PoolAddr11111111111111111111111111111111111",
+        creator=creator,
+        sig=sig,
+        tx_resp=v1_tx,
+    )
+
+    assert rec is not None
+    assert rec["creator_lp_pre"] == 2236067977
+    assert rec["creator_lp_post"] == 0
+    assert rec["creator_lp_share_pre"] >= 0.90
+    assert rec["lp_burned"] == 2236067977
+    assert rec["both_vault_deltas_negative"] == 1
+    assert rec["criterion_b_passed"] == 1
+
+    # Verify written to audit JSON
+    audit_file = audit_dir / "pool_301" / f"withdraw_{sig}.json"
+    assert audit_file.exists()
+
+    # Verify persisted in DB
+    conn = db.connect(db_file)
+    db_rows = db.get_drain_verifications(conn)
+    conn.close()
+    assert len(db_rows) == 1
+    assert db_rows[0]["observation_id"] == 301
+    assert db_rows[0]["criterion_b_passed"] == 1
+
+    # Verify appended to CSV
+    assert csv_file.exists()
+    csv_text = csv_file.read_text(encoding="utf-8")
+    assert sig in csv_text
+    assert ",1," in csv_text
+
+    # 3. Negative controls on v1 transactions
+    # Negative Control A: Signer is not the pool creator
+    v1_wrong_signer = json.loads(json.dumps(v1_tx))
+    v1_wrong_signer["result"]["transaction"]["message"]["accountKeys"][0] = "OtherSigner111111111111111111111111111111111"
+    res_wrong_signer = parse_drain_transaction(v1_wrong_signer, pool_creator=creator)
+    assert res_wrong_signer is not None
+    assert res_wrong_signer["signer_is_creator"] is False
+    assert res_wrong_signer["criterion_b_passed"] is False
+
+    # Negative Control B: Partial withdrawal (creator_lp_post > 0, not full burn)
+    v1_partial = json.loads(json.dumps(v1_tx))
+    v1_partial["result"]["meta"]["postTokenBalances"][2]["uiTokenAmount"]["amount"] = "500000000"
+    res_partial = parse_drain_transaction(v1_partial, pool_creator=creator)
+    assert res_partial is not None
+    assert res_partial["criterion_b_passed"] is False
+
+    # Negative Control C: Failed transaction (meta.err is present)
+    v1_failed = json.loads(json.dumps(v1_tx))
+    v1_failed["result"]["meta"]["err"] = {"InstructionError": [0, "Custom"]}
+    res_failed = parse_drain_transaction(v1_failed, pool_creator=creator)
+    assert res_failed is None
+
+
+
