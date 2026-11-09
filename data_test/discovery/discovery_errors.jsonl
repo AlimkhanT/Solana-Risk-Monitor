@@ -119,3 +119,7 @@
 {"utc_time": "2026-11-04T02:41:36.927632+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.56s", "downtime_s": 2.56}
 {"utc_time": "2026-11-04T02:56:00.123600+00:00", "type": "WS_EXCEPTION", "details": "IntegrityError: NOT NULL constraint failed: cohort4_drain_verifications.pool_creator (attempt #1, backoff 2.32s)", "downtime_s": 0.0}
 {"utc_time": "2026-11-04T02:56:03.126549+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.00s", "downtime_s": 3.0}
+{"utc_time": "2026-11-08T19:29:03.836016+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.08s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-08T19:29:06.444814+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.61s", "downtime_s": 2.61}
+{"utc_time": "2026-11-08T22:39:06.955198+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.44s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-08T22:39:09.967309+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.01s", "downtime_s": 3.01}
