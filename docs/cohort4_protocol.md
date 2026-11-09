@@ -714,6 +714,79 @@ In the 15-minute shakedown probe, only 1 pool was admitted into the isolated tem
    - The outcome of Cohort 7 remains permanently frozen as `MEASUREMENT_INCOMPLETE` ($k_{\text{unverified}}/k_{\text{post\_baseline}} = 3/14 = 21.43\% > 10.0\%$).
    - Retrospective alteration of prior cohort datasets, labels, or decisions is strictly forbidden.
 
+
+---
+
+## 21. Cohort 8 Results, Verification Analysis, and Protocol Verdict
+
+Adopted and frozen following completion of Cohort 8 intake and monitoring horizons on 2026-11-09:
+
+### 21.1 Execution Summary & Intake Verification
+
+1. **Intake Window & Horizon**:
+   - Authorized window: `2026-11-08T18:10:00Z` .. `2026-11-09T04:00:00Z`.
+   - Standby mode `--wait-for-window` activated at `12:10:30 UTC` (5.99 hours before start, within 6-hour limit).
+   - Execution started promptly at `18:10:00 UTC`.
+   - Final pool horizon completed by `2026-11-09T05:00:00Z`.
+2. **Sample Size Gate**:
+   - Total admitted pools: $N_8 = 49$ ($49 \ge 30$, sample size condition passed; `INSUFFICIENT_SAMPLE` does not apply).
+3. **Stream Health & Reconnect Telemetry**:
+   - `reconnect_count`: 2
+   - `downtime_seconds`: 5.62s (Gap 1: `19:29:03.836Z`–`19:29:06.444Z`, 2.61s; Gap 2: `22:39:06.955Z`–`22:39:09.967Z`, 3.01s).
+   - Zero pool creation, admission, or snapshot overlap with disconnect intervals (`estimated_missed_events = 0`).
+4. **RPC Fetch & Versioned Transaction Performance**:
+   - `withdraw_received`: 2,752
+   - `withdraw_fetched`: 2,752 (**100.0%**)
+   - `withdraw_fetch_failed`: 0
+   - `withdraw_fetch_attempt_failed`: 0
+   - `withdraw_fetch_retried`: 0
+   - `withdraw_diag_log_error`: 0
+   - JSON-RPC error `-32015`: **0 occurrences** (fix via `maxSupportedTransactionVersion: 1` confirmed 100% effective in production).
+
+### 21.2 Empirical Drain Distribution & Protocol Classification
+
+1. **Drain Accounting (Option 4B Scope)**:
+   - Total admitted pools: $N_8 = 49$.
+   - Post-baseline reserve drops ($\ge 90\%$): $k_{\text{post\_baseline}} = 21$ (`POOL_RESERVE_DROP_90 == POSITIVE`).
+   - Pre-baseline early rugs: $k_{\text{early\_rug}} = 6$ (`EARLY_RUG == POSITIVE`, tagged `UNVERIFIED_PRE_ADMISSION`).
+   - Total physical drains: $k_{\text{drained}} = k_{\text{post\_baseline}} + k_{\text{early\_rug}} = 21 + 6 = 27$ ($55.10\%$).
+   - Negative (surviving) pools: 22 pools (`POOL_RESERVE_DROP_90 == NEGATIVE`).
+2. **Measurement Validity Gate (§13.2)**:
+   - Verified post-baseline drains: $k_{\text{verified}} = 20$.
+   - Unverified post-baseline drains: $k_{\text{unverified}} = 1$ (Pool #283).
+   - Unverified ratio:
+     $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{post\_baseline}}} = \frac{1}{21} = 4.76\% \le 10.0\% \implies \mathbf{MEASUREMENT\_VALID}.$$
+     (First empirically valid replication session under Option 4B since Cohort 2).
+3. **Analysis of Unverified Drain (Pool #283)**:
+   - Pool: `5vGQtQz4qM6TG9x3YpspHXukU5hqihZgpstqqLL9TMHb`, Creator: `AHSpJxbTAPrRtzzSkp79HFgWCt9gyDJX6P371tuaHn2H`.
+   - Admitted at `23:34:09 UTC` (baseline: 301,671,735 lamports); at Check 1 (`23:35:29 UTC`, +80s) reserve dropped by 100.0% to 673 lamports.
+   - Zero `Instruction: Withdraw` events occurred on-chain for this pool; reserve drain occurred via regular AMM Swap dump or token transfer rather than CPMM Withdraw instruction. Classified as `UNVERIFIED` per §13.2.
+4. **Mechanism Verification (Criterion B)**:
+   - Among 20 verified post-baseline drained pools, 19 passed all 6 conditions of Criterion B ($k_B = 19$).
+   - 1 pool failed Criterion B: Pool #261 (creator executed 4 withdraw instructions with `creator_lp_pre == 0` $\implies$ `creator_lp_share_pre == 0.0% < 90%`).
+   - Conformity ratio:
+     $$\frac{k_B}{k_{\text{verified}}} = \frac{19}{20} = 95.0\% \in [90.0\%, 100.0\%).$$
+5. **Primary Protocol Verdict**:
+   - Primary replication metric:
+     $$p_4 = \frac{k_B}{N_8} = \frac{19}{49} = 38.78\%.$$
+   - Rate evaluation against replication corridor $[45.0\%, 85.0\%]$:
+     $$\hat{p}_4 = 38.78\% < 45.0\% \implies \mathbf{RATE\_DRIFT}.$$
+   - Outcome classification by §6.3 precedence rules:
+     Under §6.3 Step 4 and Table §6.3.1, `PARTIAL_SUPPORT` strictly precedes `RATE_DRIFT` when $90\% \le k_B / k_{\text{verified}} < 100\%$.
+   - **Primary Classification**: **`PARTIAL_SUPPORT`** (dominant creator drain mechanism confirmed on 95.0% of verified drained pools).
+   - **Secondary Rate Note**: **`RATE_DRIFT`** (macro drain frequency $38.78\%$ drifted below the historical Cohort 2 corridor $[45\%, 85\%]$).
+
+### 21.3 Known Operational Limitation: Production CLI Flags Routing Defect
+
+1. **Defect Description**:
+   - In `scripts/run_cohort4_collector.py` (lines 2249–2259 in `main()`), CLI arguments `--drain-csv` and `--audit-dir` were parsed by `argparse`, but omitted from the `Cohort4Collector(...)` constructor call in the production execution branch.
+   - Consequently, the collector fell back to default parameters:
+     - CSV output: `data/cohort4_drain_verification.csv` (28 Cohort 8 rows appended, total 43 rows).
+     - Audit output: `data/tx_audit/cohort4/` (24 subdirectories `pool_251` through `pool_298`, containing 28 JSON files).
+2. **Impact & Disposition**:
+   - Zero data loss: all 28 transactions and LP verification metrics were saved completely and reliably in the database and default file paths.
+   - Documented as an explicit known operational limitation without changing code in this iteration.
+
 ---
 
 ## PRE_REGISTRATION_STATUS
@@ -728,7 +801,7 @@ In the 15-minute shakedown probe, only 1 pool was admitted into the isolated tem
 - Cohort 7 Authorized Window: **`2026-11-05T18:10:00Z` .. `2026-11-06T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-05T18:15:00Z`; pre-registered under §17 Amendment 8 & §18 Amendment 9; `unverified_ratio <= 10.0%` preserved; bounded `getTransaction` `null` retry enabled).
 - Cohort 7 session completed (`2026-11-05T18:10:00Z` .. `2026-11-06T04:44:58Z`, N7=35, k_post_baseline=14, k_early_rug=9, k_drained=23, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 3/14 = 21.43% > 10.0%`, `k_B=11/11` on verified post-baseline pools; see §19).
 - Non-Cohort Diagnostic Probe & Shakedown (`2026-11-07T20:25:03Z` .. `2026-11-07T20:40:04Z`, isolated tmp DB): **PASSED** (`withdraw_received=45`, `withdraw_fetched=45`, `withdraw_fetch_failed=0`, `rpc_error -32015` eliminated via `maxSupportedTransactionVersion: 1`; see §20 Amendment 10).
-- Cohort 8 Authorized Window: **`2026-11-08T18:10:00Z` .. `2026-11-09T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-08T18:15:00Z`; pre-registered under §20 Amendment 10; `unverified_ratio <= 10.0%` preserved; `maxSupportedTransactionVersion: 1` enabled).
+- Cohort 8 session completed (`2026-11-08T18:10:00Z` .. `2026-11-09T05:00:00Z`, N8=49, k_post_baseline=21, k_early_rug=6, k_drained=27, rpc_backfill_events_count=0): **MEASUREMENT_VALID** (`unverified_ratio = 1/21 = 4.76% <= 10.0%`, `k_B=19/20 = 95.0%` on verified post-baseline pools, `p4 = 19/49 = 38.78%`). Primary verdict: **PARTIAL_SUPPORT**; secondary: **RATE_DRIFT** (see §21).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;

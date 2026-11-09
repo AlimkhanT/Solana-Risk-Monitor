@@ -88,3 +88,20 @@ In the 15-minute shakedown probe, only 1 pool was admitted into the isolated tem
 5. **Anti-Harking / Pre-Registration Invariance Clause**:
    - The outcome of Cohort 7 remains permanently frozen as `MEASUREMENT_INCOMPLETE` ($k_{\text{unverified}}/k_{\text{post\_baseline}} = 3/14 = 21.43\% > 10.0\%$).
    - Retrospective alteration of prior cohort datasets, labels, or decisions is strictly forbidden.
+
+---
+
+### 6. Cohort 8 Execution Results and Protocol Verdict
+
+Cohort 8 data collection concluded on 2026-11-09 with full horizon completion:
+- **Intake**: $N_8 = 49$ admitted pools ($49 \ge 30$, sample gate passed).
+- **RPC Stability**: 2,752/2,752 withdraw events fetched successfully (100.0%, 0 failures, 0 retried, RPC error `-32015` eliminated).
+- **Drain Outcomes**: $k_{\text{post\_baseline}} = 21$, $k_{\text{early\_rug}} = 6$ (`UNVERIFIED_PRE_ADMISSION`), $k_{\text{drained}} = 27$ ($55.10\%$).
+- **Verification Gate**: $k_{\text{verified}} = 20$, $k_{\text{unverified}} = 1$ (Pool #283, 100% reserve loss in 80s via non-withdraw swap-dump).
+  $$\text{unverified\_ratio} = \frac{1}{21} = 4.76\% \le 10.0\% \implies \mathbf{MEASUREMENT\_VALID}.$$
+- **Mechanism Conformity**: $k_B = 19$ out of 20 verified ($95.0\% \in [90\%, 100\%)$). Pool #261 failed Criterion B (`creator_lp_pre == 0`).
+- **Primary Metric**: $p_4 = 19/49 = 38.78\%$.
+- **Protocol Classification**:
+  - **Primary Verdict**: **`PARTIAL_SUPPORT`** (precedes `RATE_DRIFT` under §6.3 Step 4; dominant creator drain confirmed on 95.0% of verified drained pools).
+  - **Secondary Rate Note**: **`RATE_DRIFT`** ($38.78\% < 45.0\%$).
+- **Known Operational Limitation**: CLI flags `--drain-csv` and `--audit-dir` were omitted in the production constructor call (`scripts/run_cohort4_collector.py` lines 2249–2259), routing outputs to default paths `data/cohort4_drain_verification.csv` and `data/tx_audit/cohort4/`. All 28 records preserved without data loss; logged as a known limitation without code change.
