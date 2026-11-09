@@ -4873,4 +4873,64 @@ def test_v1_versioned_transaction_parse_and_criterion_b(tmp_path: Path):
     assert res_failed is None
 
 
+def test_production_main_passes_drain_csv_and_audit_dir(monkeypatch, tmp_path):
+    """Verify that CLI flags --drain-csv and --audit-dir are passed to Cohort4Collector in production mode."""
+    from scripts import run_cohort4_collector
+
+    captured_kwargs = {}
+
+    def mock_init(self, *args, **kwargs):
+        captured_kwargs.update(kwargs)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(run_cohort4_collector.Cohort4Collector, "__init__", mock_init)
+
+    test_db = tmp_path / "monitor_test.sqlite3"
+    custom_csv = tmp_path / "cohort9_drain_verification.csv"
+    custom_audit = tmp_path / "tx_audit" / "cohort9"
+    custom_summary = tmp_path / "cohort9_session_summary.json"
+
+    test_argv = [
+        "run_cohort4_collector.py",
+        "--db", str(test_db),
+        "--rpc-url", "https://mainnet.helius-rpc.com/?api-key=test",
+        "--summary-path", str(custom_summary),
+        "--drain-csv", str(custom_csv),
+        "--audit-dir", str(custom_audit),
+        "--cohort", "cohort_9",
+    ]
+    monkeypatch.setattr(sys, "argv", test_argv)
+
+    with pytest.raises(SystemExit) as exc_info:
+        run_cohort4_collector.main()
+    assert exc_info.value.code == 0
+
+    assert captured_kwargs.get("drain_csv_path") == custom_csv
+    assert captured_kwargs.get("audit_cohort4_dir") == custom_audit
+    assert captured_kwargs.get("session_summary_path") == custom_summary
+    assert captured_kwargs.get("cohort") == "cohort_9"
+
+
+def test_production_collector_custom_artifact_paths(tmp_path):
+    """Verify that Cohort4Collector in non-shakedown mode respects custom drain_csv_path and audit_cohort4_dir."""
+    test_db = tmp_path / "monitor.sqlite3"
+    _init_test_db(test_db)
+    custom_csv = tmp_path / "custom_drain.csv"
+    custom_audit = tmp_path / "custom_audit"
+
+    collector = Cohort4Collector(
+        db_path=test_db,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-10T18:10:00Z",
+        end_utc="2026-11-11T04:00:00Z",
+        drain_csv_path=custom_csv,
+        audit_cohort4_dir=custom_audit,
+    )
+
+    assert collector.drain_csv_path == custom_csv
+    assert collector.audit_cohort4_dir == custom_audit
+    assert custom_audit.exists()
+
+
+
 

@@ -181,11 +181,13 @@ class Cohort4Collector:
                 else:
                     self.cohort = "cohort_6"
 
-            self.drain_csv_path = (
+            self.drain_csv_path = Path(
                 drain_csv_path
                 or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
             )
-            self.audit_cohort4_dir = audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
+            self.audit_cohort4_dir = Path(
+                audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
+            )
             if self.db_path.resolve() == default_prod_db:
                 self.withdraw_diag_log_path = Path(
                     withdraw_diag_log_path
@@ -2254,6 +2256,8 @@ def main():
             target_batch=args.target_batch,
             pool_ceiling=args.pool_ceiling,
             session_summary_path=args.summary_path,
+            drain_csv_path=args.drain_csv,
+            audit_cohort4_dir=args.audit_dir,
             wait_for_window=args.wait_for_window,
             cohort=args.cohort,
         )
