@@ -785,13 +785,52 @@ Adopted and frozen following completion of Cohort 8 intake and monitoring horizo
      - Audit output: `data/tx_audit/cohort4/` (24 subdirectories `pool_251` through `pool_298`, containing 28 JSON files).
 2. **Impact & Disposition**:
    - Zero data loss: all 28 transactions and LP verification metrics were saved completely and reliably in the database and default file paths.
-   - Documented as an explicit known operational limitation without changing code in this iteration.
+   - Resolved in Amendment 11 (§22).
+
+---
+
+## 22. AMENDMENT 11 (2026-11-09, CLI FLAGS ROUTING FIX & PRE-REGISTRATION OF COHORT 9)
+
+Adopted and frozen prior to Cohort 9 data collection:
+
+### 22.1 CLI Flags Routing Defect Resolution
+
+1. **Defect Resolution**:
+   - In `scripts/run_cohort4_collector.py` (lines 2256–2257), `drain_csv_path=args.drain_csv` and `audit_cohort4_dir=args.audit_dir` were explicitly wired into the production `Cohort4Collector(...)` constructor call.
+   - Path normalization was updated to wrap paths in `Path(...)` instances (`Path(drain_csv_path or ...)` and `Path(audit_cohort4_dir or ...)`).
+   - Unit tests `test_production_main_passes_drain_csv_and_audit_dir` and `test_production_collector_custom_artifact_paths` in `tests/test_cohort4_collector.py` confirm end-to-end routing.
+
+### 22.2 Pre-Registration of Cohort 9
+
+1. **Authorized Execution Window**:
+   - **`start_utc`**: `2026-11-10T18:10:00Z` (`23:10 +05`)
+   - **`end_utc`**: `2026-11-11T04:00:00Z` (`09:00 +05`)
+   - **Start Tolerance**: `+5 minutes` (up to `2026-11-10T18:15:00Z`).
+   - **Standby Mode**: `--wait-for-window` authorized starting at `2026-11-10T12:10:00Z` (`17:10 +05`, up to 6 hours prior to `start_utc`).
+2. **Sample Size Gate**:
+   - Target batch: $N = 50$ admitted pools (`target_batch = 50`).
+   - Minimum sample size: $N_{\min} = 30$. If $N_9 < 30$, session outcome is classified as `INSUFFICIENT_SAMPLE`.
+3. **Dedicated Artifact Paths**:
+   - Database: `data/monitor.sqlite3`
+   - Pre-cohort backup: `data/monitor_backup_pre_cohort9.sqlite3`
+   - Session summary: `data/cohort9_session_summary.json`
+   - Drain verification CSV: `data/cohort9_drain_verification.csv`
+   - Transaction audit directory: `data/tx_audit/cohort9`
+   - Diagnostic error log: `data/withdraw_fetch_errors.jsonl`
+4. **Success Criterion & Replication Bounds (Option 4B Invariant)**:
+   - **Verification Completeness**:
+     $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{post\_baseline}}} \le 10.0\%$$
+   - **Replication Bounds**: Primary metric $p_4 = k_B / N_9$ evaluated against $[45.0\%, 85.0\%]$.
+   - **Conformity Threshold**: $k_B / k_{\text{verified}} \ge 90.0\%$ for `PARTIAL_SUPPORT` and $100.0\%$ for full mechanistic confirmation.
+5. **Anti-Harking / Pre-Registration Invariance Clause**:
+   - Cohort 8 outcome remains permanently frozen as `PARTIAL_SUPPORT` (primary) / `RATE_DRIFT` (secondary).
+   - Retrospective alteration of prior cohort datasets, labels, or decisions is strictly forbidden.
 
 ---
 
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9 & 10 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 & 11 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
@@ -802,6 +841,7 @@ Adopted and frozen following completion of Cohort 8 intake and monitoring horizo
 - Cohort 7 session completed (`2026-11-05T18:10:00Z` .. `2026-11-06T04:44:58Z`, N7=35, k_post_baseline=14, k_early_rug=9, k_drained=23, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 3/14 = 21.43% > 10.0%`, `k_B=11/11` on verified post-baseline pools; see §19).
 - Non-Cohort Diagnostic Probe & Shakedown (`2026-11-07T20:25:03Z` .. `2026-11-07T20:40:04Z`, isolated tmp DB): **PASSED** (`withdraw_received=45`, `withdraw_fetched=45`, `withdraw_fetch_failed=0`, `rpc_error -32015` eliminated via `maxSupportedTransactionVersion: 1`; see §20 Amendment 10).
 - Cohort 8 session completed (`2026-11-08T18:10:00Z` .. `2026-11-09T05:00:00Z`, N8=49, k_post_baseline=21, k_early_rug=6, k_drained=27, rpc_backfill_events_count=0): **MEASUREMENT_VALID** (`unverified_ratio = 1/21 = 4.76% <= 10.0%`, `k_B=19/20 = 95.0%` on verified post-baseline pools, `p4 = 19/49 = 38.78%`). Primary verdict: **PARTIAL_SUPPORT**; secondary: **RATE_DRIFT** (see §21).
+- Cohort 9 Authorized Window: **`2026-11-10T18:10:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T18:15:00Z`; pre-registered under §22 Amendment 11; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
