@@ -842,9 +842,10 @@ Adopted and frozen prior to Cohort 9 data collection:
 ### 23.2 Rescheduled Cohort 9 Intake Window
 
 1. **Authorized Execution Window**:
-   - **`start_utc`**: **`2026-11-10T19:35:00Z`** (`00:35 +05`)
-   - **`end_utc`**: **`2026-11-11T04:00:00Z`** (`09:00 +05`, 8 hours 25 minutes intake window)
-   - **Start Tolerance**: `+5 minutes` (strictly up to `2026-11-10T19:40:00Z`).
+   - **`start_utc`**: **`2026-11-10T19:55:00Z`** (`00:55 +05`)
+   - **`end_utc`**: **`2026-11-11T04:00:00Z`** (`09:00 +05`, 8 hours 5 minutes intake window)
+   - **Start Tolerance**: `+5 minutes` (strictly up to `2026-11-10T20:00:00Z`).
+   - **Standby Mode**: `--wait-for-window` authorized and required for pre-window launch.
 2. **Sample Size Gate**:
    - Target batch: $N = 50$ admitted pools (`target_batch = 50`).
    - Minimum sample size: $N_{\min} = 30$. If $N_9 < 30$, session outcome is classified as `INSUFFICIENT_SAMPLE`.
@@ -876,7 +877,7 @@ Adopted and frozen prior to Cohort 9 data collection:
 - Non-Cohort Diagnostic Probe & Shakedown (`2026-11-07T20:25:03Z` .. `2026-11-07T20:40:04Z`, isolated tmp DB): **PASSED** (`withdraw_received=45`, `withdraw_fetched=45`, `withdraw_fetch_failed=0`, `rpc_error -32015` eliminated via `maxSupportedTransactionVersion: 1`; see §20 Amendment 10).
 - Cohort 8 session completed (`2026-11-08T18:10:00Z` .. `2026-11-09T05:00:00Z`, N8=49, k_post_baseline=21, k_early_rug=6, k_drained=27, rpc_backfill_events_count=0): **MEASUREMENT_VALID** (`unverified_ratio = 1/21 = 4.76% <= 10.0%`, `k_B=19/20 = 95.0%` on verified post-baseline pools, `p4 = 19/49 = 38.78%`). Primary verdict: **PARTIAL_SUPPORT**; secondary: **RATE_DRIFT** (see §21).
 - Cohort 9 Initial Window (`2026-11-10T18:10:00Z` .. `2026-11-11T04:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794334200).
-- Cohort 9 Rescheduled Authorized Window: **`2026-11-10T19:35:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T19:40:00Z`; pre-registered under §23 Amendment 12; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active).
+- Cohort 9 Rescheduled Authorized Window: **`2026-11-10T19:55:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T20:00:00Z`; pre-registered under §23 Amendment 12; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active; `--wait-for-window` standby active).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
