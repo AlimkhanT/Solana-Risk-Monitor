@@ -828,9 +828,43 @@ Adopted and frozen prior to Cohort 9 data collection:
 
 ---
 
+## 23. AMENDMENT 12 (2026-11-10, RESCHEDULING OF COHORT 9 INTAKE WINDOW)
+
+Adopted and frozen prior to Cohort 9 data collection:
+
+### 23.1 Fact of Missed Initial Start Tolerance & Zero Data Invariance
+
+- The initially authorized Cohort 9 intake window (`2026-11-10T18:10:00Z` .. `2026-11-11T04:00:00Z`, start tolerance `18:15:00Z`) was missed due to operator delay.
+- Launch attempt at `2026-11-10T19:24:13Z` was rejected by the collector's start tolerance enforcement (`validate_execution_window`).
+- Zero observations were created in SQLite (`observations` count for Cohort 9 = 0, `max(id) = 298`), zero candidate pools were admitted, and database integrity was verified via `PRAGMA integrity_check` on both `data/monitor.sqlite3` and `data/monitor_backup_pre_cohort9.sqlite3`.
+- In accordance with Amendment 2 (§10), Amendment 5 (§14), and Amendment 6 (§15), because zero empirical data was collected or observed, this rescheduling is strictly administrative and preserves full methodological invariance.
+
+### 23.2 Rescheduled Cohort 9 Intake Window
+
+1. **Authorized Execution Window**:
+   - **`start_utc`**: **`2026-11-10T19:35:00Z`** (`00:35 +05`)
+   - **`end_utc`**: **`2026-11-11T04:00:00Z`** (`09:00 +05`, 8 hours 25 minutes intake window)
+   - **Start Tolerance**: `+5 minutes` (strictly up to `2026-11-10T19:40:00Z`).
+2. **Sample Size Gate**:
+   - Target batch: $N = 50$ admitted pools (`target_batch = 50`).
+   - Minimum sample size: $N_{\min} = 30$. If $N_9 < 30$, session outcome is classified as `INSUFFICIENT_SAMPLE`.
+3. **Artifact Paths (Invariant)**:
+   - Database: `data/monitor.sqlite3`
+   - Pre-cohort backup: `data/monitor_backup_pre_cohort9.sqlite3`
+   - Session summary: `data/cohort9_session_summary.json`
+   - Drain verification CSV: `data/cohort9_drain_verification.csv`
+   - Transaction audit directory: `data/tx_audit/cohort9`
+   - Diagnostic error log: `data/withdraw_fetch_errors.jsonl`
+4. **Success Criterion & Replication Bounds (Option 4B Invariant)**:
+   - Verification Completeness: $\text{unverified\_ratio} = k_{\text{unverified}} / k_{\text{post\_baseline}} \le 10.0\%$.
+   - Replication Bounds: Primary metric $p_4 = k_B / N_9$ evaluated against $[45.0\%, 85.0\%]$.
+   - Conformity Threshold: $k_B / k_{\text{verified}} \ge 90.0\%$ for `PARTIAL_SUPPORT` and $100.0\%$ for full mechanistic confirmation.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 & 11 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 & 12 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
@@ -841,7 +875,8 @@ Adopted and frozen prior to Cohort 9 data collection:
 - Cohort 7 session completed (`2026-11-05T18:10:00Z` .. `2026-11-06T04:44:58Z`, N7=35, k_post_baseline=14, k_early_rug=9, k_drained=23, rpc_backfill_events_count=0): **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 3/14 = 21.43% > 10.0%`, `k_B=11/11` on verified post-baseline pools; see §19).
 - Non-Cohort Diagnostic Probe & Shakedown (`2026-11-07T20:25:03Z` .. `2026-11-07T20:40:04Z`, isolated tmp DB): **PASSED** (`withdraw_received=45`, `withdraw_fetched=45`, `withdraw_fetch_failed=0`, `rpc_error -32015` eliminated via `maxSupportedTransactionVersion: 1`; see §20 Amendment 10).
 - Cohort 8 session completed (`2026-11-08T18:10:00Z` .. `2026-11-09T05:00:00Z`, N8=49, k_post_baseline=21, k_early_rug=6, k_drained=27, rpc_backfill_events_count=0): **MEASUREMENT_VALID** (`unverified_ratio = 1/21 = 4.76% <= 10.0%`, `k_B=19/20 = 95.0%` on verified post-baseline pools, `p4 = 19/49 = 38.78%`). Primary verdict: **PARTIAL_SUPPORT**; secondary: **RATE_DRIFT** (see §21).
-- Cohort 9 Authorized Window: **`2026-11-10T18:10:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T18:15:00Z`; pre-registered under §22 Amendment 11; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active).
+- Cohort 9 Initial Window (`2026-11-10T18:10:00Z` .. `2026-11-11T04:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794334200).
+- Cohort 9 Rescheduled Authorized Window: **`2026-11-10T19:35:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T19:40:00Z`; pre-registered under §23 Amendment 12; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
