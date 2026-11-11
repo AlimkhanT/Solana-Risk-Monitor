@@ -863,6 +863,80 @@ Adopted and frozen prior to Cohort 9 data collection:
 
 ---
 
+## 24. COHORT 9 SESSION OUTCOME (2026-11-11, INSUFFICIENT_SAMPLE)
+
+Recorded upon completion of the Cohort 9 collection window (`2026-11-10T19:55:00Z` .. `2026-11-11T04:30:52Z`):
+
+### 24.1 Execution Summary, Sample Gate & Telemetry
+
+1. **Window & Sample Size Gate (§6.2, §6.3 Step 1, Amendment 12 §23.2)**:
+   - Authorized intake window: `2026-11-10T19:55:00Z` .. `2026-11-11T04:00:00Z` (8 hours 5 minutes = 485 minutes).
+   - Collector entered live intake from `--wait-for-window` standby at `2026-11-10T19:55:00.011212Z`; final pool 60-minute monitoring horizon completed at `2026-11-11T04:30:52.495768Z`.
+   - Total admitted pools: **$N_9 = 25$** (`observations.id = 299` .. `323`).
+   - Pre-registered minimum sample size gate: **$N_{\min} = 30$**.
+   - **Primary Protocol Verdict**: Because $N_9 = 25 < N_{\min} = 30$, under the strict four-step precedence hierarchy (§6.3 Step 1), the primary session outcome is unconditionally **`INSUFFICIENT_SAMPLE`**.
+   - **Anti-HARKing Invariance**: All pre-registered parameters ($N_{\min} = 30$, reserve drop threshold $\ge 90.0\%$, 60-minute horizon, $\le 2$ pools/min pacing, and replication corridor $[45.0\%, 85.0\%]$) remain strictly frozen without post-hoc adjustment.
+2. **Verification of CLI Flags Routing Fix (Amendment 11 §22.1)**:
+   - Custom CLI paths `--drain-csv data/cohort9_drain_verification.csv` (10 lines = 1 header + 8 events, 4,387 bytes) and `--audit-dir data/tx_audit/cohort9` (8 subdirectories: `pool_307`, `pool_309`, `pool_310`, `pool_314`, `pool_316`, `pool_317`, `pool_319`, `pool_321`) were populated accurately.
+   - Default Cohort 4 paths (`data/cohort4_drain_verification.csv` and `data/tx_audit/cohort4/`) remained untouched.
+3. **Stream Health, Snapshot Completeness & RPC Telemetry**:
+   - `withdraw_received`: 2,258
+   - `withdraw_fetched`: 2,258 (**100.0%**)
+   - `withdraw_fetch_failed`: 0
+   - `withdraw_fetch_retried`: 0
+   - `withdraw_fetch_attempt_failed`: 0
+   - `withdraw_diag_log_error`: 0
+   - JSON-RPC error `-32015`: **0 occurrences**
+   - `rpc_backfill_events_count`: **0** (hard quarantine guard passed)
+   - WebSocket telemetry: `ws_connections_count = 5`, `reconnect_count = 4` (Code 1006 drops at `22:37:11Z` [2.80s], `23:47:07Z` [2.95s], `02:36:14Z` [3.05s], `03:31:16Z` [2.81s]), `total_downtime_seconds = 11.62s`, `estimated_missed_events = 0`.
+   - Scheduled snapshots: `1,285 / 1,285` (**100.0%**) executed on all 21 post-baseline pools (`incomplete_snapshots_count = 4`, corresponding exclusively to the 4 `EARLY_RUG` pools with `failed_start = 1`).
+
+### 24.2 Exploratory Drain Distribution & Mechanism Metrics (Non-Primary, $N_9 < 30$)
+
+Because Step 1 of §6.3 terminates primary classification at **`INSUFFICIENT_SAMPLE`**, all mechanism conformity, rate, and statistical comparisons below are recorded **strictly as exploratory and descriptive**:
+
+1. **Physical Drain Accounting (Option 4B Scope)**:
+   - Total admitted pools: $N_9 = 25$ (24 unique `pool_creator` addresses; 0 creator overlap with prior cohorts; 25/25 [100.0%] `mint_authority` and `freeze_authority` revoked).
+   - Post-baseline reserve drops ($\ge 90\%$): $k_{\text{post\_baseline}} = 5$ (`POOL_RESERVE_DROP_90 == POSITIVE`: pools `#307`, `#310`, `#314`, `#319`, `#321`; 5 unique creators).
+   - Pre-baseline early rugs: $k_{\text{early\_rug}} = 4$ (`EARLY_RUG == POSITIVE`: pools `#299`, `#300`, `#306`, `#313`, tagged `UNVERIFIED_PRE_ADMISSION`).
+   - Total physical drains: $k_{\text{drained}} = k_{\text{post\_baseline}} + k_{\text{early\_rug}} = 5 + 4 = 9$ ($36.00\%$).
+   - Surviving pools: 16 pools (`POOL_RESERVE_DROP_90 == NEGATIVE`, $64.00\%$).
+2. **Measurement Validity Check (§13.2)**:
+   - Verified post-baseline drains: $k_{\text{verified}} = 5$.
+   - Unverified post-baseline drains: $k_{\text{unverified}} = 0$.
+   - Unverified ratio: $\text{unverified\_ratio} = 0 / 5 = \mathbf{0.00\%} \le 10.0\%$ (`MEASUREMENT_VALID`).
+3. **Exploratory Mechanism Conformity (Criterion B)**:
+   - All 5 verified post-baseline drained pools passed all 6 conditions of Criterion B ($k_B = 5$, exploratory conformity $k_B / k_{\text{verified}} = 5 / 5 = \mathbf{100.0\%}$, `creator_lp_share_pre` ranging from $99.85\%$ to $99.92\%$).
+   - Descriptive `time_to_withdraw_minutes` ($n = 5$): `min = 0.53`, `p25 = 4.89`, `median = 5.37`, `p75 = 12.80`, `max = 51.28`.
+   - Three additional matched `Withdraw` events were captured on surviving pools (`POOL_RESERVE_DROP_90 == NEGATIVE`): Pool `#309` (`criterion_b_passed = 0`, `creator_lp_pre = 0`), Pool `#317` (`criterion_b_passed = 0`, signer `LpTo9...` $\ne$ creator), and Pool `#316` (`criterion_b_passed = 1`, creator burned $99.92\%$ LP at minute $140.09$ [`03:40:10Z`], after its 60-minute horizon closed at `02:20:05Z` with 0% drop).
+4. **Exploratory Rate & Descriptive Comparison with Cohort 2**:
+   - Exploratory primary rate: $\hat{p}_4 = k_B / N_9 = 5 / 25 = 20.00\%$ (exploratory `RATE_DRIFT` relative to $[45.0\%, 85.0\%]$; sensitivity on complete-snapshot pools: $\hat{p}_{4,\text{complete}} = 5 / 21 = 23.81\%$).
+   - Exploratory confidence intervals for $\hat{p}_4 = 20.00\%$: Wilson 95% CI `[8.86%, 39.13%]`, Clopper-Pearson exact 95% CI `[6.83%, 40.70%]`, non-parametric cluster bootstrap 95% CI (10,000 iterations, seed 42) `[4.17%, 37.50%]`.
+   - Exploratory two-sided Fisher's exact test comparing Cohort 2 baseline ($20/30 = 66.67\%$) vs. Cohort 9 ($5/25 = 20.00\%$): $\text{Odds Ratio} = 8.0000$, $p\text{-value} = 0.000934$. Per §6.2 and §6.3 Step 1, Fisher's exact test and Cohort 2 comparisons are **strictly exploratory/descriptive** and do not constitute a formal replication verdict.
+
+### 24.3 Intake Pace & Funnel Comparison: Cohort 8 vs. Cohort 9 (Saved Local Data Only)
+
+Comparison of discovery funnel and admission pace from saved local SQLite (`fee_account_events`, `discoveries`, `admissions`) and session summaries:
+
+| Funnel / Telemetry Metric | Cohort 8 (`18:10Z..04:00Z`) | Cohort 9 (`19:55Z..04:00Z`) | Relative Change (K9 vs. K8) |
+|:---|:---:|:---:|:---:|
+| **Intake Window Duration** | $9\text{h }50\text{m}$ ($9.833\text{ h}$) | $8\text{h }05\text{m}$ ($8.083\text{ h}$) | $-17.8\%$ ($-1\text{h }45\text{m}$) |
+| **Total Fee-Account Notifications (`fee_account_events`)** | $136$ ($13.83/\text{h}$) | $50$ ($6.19/\text{h}$) | $-55.3\%$ per hour |
+| **Dropped: On-Chain Tx Error (`DROPPED_ERR` / `TX_FAILED_ON_CHAIN`)** | $44$ ($4.47/\text{h}$) | $14$ ($1.73/\text{h}$) | $-61.3\%$ per hour |
+| **Successful On-Chain Pool Creations (`ADMITTED + REJECTED`)** | $92$ ($9.36/\text{h}$) | $36$ ($4.45/\text{h}$) | $-52.4\%$ per hour |
+| **Rejected (`rejected_pools_count` total)** | **$43$ ($4.37/\text{h}$)** | **$11$ ($1.36/\text{h}$)** | **$-68.9\%$ per hour** |
+| — Reason: `MIGRATION` (`MIGRATION_LAUNCHPAD`, `is_migration=1`) | $37$ ($3.76/\text{h}$) | $11$ ($1.36/\text{h}$) | $-63.8\%$ per hour |
+| — Reason: `NO_WSOL` (`NO_WSOL_QUOTE`, `is_wsol=0`) | $6$ ($0.61/\text{h}$) | $0$ ($0.00/\text{h}$) | $-100.0\%$ |
+| — Reason: `failed_tx_count` (post-filter parse failure) | $0$ ($0.00/\text{h}$) | $0$ ($0.00/\text{h}$) | $0.0\%$ |
+| **Not-Selected (`excluded_pools_count` / `NOT_SELECTED`)** | **$0$ ($0.00/\text{h}$)** | **$0$ ($0.00/\text{h}$)** | **$0.0\%$** |
+| — Reason: `window_cap` ($>2$ pools per minute window) | $0$ | $0$ | $0$ |
+| — Reason: `no_free_slots` (worker slot exhaustion) | $0$ | $0$ | $0$ |
+| **Admitted Pools (`ADMITTED` / `ranked_within_limit`)** | **$49$ ($4.98/\text{h}$)** | **$25$ ($3.09/\text{h}$)** | **$-37.9\%$ per hour** |
+| **CPMM Stream Activity (`cpmm_other_notifications_count`)** | $1{,}478{,}133$ ($150{,}319/\text{h}$) | $558{,}821$ ($69{,}132/\text{h}$) | $-54.0\%$ per hour |
+| **CPMM Withdraw Activity (`withdraw_received`)** | $12{,}415$ ($1{,}262.5/\text{h}$) | $2{,}258$ ($279.3/\text{h}$) | $-77.9\%$ per hour |
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 & 12 — Option 4B.
@@ -878,6 +952,7 @@ Adopted and frozen prior to Cohort 9 data collection:
 - Cohort 8 session completed (`2026-11-08T18:10:00Z` .. `2026-11-09T05:00:00Z`, N8=49, k_post_baseline=21, k_early_rug=6, k_drained=27, rpc_backfill_events_count=0): **MEASUREMENT_VALID** (`unverified_ratio = 1/21 = 4.76% <= 10.0%`, `k_B=19/20 = 95.0%` on verified post-baseline pools, `p4 = 19/49 = 38.78%`). Primary verdict: **PARTIAL_SUPPORT**; secondary: **RATE_DRIFT** (see §21).
 - Cohort 9 Initial Window (`2026-11-10T18:10:00Z` .. `2026-11-11T04:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794334200).
 - Cohort 9 Rescheduled Authorized Window: **`2026-11-10T19:55:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T20:00:00Z`; pre-registered under §23 Amendment 12; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active; `--wait-for-window` standby active).
+- Cohort 9 session completed (`2026-11-10T19:55:00Z` .. `2026-11-11T04:30:52Z`, N9=25 < N_min=30, k_post_baseline=5, k_early_rug=4, k_drained=9, rpc_backfill_events_count=0): Primary verdict: **INSUFFICIENT_SAMPLE** (per §6.2, §6.3 Step 1, Amendment 12 §23.2; exploratory metrics only: `unverified_ratio = 0/5 = 0.0%`, `k_B = 5/5 = 100.0%`, `p4 = 5/25 = 20.00%` [exploratory RATE_DRIFT], Fisher's exact test vs C2 exploratory; see §24).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
@@ -890,5 +965,3 @@ Adopted and frozen prior to Cohort 9 data collection:
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
-
-

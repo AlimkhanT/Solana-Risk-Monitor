@@ -123,3 +123,14 @@
 {"utc_time": "2026-11-08T19:29:06.444814+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.61s", "downtime_s": 2.61}
 {"utc_time": "2026-11-08T22:39:06.955198+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.44s)", "downtime_s": 0.0}
 {"utc_time": "2026-11-08T22:39:09.967309+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.01s", "downtime_s": 3.01}
+{"utc_time": "2026-11-10T19:35:18.131028+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #1, backoff 2.07s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-10T19:35:20.227297+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #2, backoff 4.38s)", "downtime_s": 2.1}
+{"utc_time": "2026-11-10T19:35:24.635518+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #3, backoff 8.14s)", "downtime_s": 6.5}
+{"utc_time": "2026-11-10T22:37:11.452954+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.13s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-10T22:37:14.256302+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.80s", "downtime_s": 2.8}
+{"utc_time": "2026-11-10T23:47:07.311044+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.41s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-10T23:47:10.259788+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.95s", "downtime_s": 2.95}
+{"utc_time": "2026-11-11T02:36:14.447714+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.47s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T02:36:17.498957+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.05s", "downtime_s": 3.05}
+{"utc_time": "2026-11-11T03:31:16.194663+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.22s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T03:31:19.007815+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.81s", "downtime_s": 2.81}
