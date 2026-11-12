@@ -197,13 +197,14 @@ No code or test files have been modified in this draft step. Upon formal approva
 
 ---
 
-## 8. Pre-Registration of Cohort 11 Execution Window (Placeholders)
+## 8. Pre-Registration of Cohort 11 Execution Window
 
 1. **Authorized Execution Window**:
-   - **`start_utc`**: `<TBD_START_UTC>` *(e.g., `YYYY-MM-DDTHH:MM:00Z`)*
-   - **`end_utc`**: `<TBD_END_UTC>` *(e.g., `YYYY-MM-DDTHH:MM:00Z`, duration $\ge 9\text{h }43\text{m}$)*
-   - **Start Tolerance**: `+5 minutes` (up to `<TBD_START_TOLERANCE_UTC>`).
-   - **Standby Mode (`--wait-for-window`)**: Authorized starting at `<TBD_STANDBY_UTC>` (up to 6 hours prior to `start_utc`).
+   - **`start_utc`**: `2026-11-12T18:10:00Z` (`23:10:00` local `+05:00` on 12 November 2026).
+   - **`end_utc`**: `2026-11-13T08:00:00Z` (`13:00:00` local `+05:00` on 13 November 2026; intake duration $13\text{ hours }50\text{ minutes}$).
+   - **Start Tolerance**: `+5 minutes` (up to `2026-11-12T18:15:00Z`).
+   - **Standby Mode (`--wait-for-window`)**: Authorized starting at `2026-11-12T12:10:00Z` (`17:10:00` local `+05:00`, up to 6 hours prior to `start_utc`).
+   - **Post-Intake 60-Minute Monitoring Horizon**: Continues until all pools admitted before `2026-11-13T08:00:00Z` complete their full 60-minute observation horizon (up to `2026-11-13T09:00:00Z` / `14:00:00` local `+05:00`).
 2. **Sample Size Gate**:
    - Target batch: $N = 50$ admitted pools (`target_batch = 50`).
    - Minimum sample size: $N_{\min} = 30$. If $N_{11} < 30$, session outcome is classified as `INSUFFICIENT_SAMPLE`.
