@@ -977,6 +977,71 @@ Adopted and frozen prior to Cohort 10 data collection:
 
 ---
 
+## 26. COHORT 10 SESSION OUTCOME (2026-11-12, MEASUREMENT_INCOMPLETE)
+
+Recorded upon completion of the Cohort 10 collection window (`2026-11-11T18:10:00Z` .. `2026-11-12T08:16:50Z`):
+
+### 26.1 Execution Summary, Sample Gate & Telemetry
+
+1. **Window & Sample Size Gate (§6.2, §6.3 Step 1, Amendment 13 §25.2)**:
+   - Authorized intake window: `2026-11-11T18:10:00Z` .. `2026-11-12T08:00:00Z` ($13\text{h }50\text{m} = 13.833\text{ h}$).
+   - Session execution: `2026-11-11T18:12:56.310603Z` .. `2026-11-12T08:16:50.053990Z` (`status: COMPLETED`, within the `+5 minute` start tolerance up to `18:15:00Z`).
+   - Total admitted pools: **$N_{10} = 46$** (`observations.id = 324` .. `369`, admission pace $3.33\text{ pools/h}$).
+   - Sample size condition: $N_{10} = 46 \ge N_{\min} = 30$ (Sample Size Gate passed; `INSUFFICIENT_SAMPLE` does not apply).
+2. **Artifact Paths Verification**:
+   - Session summary: `data/cohort10_session_summary.json` (85 lines, 2,565 bytes).
+   - Drain verification CSV: `data/cohort10_drain_verification.csv` (23 lines = 1 header + 22 `Withdraw` events, 11,716 bytes).
+   - Transaction audit directory: `data/tx_audit/cohort10/` (18 pool subdirectories `pool_326` .. `pool_369`, containing 22 JSON files).
+3. **Stream Health & RPC Telemetry**:
+   - `withdraw_received`: 3,495
+   - `withdraw_fetched`: 3,495 (**100.0%**)
+   - `withdraw_fetch_failed`: 0
+   - `withdraw_fetch_retried`: 0
+   - `withdraw_fetch_recovered`: 0
+   - `withdraw_fetch_attempt_failed`: 0
+   - `withdraw_diag_log_error`: 0
+   - JSON-RPC error `-32015`: **0 occurrences**
+   - `rpc_backfill_events_count`: **0** (hard quarantine guard passed)
+   - WebSocket telemetry: `ws_connections_count = 7`, `reconnect_count = 6` (Code 1001 drops at `18:31:24Z` [2.99s], `18:32:58Z` [3.03s], `18:35:08Z` [2.63s]; Code 1006 drops at `19:43:59Z` [2.95s], `21:30:46Z` [3.02s], `07:49:03Z` [3.04s]), `total_downtime_seconds = 17.66s`, `unobserved_gaps_count = 6`, `estimated_missed_events = 0`.
+   - Discovery funnel (`fee_account_events`): 76 total events ($5.49/\text{h}$) = 46 `ADMITTED` ($3.33/\text{h}$), 15 `DROPPED_ERR` (`TX_FAILED_ON_CHAIN`, $1.08/\text{h}$), 15 `rejected_pools_count` ($1.08/\text{h}$: 10 `MIGRATION_LAUNCHPAD` + 5 `NO_WSOL_QUOTE` + 0 `failed_tx_count`), 0 `NOT_SELECTED` (`window_cap = 0`, `no_free_slots = 0`).
+
+### 26.2 Primary Protocol Verdict (`MEASUREMENT_INCOMPLETE` per §13.2)
+
+1. **Physical Drain Accounting (Option 4B Scope)**:
+   - Total admitted pools: $N_{10} = 46$.
+   - Post-baseline reserve drops ($\ge 90\%$): $k_{\text{post\_baseline}} = 18$ (`POOL_RESERVE_DROP_90 == POSITIVE`: pools `#326`, `#329`, `#331`, `#335`, `#336`, `#337`, `#342`, `#343`, `#344`, `#345`, `#346`, `#348`, `#352`, `#355`, `#356`, `#359`, `#367`, `#369`).
+   - Pre-baseline early rugs: $k_{\text{early\_rug}} = 10$ (`EARLY_RUG == POSITIVE`: pools `#325`, `#330`, `#332`, `#339`, `#350`, `#351`, `#354`, `#360`, `#361`, `#368`, tagged `UNVERIFIED_PRE_ADMISSION`).
+   - Total physical drains: $k_{\text{drained}} = k_{\text{post\_baseline}} + k_{\text{early\_rug}} = 18 + 10 = 28$ ($60.87\%$).
+   - Surviving pools: 18 pools (`POOL_RESERVE_DROP_90 == NEGATIVE`, $39.13\%$).
+2. **Operational Verification Completeness Gate (§13.2 & §25.2.4)**:
+   - Post-baseline pools with live-captured `Withdraw` verification: $k_{\text{verified}} = 16$.
+   - Post-baseline pools without a `Withdraw` verification: $k_{\text{unverified}} = 2$ (Pools `#331` and `#348`).
+   - Unverified ratio evaluation against frozen $10.0\%$ threshold:
+     $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{post\_baseline}}} = \frac{2}{18} = \mathbf{11.11\%} > 10.0\% \implies \mathbf{MEASUREMENT\_INCOMPLETE}.$$
+   - **Primary Protocol Verdict**: Strictly **`MEASUREMENT_INCOMPLETE`** under §13.2. All pre-registered thresholds, replication corridor $[45.0\%, 85.0\%]$, Option 4B scope, and non-pooling between Cohort 9 and Cohort 10 remain unchanged without recalculation.
+
+### 26.3 Exploratory Observations & Mechanistic Notes (Strictly Non-Verdict)
+
+Because the primary operational classification is `MEASUREMENT_INCOMPLETE`, all points below are recorded **strictly as exploratory observations without verdict status**:
+
+1. **Exploratory `CONFIRMED` on Verified `Withdraw` Pools**:
+   - Across all 16 post-baseline pools where LP liquidity was withdrawn via `Instruction: Withdraw` (`LIQUIDITY_REMOVED_90 == POSITIVE`), **16 out of 16 ($100.0\%$)** satisfied all 6 conditions of Criterion B ($k_B = 16$, `creator_lp_share_pre` ranging from $99.74\%$ to $99.9997\%$).
+   - Descriptive `time_to_withdraw_minutes` ($n = 16$): `min = 1.44`, `p25 = 3.50`, `median = 10.29`, `p75 = 20.97`, `max = 31.63`.
+2. **Exploratory `RATE_DRIFT` & Complete-Snapshots Sensitivity**:
+   - Exploratory primary rate: $\hat{p}_4 = k_B / N_{10} = 16 / 46 = \mathbf{34.78\%} < 45.0\%$ (exploratory `RATE_DRIFT` relative to $[45.0\%, 85.0\%]$).
+   - Sensitivity on complete-snapshot pools ($N_{10,\text{complete}} = 46 - 10 = 36$, excluding the 10 `EARLY_RUG` pools with `failed_start = 1`):
+     $$\hat{p}_{4,\text{complete}} = \frac{16}{36} = \mathbf{44.44\%}.$$
+   - Descriptive 95% CIs for $\hat{p}_4 = 34.78\%$: Wilson `[22.68%, 49.23%]`, Clopper-Pearson `[21.35%, 50.25%]`, Cluster Bootstrap (10,000 iterations, seed 42) `[19.57%, 48.98%]`; two-sided Fisher's exact test vs. Cohort 2 ($20/30$): $\text{OR} = 3.7500$, $p = 0.009574$ (exploratory/descriptive only).
+3. **Physical Nature of `#331` and `#348` (`Swap`-Dump, Not Telemetry Loss)**:
+   - Both unverified pools (`#331` `FCYU6Fv9...` and `#348` `DhEo9vUb...`) have **`LIQUIDITY_REMOVED_90 == NEGATIVE`** (and `LIQUIDITY_REMOVED_75 == NEGATIVE`), `PRICE_CRASH == POSITIVE`, and constant-product invariant $k = \text{wSOL} \times \text{target}$ that **did not decrease** (`#331`: wSOL dropped from `20,630,000` to `94,345` while `target` increased from $4.85 \times 10^6$ to $4.10 \times 10^{14}$ and $k$ increased from $1.001 \times 10^{14}$ to $9.035 \times 10^{17}$; `#348`: wSOL dropped from `241,041,222` to `20,630,828` while `target` increased $11.75\times$ from $8.32 \times 10^{16}$ to $9.77 \times 10^{17}$ and $k$ moved from $2.0040 \times 10^{25}$ to $2.0086 \times 10^{25}$).
+   - WebSocket Stream A was continuously connected with zero drops during both events (`18:35Z..19:43Z` and `21:30Z..07:49Z`), and `withdraw_fetched = 3,495 / 3,495` ($100.0\%$). Thus, the absence of `Withdraw` instructions on `#331` and `#348` reflects physical wSOL depletion via AMM `Swap` token sells rather than any telemetry loss.
+4. **Observation on Pool `#338` (Post-Horizon `Withdraw`)**:
+   - In Pool `#338` (`EARd9dnV...`, started `20:45:03.85Z`), the creator executed `Withdraw` (`2YgKN1...`, burning $99.87\%$ LP, `criterion_b_passed = 1`) at `21:45:08.64Z` ($60\text{m }04.79\text{s}$), exactly **$2.65\text{ s}$ after the final 60-minute snapshot Check #60** (`21:45:05.99Z`). In strict compliance with the frozen 60-minute horizon rule, the snapshot label `POOL_RESERVE_DROP_90 == NEGATIVE` remains unchanged and `#338` is excluded from $k_B$.
+5. **Observation on Alternative All-Post-Baseline Ratio**:
+   - If the 2 `Swap`-drained pools (`#331` and `#348`) are included in the post-baseline denominator alongside the 16 `Withdraw`-drained pools, the resulting proportion is $16 / 18 = 88.89\% < 90.0\%$ (which would correspond to `REPLICATION_REFUTED` if evaluated as a mechanism ratio); this is noted strictly as an empirical observation without verdict status.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 & 13 — Option 4B.
@@ -994,6 +1059,7 @@ Adopted and frozen prior to Cohort 10 data collection:
 - Cohort 9 Rescheduled Authorized Window: **`2026-11-10T19:55:00Z` .. `2026-11-11T04:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-10T20:00:00Z`; pre-registered under §23 Amendment 12; `unverified_ratio <= 10.0%` preserved; `--drain-csv` and `--audit-dir` routing fix active; `--wait-for-window` standby active).
 - Cohort 9 session completed (`2026-11-10T19:55:00Z` .. `2026-11-11T04:30:52Z`, N9=25 < N_min=30, k_post_baseline=5, k_early_rug=4, k_drained=9, rpc_backfill_events_count=0): Primary verdict: **INSUFFICIENT_SAMPLE** (per §6.2, §6.3 Step 1, Amendment 12 §23.2; exploratory metrics only: `unverified_ratio = 0/5 = 0.0%`, `k_B = 5/5 = 100.0%`, `p4 = 5/25 = 20.00%` [exploratory RATE_DRIFT], Fisher's exact test vs C2 exploratory; see §24).
 - Cohort 10 Authorized Window: **`2026-11-11T18:10:00Z` .. `2026-11-12T08:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-11T18:15:00Z`; `target_batch = 50`, `N_min = 30`; pre-registered under §25 Amendment 13; `unverified_ratio <= 10.0%` preserved; Cohort 9 and Cohort 10 strictly non-pooled).
+- Cohort 10 session completed (`2026-11-11T18:12:56Z` .. `2026-11-12T08:16:50Z`, N10=46 >= N_min=30, k_post_baseline=18, k_early_rug=10, k_drained=28, rpc_backfill_events_count=0, withdraw_fetched=3495/3495 [100.0%]): Primary verdict: **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 2/18 = 11.11% > 10.0%`, §13.2; exploratory notes only: `k_B = 16/16 = 100.0%` [CONFIRMED on Withdraw pools], `p4 = 16/46 = 34.78%` [RATE_DRIFT, complete-snapshots sensitivity `16/36 = 44.44%`], `#331` & `#348` Swap-dumps with `LIQUIDITY_REMOVED_90=NEGATIVE` [not telemetry loss], `#338` Withdraw +2.65s after final snapshot with `DROP_90=NEGATIVE` preserved, alternative `16/18 = 88.89%` [REPLICATION_REFUTED] noted as observation only; see §26).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
