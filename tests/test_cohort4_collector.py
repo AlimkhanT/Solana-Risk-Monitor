@@ -4932,5 +4932,215 @@ def test_production_collector_custom_artifact_paths(tmp_path):
     assert custom_audit.exists()
 
 
+def test_classify_cohort4_swap_dump_partition_and_gate_order():
+    """Amendment 14 §7.3(1): Verify Cohort 10 reference partition (k_post_baseline=18, k_withdraw=16,
+    k_swap_dump=2, k_unverified=0, k_b=16) yields unverified_ratio == 0.0, unverified_margin_pct == 0.10,
+    unverified_pool_headroom == 1, k_verified == 18, conformity_ratio == 0.8889,
+    withdraw_only_conformity_ratio == 1.0, and classification == 'REPLICATION_REFUTED'.
+    """
+    res = classify_cohort4_outcome(
+        n_admitted=46,
+        k_drained=28,
+        k_b=16,
+        k_post_baseline=18,
+        k_early_rug=10,
+        incomplete_count=10,
+        k_b_incomplete=0,
+        k_unverified=0,
+        k_swap_dump=2,
+    )
+    assert res["k_withdraw"] == 16
+    assert res["k_swap_dump"] == 2
+    assert res["k_unverified"] == 0
+    assert res["k_verified"] == 18
+    assert res["unverified_ratio"] == 0.0
+    assert res["unverified_margin_pct"] == 0.10
+    assert res["unverified_pool_headroom"] == 1
+    assert res["conformity_ratio"] == 0.8889
+    assert res["withdraw_only_conformity_ratio"] == 1.0
+    assert res["primary_rate"] == 0.3478
+    assert res["sensitivity_rate"] == 0.4444
+    assert res["mechanism_status"] == "REPLICATION_REFUTED"
+    assert res["rate_status"] == "RATE_DRIFT"
+    assert res["classification"] == "REPLICATION_REFUTED"
 
 
+def test_classify_cohort4_gate2_precedes_gate3_when_true_unverified_exceeds_10pct():
+    """Amendment 14 §7.3(2): Verify Gate 2 (§13.2 unverified_ratio > 10%) is evaluated strictly
+    before Gate 3 (§6.3 conformity_ratio < 90%) and returns MEASUREMENT_INCOMPLETE.
+    """
+    res = classify_cohort4_outcome(
+        n_admitted=46,
+        k_drained=28,
+        k_b=14,
+        k_post_baseline=18,
+        k_early_rug=10,
+        k_unverified=2,
+        k_swap_dump=2,
+    )
+    assert res["k_withdraw"] == 14
+    assert res["k_swap_dump"] == 2
+    assert res["k_unverified"] == 2
+    assert res["k_verified"] == 16
+    assert res["unverified_ratio"] == 0.1111
+    assert res["unverified_margin_pct"] == -0.0111
+    assert res["unverified_pool_headroom"] == -1
+    assert res["classification"] == "MEASUREMENT_INCOMPLETE"
+    assert res["mechanism_status"] == "MEASUREMENT_INCOMPLETE"
+    assert res["withdraw_only_conformity_ratio"] == 1.0
+
+
+def test_classify_cohort4_invalid_swap_dump_bounds():
+    """Amendment 14 §7.3(3): Verify ValueError when k_swap_dump < 0,
+    k_swap_dump + k_unverified > k_post_baseline, or k_b > k_withdraw.
+    """
+    with pytest.raises(ValueError, match="k_swap_dump must be a non-negative integer"):
+        classify_cohort4_outcome(
+            n_admitted=46,
+            k_drained=28,
+            k_b=16,
+            k_post_baseline=18,
+            k_early_rug=10,
+            k_unverified=0,
+            k_swap_dump=-1,
+        )
+
+    with pytest.raises(ValueError, match="k_swap_dump .* k_unverified .* > k_post_baseline"):
+        classify_cohort4_outcome(
+            n_admitted=46,
+            k_drained=28,
+            k_b=0,
+            k_post_baseline=18,
+            k_early_rug=10,
+            k_unverified=10,
+            k_swap_dump=9,
+        )
+
+    with pytest.raises(ValueError, match="k_b .* > k_withdraw"):
+        classify_cohort4_outcome(
+            n_admitted=46,
+            k_drained=28,
+            k_b=17,
+            k_post_baseline=18,
+            k_early_rug=10,
+            k_unverified=0,
+            k_swap_dump=2,  # k_withdraw = 16 < k_b = 17
+        )
+
+
+def test_session_summary_persists_swap_dump_and_unverified_margin(tmp_path: Path):
+    """Amendment 14 §7.3(4): Verify _update_session_summary writes k_post_baseline_count,
+    k_early_rug_count, k_withdraw_count, k_swap_dump_count, k_unverified_count,
+    unverified_ratio, unverified_margin_pct, and unverified_pool_headroom to the summary JSON.
+    """
+    db_file = tmp_path / "test_monitor.sqlite3"
+    _init_test_db(db_file)
+    summary_file = tmp_path / "cohort11_session_summary.json"
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
+        start_utc="2026-11-11T18:10:00Z",
+        end_utc="2026-11-12T08:00:00Z",
+        session_summary_path=summary_file,
+    )
+
+    t0 = parse_iso_utc("2026-11-11T19:00:00Z").timestamp()
+    conn = db.connect(db_file)
+    # 1. 10 post-baseline Withdraw pools (ids 401..410)
+    for oid in range(401, 411):
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, pool_creator, cohort_label) "
+            "VALUES (?, ?, ?, ?, 3600, 60, '1000000000', 0, 'creator_1', 'cohort_4_live_websocket')",
+            (oid, f"mint_{oid}", f"pool_{oid}", t0 + oid),
+        )
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+            "VALUES (?, 'POOL_RESERVE_DROP_90', 'labels_v2', 'POSITIVE', 'threshold_crossed', 1)",
+            (oid,),
+        )
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+            "VALUES (?, 'LIQUIDITY_REMOVED_90', 'labels_v2', 'POSITIVE', 'k_drop', 1)",
+            (oid,),
+        )
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+            "VALUES (?, 'EARLY_RUG', 'labels_v2', 'NEGATIVE', 'horizon_completed', 1)",
+            (oid,),
+        )
+        conn.execute(
+            "INSERT INTO cohort4_drain_verifications("
+            "observation_id, pool, pool_creator, signature, instruction_name, signer, "
+            "signer_is_creator, creator_lp_pre, creator_lp_post, lp_mint, lp_supply_pre, "
+            "creator_lp_share_pre, lp_burned, wsol_delta, target_delta, "
+            "both_vault_deltas_negative, criterion_b_passed, recorded_at, evidence_json_path"
+            ") VALUES (?, ?, 'creator_1', ?, 'Withdraw', 'creator_1', 1, 1000, 0, 'lp_mint_1', 1000, 1.0, 1000, -1000, -1000, 1, 1, ?, 'audit.json')",
+            (oid, f"pool_{oid}", f"sig_{oid}", float(t0 + oid + 600)),
+        )
+
+    # 2. 2 post-baseline Swap-dump pools (ids 411..412): DROP_90=POSITIVE, LIQ_90=NEGATIVE, LIQ_75=NEGATIVE, 0 Withdraw
+    for oid in (411, 412):
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, pool_creator, cohort_label) "
+            "VALUES (?, ?, ?, ?, 3600, 60, '1000000000', 0, 'creator_1', 'cohort_4_live_websocket')",
+            (oid, f"mint_{oid}", f"pool_{oid}", t0 + oid),
+        )
+        for lbl, out in (
+            ("POOL_RESERVE_DROP_90", "POSITIVE"),
+            ("LIQUIDITY_REMOVED_90", "NEGATIVE"),
+            ("LIQUIDITY_REMOVED_75", "NEGATIVE"),
+            ("EARLY_RUG", "NEGATIVE"),
+        ):
+            conn.execute(
+                "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+                "VALUES (?, ?, 'labels_v2', ?, 'eval', 1)",
+                (oid, lbl, out),
+            )
+
+    # 3. 1 true unverified LP-removal pool (id 413): DROP_90=POSITIVE, LIQ_90=POSITIVE, 0 Withdraw
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, pool_creator, cohort_label) "
+        "VALUES (413, 'mint_413', 'pool_413', ?, 3600, 60, '1000000000', 0, 'creator_1', 'cohort_4_live_websocket')",
+        (t0 + 413,),
+    )
+    for lbl, out in (
+        ("POOL_RESERVE_DROP_90", "POSITIVE"),
+        ("LIQUIDITY_REMOVED_90", "POSITIVE"),
+        ("LIQUIDITY_REMOVED_75", "POSITIVE"),
+        ("EARLY_RUG", "NEGATIVE"),
+    ):
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+            "VALUES (413, ?, 'labels_v2', ?, 'eval', 1)",
+            (lbl, out),
+        )
+
+    # 4. 3 EARLY_RUG pools (ids 414..416)
+    for oid in (414, 415, 416):
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, failed_start, pool_creator, cohort_label) "
+            "VALUES (?, ?, ?, ?, 0, 60, '0', 1, 'creator_1', 'cohort_4_live_websocket')",
+            (oid, f"mint_{oid}", f"pool_{oid}", t0 + oid),
+        )
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome, reason, coverage_ok) "
+            "VALUES (?, 'EARLY_RUG', 'labels_v2', 'POSITIVE', 'died_before_first_quote', 1)",
+            (oid,),
+        )
+
+    conn.commit()
+    conn.close()
+
+    collector._update_session_summary()
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+
+    # Total post-baseline = 10 withdraw + 2 swap_dump + 1 unverified = 13
+    assert summary["k_post_baseline_count"] == 13
+    assert summary["k_early_rug_count"] == 3
+    assert summary["k_withdraw_count"] == 10
+    assert summary["k_swap_dump_count"] == 2
+    assert summary["k_unverified_count"] == 1
+    assert summary["unverified_ratio"] == round(1 / 13, 4)
+    assert summary["unverified_margin_pct"] == round(0.10 - (1 / 13), 4)
+    assert summary["unverified_pool_headroom"] == 0

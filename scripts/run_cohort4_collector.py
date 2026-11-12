@@ -25,6 +25,7 @@ from collections import defaultdict
 import csv
 from datetime import datetime, timezone, timedelta
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -831,7 +832,8 @@ class Cohort4Collector:
         ).fetchone()[0]
 
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-        if "cohort4_drain_verifications" in tables:
+        has_drain_table = "cohort4_drain_verifications" in tables
+        if has_drain_table:
             if self.shakedown:
                 drain_rows = cur.execute(
                     "SELECT count(*), sum(dv.criterion_b_passed) FROM cohort4_drain_verifications dv "
@@ -859,6 +861,65 @@ class Cohort4Collector:
         else:
             drain_verifications_count = 0
             criterion_b_passed_count = "NOT_MEASURED"
+
+        k_post_baseline_count = 0
+        k_early_rug_count = 0
+        k_withdraw_count = 0
+        k_swap_dump_count = 0
+        has_label_table = "label_results" in tables
+
+        if has_label_table:
+            for obs in cohort4_obs:
+                oid = obs["id"]
+                failed_start = bool(obs["failed_start"])
+                lr_rows = cur.execute(
+                    "SELECT label, version, outcome FROM label_results WHERE observation_id = ?",
+                    (oid,),
+                ).fetchall()
+                obs_labels: dict[str, str] = {}
+                for lr in lr_rows:
+                    lbl, ver, out = lr[0], lr[1], lr[2]
+                    if lbl not in obs_labels or ver == "labels_v2":
+                        obs_labels[lbl] = out
+
+                if obs_labels.get("EARLY_RUG") == "POSITIVE":
+                    k_early_rug_count += 1
+                    continue
+
+                if not failed_start and obs_labels.get("POOL_RESERVE_DROP_90") == "POSITIVE":
+                    k_post_baseline_count += 1
+                    if has_drain_table:
+                        dv_row = cur.execute(
+                            "SELECT count(*), COALESCE(sum(CASE WHEN criterion_b_passed = 1 THEN 1 ELSE 0 END), 0) "
+                            "FROM cohort4_drain_verifications WHERE observation_id = ?",
+                            (oid,),
+                        ).fetchone()
+                        dv_total = dv_row[0] or 0
+                        dv_crit_b = dv_row[1] or 0
+                    else:
+                        dv_total = 0
+                        dv_crit_b = 0
+
+                    if dv_total >= 1:
+                        k_withdraw_count += 1
+                    elif (
+                        obs_labels.get("LIQUIDITY_REMOVED_90") == "NEGATIVE"
+                        and obs_labels.get("LIQUIDITY_REMOVED_75") == "NEGATIVE"
+                        and dv_crit_b == 0
+                    ):
+                        k_swap_dump_count += 1
+
+        k_unverified_count = k_post_baseline_count - k_withdraw_count - k_swap_dump_count
+        unverified_ratio_val = (
+            (k_unverified_count / k_post_baseline_count) if k_post_baseline_count > 0 else 0.0
+        )
+        unverified_ratio = round(unverified_ratio_val, 4)
+        unverified_margin_pct = (
+            round(0.10 - unverified_ratio_val, 4) if k_post_baseline_count > 0 else 0.10
+        )
+        unverified_pool_headroom = (
+            int(math.floor(0.10 * k_post_baseline_count)) - k_unverified_count
+        )
 
         conn.close()
 
@@ -930,6 +991,14 @@ class Cohort4Collector:
             "rpc_backfill_events_count": self.rpc_backfill_events_count,
             "drain_verifications_count": drain_verifications_count,
             "criterion_b_passed_count": criterion_b_passed_count,
+            "k_post_baseline_count": k_post_baseline_count,
+            "k_early_rug_count": k_early_rug_count,
+            "k_withdraw_count": k_withdraw_count,
+            "k_swap_dump_count": k_swap_dump_count,
+            "k_unverified_count": k_unverified_count,
+            "unverified_ratio": unverified_ratio,
+            "unverified_margin_pct": unverified_margin_pct,
+            "unverified_pool_headroom": unverified_pool_headroom,
             "withdraw_received": self.withdraw_received,
             "fetched": self.withdraw_fetched,
             "fetch_failed": self.withdraw_fetch_failed,

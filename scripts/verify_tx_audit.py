@@ -245,7 +245,10 @@ def generate_tx_audit_index(
             jf
             for jf in tx_audit_dir.glob("**/*.json")
             if not jf.name.startswith("verify_")
-            and (tx_audit_dir.name == "cohort4" or "cohort4" not in jf.relative_to(tx_audit_dir).parts)
+            and (
+                tx_audit_dir.name.startswith("cohort")
+                or not any(p.startswith("cohort") for p in jf.relative_to(tx_audit_dir).parts)
+            )
         ]
     )
     rows: list[dict[str, Any]] = []
