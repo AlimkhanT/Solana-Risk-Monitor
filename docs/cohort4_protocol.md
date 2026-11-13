@@ -1124,17 +1124,22 @@ Adopted prior to Cohort 11 data collection (`docs/amendment14_draft.md`, commits
 
 ---
 
-## 28. AMENDMENT 15 (2026-11-13, PRE-REGISTRATION OF COHORT 12)
+## 28. AMENDMENT 15 (2026-11-13, PRE-REGISTRATION & RESCHEDULE OF COHORT 12)
 
 Adopted and frozen prior to Cohort 12 data collection:
 
-### 28.1 Pre-Registration of Cohort 12 Execution Window & Parameters
+### 28.1 Initial Cohort 12 Window Accounting (`MISSED_BY_OPERATOR`)
 
-1. **Authorized Execution Window (Variant B — 13h 50m Intake Window)**:
-   - **`start_utc`**: **`2026-11-13T20:40:00Z`** (`2026-11-14T01:40:00+05:00`)
-   - **`end_utc`**: **`2026-11-14T10:30:00Z`** (`2026-11-14T15:30:00+05:00`, 13 hours 50 minutes intake window)
-   - **Start Tolerance**: `+5 minutes` (strictly up to **`2026-11-13T20:45:00Z`**).
-   - **Standby Mode**: `--wait-for-window` enabled so the collector waits in standby (up to 6 hours prior to `start_utc`) and initiates live WebSocket intake at `2026-11-13T20:40:00Z`.
+1. **Initial Window Status**:
+   - The initial Cohort 12 window (`2026-11-13T20:40:00Z` .. `2026-11-14T10:30:00Z`, start tolerance up to `2026-11-13T20:45:00Z`) is recorded as **`MISSED_BY_OPERATOR`** (`0 runs`, `0 observations` with `started_at >= 1794602400`, `data/cohort12_session_summary.json` not created; command approval arrived at `20:59:55Z` and was rejected cleanly by the pre-intake start-tolerance guard).
+
+### 28.2 Rescheduled Cohort 12 Execution Window & Parameters
+
+1. **Authorized Execution Window (Variant 1 — 13h 50m Intake Window)**:
+   - **`start_utc`**: **`2026-11-13T21:30:00Z`** (`2026-11-14T02:30:00+05:00`)
+   - **`end_utc`**: **`2026-11-14T11:20:00Z`** (`2026-11-14T16:20:00+05:00`, 13 hours 50 minutes intake window)
+   - **Start Tolerance**: `+5 minutes` (strictly up to **`2026-11-13T21:35:00Z`**).
+   - **Standby Mode**: `--wait-for-window` enabled so the collector waits in standby and initiates live WebSocket intake at `2026-11-13T21:30:00Z`.
 2. **Sample Size Gate**:
    - Target batch: $N = 50$ admitted pools (`target_batch = 50`).
    - Minimum sample size: $N_{\min} = 30$. If $N_{12} < 30$, session outcome is classified as `INSUFFICIENT_SAMPLE`.
@@ -1177,7 +1182,8 @@ Adopted and frozen prior to Cohort 12 data collection:
 - Cohort 10 session completed (`2026-11-11T18:12:56Z` .. `2026-11-12T08:16:50Z`, N10=46 >= N_min=30, k_post_baseline=18, k_early_rug=10, k_drained=28, rpc_backfill_events_count=0, withdraw_fetched=3495/3495 [100.0%]): Primary verdict: **MEASUREMENT_INCOMPLETE** (`unverified_ratio = 2/18 = 11.11% > 10.0%`, §13.2; exploratory notes only: `k_B = 16/16 = 100.0%` [CONFIRMED on Withdraw pools], `p4 = 16/46 = 34.78%` [RATE_DRIFT, complete-snapshots sensitivity `16/36 = 44.44%`], `#331` & `#348` Swap-dumps with `LIQUIDITY_REMOVED_90=NEGATIVE` [not telemetry loss], `#338` Withdraw +2.65s after final snapshot with `DROP_90=NEGATIVE` preserved, alternative `16/18 = 88.89%` [REPLICATION_REFUTED] noted as observation only; see §26).
 - Cohort 11 Authorized Window: **`2026-11-12T18:10:00Z` .. `2026-11-13T08:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-12T18:15:00Z`; `target_batch = 50`, `N_min = 30`; pre-registered under §27.1 Amendment 14 [`docs/amendment14_draft.md`]; Gate 2 `unverified_ratio <= 10.0%` evaluated prior to §6.3; Cohort 10 and Cohort 11 strictly non-pooled).
 - Cohort 11 session completed (`2026-11-12T18:10:00Z` .. `2026-11-13T08:12:46Z`, N11=36 >= N_min=30, k_post_baseline=17, k_early_rug=10, k_drained=27, k_withdraw=17, k_swap_dump=0, k_unverified=0, rpc_backfill_events_count=0, withdraw_fetched=3488/3488 [100.0%]): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 0/17 = 0.00% <= 10.0%`, margin `+10.00 pp`, headroom `1` pool). Primary verdict: **PARTIAL_SUPPORT** (`conformity_ratio = 16/17 = 94.12%` under literal Criterion B); secondary rate note: **RATE_DRIFT** (`p4 = 16/36 = 44.44% < 45.0%`, complete-snapshots sensitivity `16/26 = 61.54%`; Pool `#398` two-tx Withdraw with `99.97%` LP burned / `0.03%` LP dust -> literal Criterion B=0, alternative `17/17` and `REPLICATED_WITHIN_BOUNDS` [`17/36 = 47.22%`] noted as observation only, conclusion hinges on single pool `#398`; Pool `#402` post-horizon Withdraw at `+81.8 min` with `DROP_90=NEGATIVE` preserved; `k_swap_dump=0`, so Amendment 14 Swap-dump rule was not empirically tested in Cohort 11; see §27).
-- Cohort 12 Authorized Window: **`2026-11-13T20:40:00Z` .. `2026-11-14T10:30:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-13T20:45:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §28 Amendment 15; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 11 and Cohort 12 strictly non-pooled).
+- Cohort 12 Initial Window (`2026-11-13T20:40:00Z` .. `2026-11-14T10:30:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794602400).
+- Cohort 12 Rescheduled Authorized Window: **`2026-11-13T21:30:00Z` .. `2026-11-14T11:20:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-13T21:35:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §28.2 Amendment 15; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 11 and Cohort 12 strictly non-pooled).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
@@ -1190,5 +1196,6 @@ Adopted and frozen prior to Cohort 12 data collection:
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
+
 
 
