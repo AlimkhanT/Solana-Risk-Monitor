@@ -1162,6 +1162,77 @@ Adopted and frozen prior to Cohort 12 data collection:
 
 ---
 
+## 29. COHORT 12 EXECUTION RESULTS & FORENSIC AUDIT (2026-11-14)
+
+### 29.1 Execution Summary, Sample Gate & Telemetry Reconciliation
+
+1. **Window, Sample Gate & Telemetry**:
+   - Session execution: `2026-11-13T21:30:00.004257Z` .. `2026-11-14T12:09:37.190373Z` (`status: COMPLETED`, started within $5\text{ ms}$ of `start_utc`).
+   - Total admitted pools: **$N_{12} = 45 \ge N_{\min} = 30$** (`observations.id = 406` .. `450`, `32` unique `pool_creator` addresses; `45/45` `mint_authority = NULL` and `45/45` `freeze_authority = NULL` across all snapshots; admission pace $3.25\text{ pools/h}$).
+   - Artifact paths: `data/cohort12_session_summary.json` (93 lines, 2,809 bytes), `data/cohort12_drain_verification.csv` (30 lines = 1 header + 29 `Withdraw` rows, 15,435 bytes), `data/tx_audit/cohort12/` (27 pool directories `pool_406` .. `pool_450`, containing 29 JSON files).
+   - Stream A `Withdraw` telemetry: `withdraw_received = 3,733`, `withdraw_fetched = 3,732` (**99.97%**), `withdraw_fetch_failed = 1`, `withdraw_fetch_retried = 1`, `withdraw_fetch_recovered = 0`, `withdraw_fetch_attempt_failed = 3`, `withdraw_retry_sleep_seconds = 3.0s`, `withdraw_db_error = 0`, `withdraw_matched = 29`, `withdraw_db_recorded = 29`, `rpc_backfill_events_count = 0` (Gate 0 & Gate 1 passed).
+   - WebSocket telemetry: `ws_connections_count = 6`, `reconnect_count = 14`, `total_downtime_seconds = 521.76s`, `unobserved_gaps_count = 5`, `estimated_missed_events = 1`, `cpmm_other_notifications_count = 317,321`.
+2. **Partition of Admitted Pools ($N_{12} = 45$) & Summary Reconciliation**:
+   - **Three-Way Post-Baseline Partition ($k_{\text{post\_baseline}} = 22$)**:
+     - `k_post_baseline_count = 22` (`POOL_RESERVE_DROP_90 == POSITIVE`: `#406`, `#407`, `#409`, `#410`, `#411`, `#412`, `#413`, `#415`, `#419`, `#422`, `#424`, `#425`, `#427`, `#429`, `#432`, `#437`, `#439`, `#441`, `#442`, `#444`, `#447`, `#450`);
+     - `k_withdraw_count = 21` (21 post-baseline pools with live-captured `Withdraw` rows in `cohort4_drain_verifications`, all 21 passing Criterion B: $k_B = 21$, $k_{\text{withdraw\_non\_B}} = 0$; Pool `#424` had 2 `Withdraw` transactions where the second burned $100\%$ of remaining creator LP (`creator_lp_share_pre = 99.998%`, `criterion_b_passed = 1`));
+     - `k_swap_dump_count = 0` (0 post-baseline pools with `LIQUIDITY_REMOVED_90 == NEGATIVE`);
+     - `k_unverified_count = 1` (Pool `#415`, drained during WebSocket Gap #1);
+     - `unverified_ratio = 0.0455` ($1 / 22 = 4.55\% \le 10.0\%$), `unverified_margin_pct = 0.0545` ($+5.45\text{ pp}$), `unverified_pool_headroom = 1` ($\lfloor 0.10 \times 22 \rfloor - 1 = 1$).
+   - **Other Admitted Pools ($23$ pools)**:
+     - `k_early_rug_count = 7` (`EARLY_RUG == POSITIVE`, `failed_start = 1`: `#416`, `#421`, `#435`, `#436`, `#438`, `#440`, `#446`);
+     - Surviving 60-minute pools with `POOL_RESERVE_DROP_90 == NEGATIVE`: `14` pools (`#417`, `#418`, `#420`, `#423`, `#426`, `#428`, `#430`, `#431`, `#433`, `#434`, `#443`, `#445`, `#448`, `#449`);
+     - Incomplete-coverage pools with `POOL_RESERVE_DROP_90 == UNKNOWN` (`insufficient_valid_fraction`): `2` pools (`#408`, `#414`).
+   - **Reconciliation of `drain_verifications_count = 29` and `criterion_b_passed_count = 25` vs. in-horizon post-baseline $k_B = 21$**:
+     - Across all non-`EARLY_RUG` pools, `cohort4_drain_verifications` contains `29` rows across `27` pools: `22` rows on the `21` verified post-baseline pools (`20` single-tx pools with `criterion_b_passed = 1` + `2` rows on Pool `#424` [`0` then `1`]) + `7` post-horizon `Withdraw` rows on `6` pools that did not drain within their 60-minute horizons (`#414` at `+106.1m` [`criterion_b_passed = 1`], `#420` at `+107.4m` [`1`], `#428` at `+433.7m` [`1`], `#430` at `+87.2m` [`1`], `#408` two non-creator rows at `+682.4m` [`0`, `0`], and `#443` one non-creator row at `+131.3m` [`0`]).
+
+### 29.2 Primary Protocol Verdict (`REPLICATED_WITHIN_BOUNDS`), Confidence Intervals & Sensitivity Analyses
+
+1. **Gate 2 Operational Verification Completeness (§13.2 & Amendment 14 §3–§4)**:
+   - Verified post-baseline drains: $k_{\text{verified}} = k_{\text{withdraw}} + k_{\text{swap\_dump}} = 21 + 0 = 21$.
+   - Unverified post-baseline drains: $k_{\text{unverified}} = 1$ (Pool `#415`).
+   - Evaluation:
+     $$\text{unverified\_ratio} = \frac{1}{22} = \mathbf{4.55\%} \le 10.0\% \quad (\text{margin } +5.45\text{ pp}, \text{ headroom } = 1\text{ pool}) \implies \mathbf{MEASUREMENT\_VALID}.$$
+2. **Gate 3 & Gate 4 Primary Protocol Verdict (`REPLICATED_WITHIN_BOUNDS`)**:
+   - Mechanistic conformity ratio across all verified post-baseline drains:
+     $$\text{conformity\_ratio} = \frac{k_B}{k_{\text{verified}}} = \frac{21}{21} = \mathbf{100.00\%} \quad (\text{CONFIRMED; } \text{withdraw\_only\_conformity\_ratio} = \frac{21}{21} = 100.00\%).$$
+   - Primary endpoint rate:
+     $$\hat{p}_4 = \frac{k_B}{N_{12}} = \frac{21}{45} = \mathbf{46.67\%} \in [45.0\%, 85.0\%] \implies \text{Primary Protocol Verdict: }\mathbf{REPLICATED\_WITHIN\_BOUNDS}.$$
+   - Confidence intervals for $\hat{p}_4 = 21 / 45 = 46.67\%$:
+     - **95% Wilson Score CI**: **`[32.94%, 60.92%]`**
+     - **95% Clopper-Pearson Exact CI**: **`[31.66%, 62.13%]`**
+     - **95% Cluster Bootstrap CI** (clustered by `32` `pool_creator` clusters, 10,000 iterations, seed 42): **`[22.86%, 67.19%]`**
+   - Descriptive `time_to_withdraw_minutes` across the 21 in-horizon Criterion B pools: `min = 1.44`, `p25 = 2.84`, `median = 4.74`, `p75 = 13.96`, `max = 55.13`.
+   - Exploratory two-sided Fisher's exact test vs. Cohort 2 ($20/30 = 66.67\%$): $p = 0.102935$ (exploratory/descriptive only).
+   - Exploratory total physical drain rate: $k_{\text{drained}} / N_{12} = (22 + 7) / 45 = 29 / 45 = 64.44\%$.
+3. **Sensitivity Analyses**:
+   - **Non-`EARLY_RUG` Sensitivity ($N_{12,\text{non-ER}} = 45 - 7 = 38$, excluding the 7 `EARLY_RUG` pools with `failed_start = 1`)**:
+     $$\hat{p}_{4,\text{non-ER}} = \frac{21}{38} = \mathbf{55.26\%} \in [45.0\%, 85.0\%].$$
+   - **Complete-Snapshots Sensitivity ($N_{12,\text{complete}} = 45 - 16 = 29$, excluding all `incomplete_snapshots_count = 16` pools: 7 `EARLY_RUG` + 9 pools `#407..#415` with missed checks during the `23:16–23:36Z` outage)**:
+     $$\hat{p}_{4,\text{complete}} = \frac{15}{29} = \mathbf{51.72\%} \in [45.0\%, 85.0\%].$$
+4. **Single-Pool Boundary Sensitivity Note**:
+   - At $N_{12} = 45$, the `REPLICATED_WITHIN_BOUNDS` verdict ($\hat{p}_4 = 21 / 45 = 46.67\% \ge 45.0\%$) depends on a **single pool**: at $k_B = 20$, the primary rate would be $20 / 45 = \mathbf{44.44\%} < 45.0\%$, which would trigger **`RATE_DRIFT`** (by $-0.56\text{ pp}$ below the $[45.0\%, 85.0\%]$ corridor).
+
+### 29.3 Forensic & Operational Notes
+
+1. **WebSocket Gap #1 (`23:16:39.80Z` .. `23:26:01.92Z`, `510.70s`) & Pool `#415` ($k_{\text{unverified}} = 1$)**:
+   - Of the 5 WebSocket disconnect gaps during the session (`total_downtime_seconds = 521.76s`), Gaps #2–#5 lasted only `2.62s`–`2.90s` (`1` reconnect attempt each, `0` missed drains).
+   - **Gap #1** began when stream messages stalled after `2026-11-13T23:16:39.802Z` (`slot = 469106971`), followed by `WS_CLOSED Code 1006` at `23:17:31.222Z` and 9 consecutive `TimeoutError: timed out during opening handshake` exceptions (`10` reconnect attempts in total) before `WS_RECONNECTED` at `23:26:01.923Z` (`510.70s` closed-to-reconnected duration).
+   - Nine admitted pools (`#407` .. `#415`) had active 60-minute monitoring horizons during `23:16–23:36Z`:
+     - Six pools (`#407`, `#409`, `#410`, `#411`, `#412`, `#413`) had already drained and been verified via live `Withdraw` (`Criterion B = 1`) prior to `23:03:28Z` (13–39 minutes before Gap #1).
+     - **Pool `#415` (`5qAgtKDTr1wu9NnjFNY6CpgbsBAt4G4Y7BUuzJMfqdvX`, started `23:12:10Z`)** held `wsol = 200,877,885` lamports at Check #3 (`23:15:32Z`), experienced missed/failed checks during the `23:16–23:25Z` outage, and showed `wsol = 1` lamport at Check #14 (`23:26:43Z`, `POOL_RESERVE_DROP_90 = POSITIVE`, `LIQUIDITY_REMOVED_90 = POSITIVE`). Because its `Withdraw` occurred during WebSocket Gap #1, no Stream A notification was received for `#415` and **zero `getTransaction` calls were executed for `#415`'s drain**. Pool `#415` is strictly counted as the sole unverified post-baseline drain ($k_{\text{unverified}} = 1$, $\text{unverified\_ratio} = 1/22 = 4.55\%$).
+     - The single `withdraw_fetch_failed = 1` (`3` attempts in `data/withdraw_fetch_errors.jsonl`: `ConnectTimeout` then two `ConnectError` exceptions with `1.0s` and `2.0s` retry sleeps) occurred at `23:16:22Z..23:17:35Z` on signature `4PZusMpC...` (`slot = 469106890`) right as the network connection dropped.
+2. **Pools `#408` and `#414` (`POOL_RESERVE_DROP_90 = UNKNOWN`) & Post-Horizon Withdraws**:
+   - Pools **`#408`** (`BbzxZBTK...`, started `22:35:04Z`) and **`#414`** (`7UoNf2Va...`, started `23:10:06Z`) experienced `7` and `8` `MISSED` checks respectively during the `23:16–23:36Z` outage, resulting in `52/61` ($85.2\%$) and `51/61` ($83.6\%$) valid `FOUND` snapshots—below the $90.0\%$ (`55/61`) valid coverage threshold required by `labels_v2` to assign `NEGATIVE` when no threshold crossing is observed.
+   - Neither `#408` nor `#414` drained during the outage or within their 60-minute horizons: at Check #60, `#408` held `wsol = 193,877,283` vs. `222,687,865` at Check #1 ($-12.9\%$), and `#414` held `wsol = 32,640,662` vs. `32,640,662` at Check #1 ($0.0\%$). Thus, their `UNKNOWN` labels are strictly due to valid-snapshot coverage below $90\%$, **not** a missed in-horizon drain, and $k_{\text{post\_baseline}} = 22$ is unaffected.
+   - Post-horizon `Withdraw` transactions on `#414` (`+106.1 min`, `Criterion B = 1`), as well as on surviving `NEGATIVE` pools `#420` (`+107.4 min`, `Criterion B = 1`), `#428` (`+433.7 min`, `Criterion B = 1`), `#430` (`+87.2 min`, `Criterion B = 1`), `#408` (`+682.4 min`, `Criterion B = 0`), and `#443` (`+131.3 min`, `Criterion B = 0`), occurred after their 60-minute horizons closed and are excluded from in-horizon $k_{\text{post\_baseline}}$ and $k_B$.
+3. **Diagnostic `estimated_missed_events = 1`, 46th `ADMITTED` Funnel Event & `DEGRADED` Status**:
+   - **`estimated_missed_events = 1`**: Computed in `DiscoveryProbe` via the Poisson heuristic `round((events_found / elapsed) * downtime) = round((10 / 8370.9) * 510.70) = round(0.61) = 1` upon reconnecting from Gap #1. It is a purely diagnostic Stream B counter that does not alter $N_{12} = 45$ or $k_{\text{post\_baseline}} = 22$.
+   - **46th `ADMITTED` Event in `fee_account_events` (`id = 878`, pool `GcmKEoWK...`)**: Detected at `2026-11-14T11:19:21.652Z` ($38.35\text{s}$ before `end_utc = 11:20:00Z`) and placed into `watch_queue` for the `[11:19:00Z, 11:20:00Z)` minute window. Because a minute window is decided only after it closes and `end_utc = 11:20:00Z` closed intake (`intake_closed = True`) at the window boundary per §4.2, the pool was never admitted into `observations` ($N_{12} = 45$).
+   - **`Status: DEGRADED` Rule Check**: Under §13.6, reaching 5 consecutive WebSocket handshake failures transitions the live heartbeat status to `DEGRADED` (which occurred at reconnect attempt #5 during Gap #1 before returning to `COMPLETED` at session end). The protocol contains **no gate or rule** that invalidates or penalizes a cohort based on transient `DEGRADED` heartbeat status or `estimated_missed_events > 0`; session validity is governed exclusively by Gates 0, 1, and 2 ($\text{unverified\_ratio} = 1/22 = 4.55\% \le 10.0\%$).
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 & 15 — Option 4B.
@@ -1183,7 +1254,8 @@ Adopted and frozen prior to Cohort 12 data collection:
 - Cohort 11 Authorized Window: **`2026-11-12T18:10:00Z` .. `2026-11-13T08:00:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-12T18:15:00Z`; `target_batch = 50`, `N_min = 30`; pre-registered under §27.1 Amendment 14 [`docs/amendment14_draft.md`]; Gate 2 `unverified_ratio <= 10.0%` evaluated prior to §6.3; Cohort 10 and Cohort 11 strictly non-pooled).
 - Cohort 11 session completed (`2026-11-12T18:10:00Z` .. `2026-11-13T08:12:46Z`, N11=36 >= N_min=30, k_post_baseline=17, k_early_rug=10, k_drained=27, k_withdraw=17, k_swap_dump=0, k_unverified=0, rpc_backfill_events_count=0, withdraw_fetched=3488/3488 [100.0%]): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 0/17 = 0.00% <= 10.0%`, margin `+10.00 pp`, headroom `1` pool). Primary verdict: **PARTIAL_SUPPORT** (`conformity_ratio = 16/17 = 94.12%` under literal Criterion B); secondary rate note: **RATE_DRIFT** (`p4 = 16/36 = 44.44% < 45.0%`, complete-snapshots sensitivity `16/26 = 61.54%`; Pool `#398` two-tx Withdraw with `99.97%` LP burned / `0.03%` LP dust -> literal Criterion B=0, alternative `17/17` and `REPLICATED_WITHIN_BOUNDS` [`17/36 = 47.22%`] noted as observation only, conclusion hinges on single pool `#398`; Pool `#402` post-horizon Withdraw at `+81.8 min` with `DROP_90=NEGATIVE` preserved; `k_swap_dump=0`, so Amendment 14 Swap-dump rule was not empirically tested in Cohort 11; see §27).
 - Cohort 12 Initial Window (`2026-11-13T20:40:00Z` .. `2026-11-14T10:30:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794602400).
-- Cohort 12 Rescheduled Authorized Window: **`2026-11-13T21:30:00Z` .. `2026-11-14T11:20:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-13T21:35:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §28.2 Amendment 15; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 11 and Cohort 12 strictly non-pooled).
+- Cohort 12 Rescheduled Authorized Window: **`2026-11-13T21:30:00Z` .. `2026-11-14T11:20:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-13T21:35:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §28.2 Amendment 15; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 10, Cohort 11, and Cohort 12 strictly non-pooled).
+- Cohort 12 session completed (`2026-11-13T21:30:00Z` .. `2026-11-14T12:09:37Z`, N12=45 >= N_min=30, k_post_baseline=22, k_early_rug=7, k_drained=29, k_withdraw=21, k_swap_dump=0, k_unverified=1, rpc_backfill_events_count=0, withdraw_fetched=3732/3733 [99.97%]): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 1/22 = 4.55% <= 10.0%`, margin `+5.45 pp`, headroom `1` pool). Primary verdict: **REPLICATED_WITHIN_BOUNDS** (`conformity_ratio = 21/21 = 100.0%`, `p4 = 21/45 = 46.67%` in `[45.0%, 85.0%]`, Wilson CI `[32.94%, 60.92%]`, Clopper-Pearson CI `[31.66%, 62.13%]`, Cluster Bootstrap CI `[22.86%, 67.19%]`; sensitivity `21/38 = 55.26%` on non-`EARLY_RUG`, `15/29 = 51.72%` on complete snapshots; Pool `#415` sole unverified drain during WS Gap #1 [`23:16:39.80Z..23:26:01.92Z`, `510.70s`, `10` reconnect attempts, affecting `#407..#415`] with `0` `getTransaction` calls for its Withdraw; `#408` & `#414` `UNKNOWN` due to valid snapshot coverage `<90%`, not missed in-horizon drains, post-horizon Withdraws excluded; `estimated_missed_events = 1` heuristic does not affect `N` or `k_post_baseline`; 46th `ADMITTED` event in `fee_account_events` [`11:19:21.65Z`] not admitted because minute window did not close before `end_utc`; no protocol gate on transient `DEGRADED` status; verdict hinges on a single pool: at `k_B = 20`, `p4 = 20/45 = 44.44%` would be `RATE_DRIFT`; see §29).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
@@ -1196,6 +1268,3 @@ Adopted and frozen prior to Cohort 12 data collection:
 - mint_authority and freeze_authority are orthogonal risk flags.
 - time_to_withdraw is descriptive only.
 - No trading signals, entry thresholds, or execution tasks.
-
-
-

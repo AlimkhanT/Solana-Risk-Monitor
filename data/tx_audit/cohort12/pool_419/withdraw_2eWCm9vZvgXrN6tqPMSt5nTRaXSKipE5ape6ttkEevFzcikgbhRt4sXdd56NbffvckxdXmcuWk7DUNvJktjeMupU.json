@@ -1,0 +1,393 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "transaction": {
+      "signatures": [
+        "2eWCm9vZvgXrN6tqPMSt5nTRaXSKipE5ape6ttkEevFzcikgbhRt4sXdd56NbffvckxdXmcuWk7DUNvJktjeMupU"
+      ],
+      "message": {
+        "header": {
+          "numRequiredSignatures": 1,
+          "numReadonlySignedAccounts": 0,
+          "numReadonlyUnsignedAccounts": 6
+        },
+        "accountKeys": [
+          "6RXRwazFvDgvrZoHhoA2QoJcfhcAHTMuZZPwN4i78HBN",
+          "6Wd7TrXoeVkVT4B8umgNJtUSQLaJZ2HXMMZSNCBmFrYR",
+          "6acM6XoLq1ZWfeGnoHP7hgRVFyDDKqezYVpywRuvwwgW",
+          "9SxuwxfwUVJoNsA6v6DuKZUvPWTaCKLEXuFdHhozN3JL",
+          "9bxTCuP5G52X1mfZiCiFonTsqyqhDkqW2Ej9Gj7FVpVu",
+          "ArdHwBGrQuzjbZUUaHcJZs9tXvqs9qbQYVNkn911Fwe9",
+          "Cq474LDUhYgSkgACJeBLuS54YdpQepAm9mHAjUmn7No6",
+          "DAgEU7theM1FkZ9uJrpQSPqxavcMrvY5doWqcdPwNv3V",
+          "DjJTy1MvXi4mqikBba6amKMMnTNBEW8ZsyY2YtQYw8h3",
+          "11111111111111111111111111111111",
+          "ComputeBudget111111111111111111111111111111",
+          "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+          "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "2BqvMYMYNmcN4P557GYnFYwPVHuqcNXepc3BKtzBkaBZ",
+          "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
+        ],
+        "recentBlockhash": "87vCTEjdKjewqgQ2eoeNWQyqY9euaSVy8oGkVyoLfPmh",
+        "instructions": [
+          {
+            "programIdIndex": 10,
+            "accounts": [],
+            "data": "FjL4FH",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 10,
+            "accounts": [],
+            "data": "3dgRf8s6ueV5",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 9,
+            "accounts": [
+              0,
+              5
+            ],
+            "data": "3ipZWjfop2BJuWbRFHm7JUAKbyvbaYnv1Cr6LYAQe1xmXLMVQU4j1GSUGjaNc6s7DP59FuTMtUCCfWMiqRUAgdcS5pguExjqussNSNYH5sHyzPGJLN6CKfstNHTezWJycMScCoRHncGoVKhqUtJDCmP8zr5PtP7RRfXKo12q6",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 12,
+            "accounts": [
+              5,
+              16,
+              0,
+              17
+            ],
+            "data": "2",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 14,
+            "accounts": [
+              0,
+              19,
+              1,
+              7,
+              5,
+              2,
+              6,
+              8,
+              12,
+              18,
+              16,
+              13,
+              4,
+              15
+            ],
+            "data": "DKdmmkf3icow3tUBiDzWFmx5MwpXhUMvbRK7JEkm7rDM",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 12,
+            "accounts": [
+              5,
+              0,
+              0
+            ],
+            "data": "A",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 9,
+            "accounts": [
+              0,
+              3
+            ],
+            "data": "3Bxs411Dtc7pkFQj",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 11,
+            "accounts": [
+              0
+            ],
+            "data": "BgfmmquNkMrujyA3o6wYFPcabZTri9uQpu5",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 11,
+            "accounts": [
+              7
+            ],
+            "data": "6TcgD72RVzGFpQ1CbuBAnhV",
+            "stackHeight": 1
+          },
+          {
+            "programIdIndex": 11,
+            "accounts": [
+              2
+            ],
+            "data": "2MWjo6NSAVMkwK561XLq4vLLtwZqoA3o2UL2T",
+            "stackHeight": 1
+          }
+        ],
+        "addressTableLookups": [
+          {
+            "accountKey": "AcL1Vo8oy1ULiavEcjSUcwfBSForXMudcZvDZy5nzJkU",
+            "writableIndexes": [],
+            "readonlyIndexes": [
+              4,
+              64,
+              5,
+              2,
+              29
+            ]
+          }
+        ]
+      }
+    },
+    "meta": {
+      "err": null,
+      "status": {
+        "Ok": null
+      },
+      "fee": 255000,
+      "preBalances": [
+        102183011,
+        3886200,
+        1488440,
+        89166419957,
+        1066800,
+        0,
+        202163033,
+        1488440,
+        1488440,
+        1,
+        1,
+        2665447,
+        240130698,
+        1066800,
+        50334585,
+        523015235,
+        1867680769542,
+        1009200,
+        70228638,
+        1274756502850
+      ],
+      "postBalances": [
+        202601535,
+        3886200,
+        1488440,
+        89266419957,
+        1066800,
+        0,
+        1489509,
+        1488440,
+        1488440,
+        1,
+        1,
+        2665447,
+        240130698,
+        1066800,
+        50334585,
+        523015235,
+        1867680769542,
+        1009200,
+        70228638,
+        1274756502850
+      ],
+      "innerInstructions": [
+        {
+          "index": 4,
+          "instructions": [
+            {
+              "programIdIndex": 12,
+              "accounts": [
+                7,
+                4,
+                0
+              ],
+              "data": "6vDHxkBZxKdy",
+              "stackHeight": 2
+            },
+            {
+              "programIdIndex": 12,
+              "accounts": [
+                6,
+                16,
+                5,
+                19
+              ],
+              "data": "jD7NWFQQ8ZHAp",
+              "stackHeight": 2
+            },
+            {
+              "programIdIndex": 12,
+              "accounts": [
+                8,
+                13,
+                2,
+                19
+              ],
+              "data": "iGGptWAjr7rzy",
+              "stackHeight": 2
+            }
+          ]
+        }
+      ],
+      "logMessages": [
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+        "Program ComputeBudget111111111111111111111111111111 success",
+        "Program 11111111111111111111111111111111 invoke [1]",
+        "Program 11111111111111111111111111111111 success",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 145 of 999550 compute units",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C invoke [1]",
+        "Program log: Instruction: Withdraw",
+        "Program data: eaPNyTnadTxR4RwC9e1dTKsP1gA4N3Iwj015Tdv/PJwARJpS/7O6cmfuG8hiAAAA9Qj2CwAAAACQ+7xs1i8DAPQI9gsAAAAAqcG5bNYvAwAAAAAAAAAAAAAAAAAAAAAAAQ==",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 131 of 979371 compute units",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 112 of 977118 compute units",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 105 of 974873 compute units",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C consumed 25672 of 999405 compute units",
+        "Program CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C success",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 118 of 973733 compute units",
+        "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+        "Program 11111111111111111111111111111111 invoke [1]",
+        "Program 11111111111111111111111111111111 success",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 invoke [1]",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 consumed 1818 of 973465 compute units",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 success",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 invoke [1]",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 consumed 10679 of 971647 compute units",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 success",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 invoke [1]",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 consumed 3452 of 960968 compute units",
+        "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 success"
+      ],
+      "preTokenBalances": [
+        {
+          "accountIndex": 2,
+          "mint": "2BqvMYMYNmcN4P557GYnFYwPVHuqcNXepc3BKtzBkaBZ",
+          "uiTokenAmount": {
+            "uiAmount": 100000000.0,
+            "decimals": 6,
+            "amount": "100000000000000",
+            "uiAmountString": "100000000"
+          },
+          "owner": "6RXRwazFvDgvrZoHhoA2QoJcfhcAHTMuZZPwN4i78HBN",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "accountIndex": 6,
+          "mint": "So11111111111111111111111111111111111111112",
+          "uiTokenAmount": {
+            "uiAmount": 0.200674593,
+            "decimals": 9,
+            "amount": "200674593",
+            "uiAmountString": "0.200674593"
+          },
+          "owner": "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "accountIndex": 7,
+          "mint": "9bxTCuP5G52X1mfZiCiFonTsqyqhDkqW2Ej9Gj7FVpVu",
+          "uiTokenAmount": {
+            "uiAmount": 424.264068611,
+            "decimals": 9,
+            "amount": "424264068611",
+            "uiAmountString": "424.264068611"
+          },
+          "owner": "6RXRwazFvDgvrZoHhoA2QoJcfhcAHTMuZZPwN4i78HBN",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "accountIndex": 8,
+          "mint": "2BqvMYMYNmcN4P557GYnFYwPVHuqcNXepc3BKtzBkaBZ",
+          "uiTokenAmount": {
+            "uiAmount": 897026468.491605,
+            "decimals": 6,
+            "amount": "897026468491605",
+            "uiAmountString": "897026468.491605"
+          },
+          "owner": "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "postTokenBalances": [
+        {
+          "accountIndex": 2,
+          "mint": "2BqvMYMYNmcN4P557GYnFYwPVHuqcNXepc3BKtzBkaBZ",
+          "uiTokenAmount": {
+            "uiAmount": 997022923.751849,
+            "decimals": 6,
+            "amount": "997022923751849",
+            "uiAmountString": "997022923.751849"
+          },
+          "owner": "6RXRwazFvDgvrZoHhoA2QoJcfhcAHTMuZZPwN4i78HBN",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "accountIndex": 6,
+          "mint": "So11111111111111111111111111111111111111112",
+          "uiTokenAmount": {
+            "uiAmount": 1.069e-06,
+            "decimals": 9,
+            "amount": "1069",
+            "uiAmountString": "0.000001069"
+          },
+          "owner": "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "accountIndex": 7,
+          "mint": "9bxTCuP5G52X1mfZiCiFonTsqyqhDkqW2Ej9Gj7FVpVu",
+          "uiTokenAmount": {
+            "uiAmount": null,
+            "decimals": 9,
+            "amount": "0",
+            "uiAmountString": "0"
+          },
+          "owner": "6RXRwazFvDgvrZoHhoA2QoJcfhcAHTMuZZPwN4i78HBN",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "accountIndex": 8,
+          "mint": "2BqvMYMYNmcN4P557GYnFYwPVHuqcNXepc3BKtzBkaBZ",
+          "uiTokenAmount": {
+            "uiAmount": 3544.739756,
+            "decimals": 6,
+            "amount": "3544739756",
+            "uiAmountString": "3544.739756"
+          },
+          "owner": "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
+          "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "rewards": [],
+      "loadedAddresses": {
+        "writable": [],
+        "readonly": [
+          "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+          "So11111111111111111111111111111111111111112",
+          "SysvarRent111111111111111111111111111111111",
+          "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+          "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL"
+        ]
+      },
+      "computeUnitsConsumed": 42484,
+      "costUnits": 46655
+    },
+    "version": 0,
+    "slot": 469136203,
+    "transactionIndex": 11,
+    "blockTime": 1794618083
+  }
+}
