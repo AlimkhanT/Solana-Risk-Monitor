@@ -339,6 +339,8 @@ def _watch_pools_queued(
     offline_mint_map: dict[str, str] | None = None,
     wait_for_window: bool = False,
     sleep_func=time.sleep,
+    min_added_at: float | None = None,
+    max_added_at: float | None = None,
 ) -> list[dict]:
     """Queue-based pacing mode: buffers pools in watch_queue and feeds max_admissions_per_window per closed window."""
     now_ts = float(now_func())
@@ -359,7 +361,12 @@ def _watch_pools_queued(
     # 3. Pacing loop: feed batches of capacity_per_window into closed minute windows
     current_sim_time = as_of
     while True:
-        pending_rows = db.get_pending_watch_queue(conn, limit=capacity_per_window)
+        pending_rows = db.get_pending_watch_queue(
+            conn,
+            limit=capacity_per_window,
+            min_added_at=min_added_at,
+            max_added_at=max_added_at,
+        )
         if not pending_rows:
             break
 
@@ -563,6 +570,8 @@ def watch_pools(
     wait_for_window: bool = False,
     sleep_func=time.sleep,
     legacy: bool = False,
+    min_added_at: float | None = None,
+    max_added_at: float | None = None,
 ) -> list[dict]:
     """Register pool discoveries and execute sampling admissions for closed minute windows.
     
@@ -592,6 +601,8 @@ def watch_pools(
         offline_mint_map=offline_mint_map,
         wait_for_window=wait_for_window,
         sleep_func=sleep_func,
+        min_added_at=min_added_at,
+        max_added_at=max_added_at,
     )
 
 

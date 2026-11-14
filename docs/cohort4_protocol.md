@@ -1233,34 +1233,41 @@ Adopted and frozen prior to Cohort 12 data collection:
 
 ---
 
-## 30. AMENDMENT 16 (2026-11-14, PRE-REGISTRATION OF COHORT 13)
+## 30. AMENDMENT 16 (2026-11-14, PRE-REGISTRATION & RESCHEDULE OF COHORT 13)
 
 Adopted and frozen prior to Cohort 13 data collection:
 
-### 30.1 Authorized Cohort 13 Execution Window & Parameters
+### 30.1 Initial Cohort 13 Window Accounting (`MISSED_BY_OPERATOR`)
 
-1. **Authorized Execution Window (Variant B — 13h 50m Intake Window)**:
-   - **`start_utc`**: **`2026-11-14T13:45:00Z`** (`2026-11-14T18:45:00+05:00`)
-   - **`end_utc`**: **`2026-11-15T03:35:00Z`** (`2026-11-15T08:35:00+05:00`, 13 hours 50 minutes intake window)
-   - **Start Tolerance**: `+5 minutes` (strictly up to **`2026-11-14T13:50:00Z`**).
-   - **Standby Mode**: `--wait-for-window` enabled so the collector waits in standby and initiates live WebSocket intake at `2026-11-14T13:45:00Z`.
-2. **Sample Size Gate**:
+1. **Initial Window Status**:
+   - The initial Cohort 13 window (`2026-11-14T13:45:00Z` .. `2026-11-15T03:35:00Z`, start tolerance up to `2026-11-14T13:50:00Z`) is recorded as **`MISSED_BY_OPERATOR`** (`0 runs`, `0 observations` with `started_at >= 1794663900`; command approval arrived at `13:56:31Z` after the `+5 minute` start tolerance and was rejected cleanly by the pre-intake start-tolerance guard).
+
+### 30.2 Rescheduled Cohort 13 Execution Window, `watch_queue` Window Filtering & Parameters
+
+1. **Authorized Execution Window (Variant 1 — 13h 50m Intake Window)**:
+   - **`start_utc`**: **`2026-11-14T14:25:00Z`** (`2026-11-14T19:25:00+05:00`)
+   - **`end_utc`**: **`2026-11-15T04:15:00Z`** (`2026-11-15T09:15:00+05:00`, 13 hours 50 minutes intake window)
+   - **Start Tolerance**: `+5 minutes` (strictly up to **`2026-11-14T14:30:00Z`**).
+   - **Standby Mode**: `--wait-for-window` enabled so the collector waits in standby and initiates live WebSocket intake at `2026-11-14T14:25:00Z`.
+2. **Session-Bounded `watch_queue` Filtering**:
+   - `db.get_pending_watch_queue` and `watch_pools` filter pending `watch_queue` items by the active session window (`min_added_at = start_ts`, `max_added_at = end_ts`) so stale `PENDING` items enqueued in prior cohorts (e.g., `GcmKEoWK...` enqueued at `11:19:21.65Z` at the end of Cohort 12) can never leak into Cohort 13.
+3. **Sample Size Gate**:
    - Target batch: $N = 50$ admitted pools (`target_batch = 50`).
    - Minimum sample size: $N_{\min} = 30$. If $N_{13} < 30$, session outcome is classified as `INSUFFICIENT_SAMPLE`.
-3. **Dedicated Artifact Paths**:
+4. **Dedicated Artifact Paths**:
    - Database: `data/monitor.sqlite3`
    - Pre-cohort backup: `data/monitor_backup_pre_cohort13.sqlite3`
    - Session summary: `data/cohort13_session_summary.json`
    - Drain verification CSV: `data/cohort13_drain_verification.csv`
    - Transaction audit directory: `data/tx_audit/cohort13`
    - Diagnostic error log: `data/withdraw_fetch_errors.jsonl`
-4. **Success Criterion, Gate Precedence & Replication Bounds (Option 4B & Amendment 14 Invariant)**:
+5. **Success Criterion, Gate Precedence & Replication Bounds (Option 4B & Amendment 14 Invariant)**:
    - **Three-Way Post-Baseline Partition**: $k_{\text{post\_baseline}} = k_{\text{withdraw}} + k_{\text{swap\_dump}} + k_{\text{unverified}}$, with $k_{\text{verified}} = k_{\text{withdraw}} + k_{\text{swap\_dump}}$.
    - **Gate 2 (Operational Verification Completeness, §13.2 prior to §6.3)**:
      $$\text{unverified\_ratio} = \frac{k_{\text{unverified}}}{k_{\text{post\_baseline}}} \le 10.0\%$$
    - **Gate 3 & Gate 4 (§6.3 Outcome Matrix)**: Evaluated only if Gate 2 passes, using $\text{conformity\_ratio} = k_B / k_{\text{verified}}$ and $\hat{p}_4 = k_B / N_{13}$ against $[45.0\%, 85.0\%]$ with strict priority:
      $$\text{REPLICATION\_REFUTED } (<90\%) > \text{PARTIAL\_SUPPORT } ([90\%, 100\%)) > (\text{RATE\_DRIFT or REPLICATED\_WITHIN\_BOUNDS at } \text{conformity\_ratio} = 100\%).$$
-5. **Anti-HARKing / Non-Pooling Invariance Clause**:
+6. **Anti-HARKing / Non-Pooling Invariance Clause**:
    - **No Cohort Pooling**: Cohort 10, Cohort 11, Cohort 12, and Cohort 13 ($N_{13}$) are strictly independent sessions and **must never be pooled or combined** (`К10, К11, К12, К13 не объединять`).
    - All pre-registered thresholds ($\ge 90.0\%$ reserve drop, 60-minute horizon, $\le 2$ pools/min pacing, $N_{\min} = 30$, replication corridor $[45.0\%, 85.0\%]$, literal Criterion B in `tx_parser.py`, and Option 4B scope) remain strictly invariant.
 
@@ -1289,7 +1296,8 @@ Adopted and frozen prior to Cohort 13 data collection:
 - Cohort 12 Initial Window (`2026-11-13T20:40:00Z` .. `2026-11-14T10:30:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794602400).
 - Cohort 12 Rescheduled Authorized Window: **`2026-11-13T21:30:00Z` .. `2026-11-14T11:20:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-13T21:35:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §28.2 Amendment 15; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 10, Cohort 11, and Cohort 12 strictly non-pooled).
 - Cohort 12 session completed (`2026-11-13T21:30:00Z` .. `2026-11-14T12:09:37Z`, N12=45 >= N_min=30, k_post_baseline=22, k_early_rug=7, k_drained=29, k_withdraw=21, k_swap_dump=0, k_unverified=1, rpc_backfill_events_count=0, withdraw_fetched=3732/3733 [99.97%]): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 1/22 = 4.55% <= 10.0%`, margin `+5.45 pp`, headroom `1` pool). Primary verdict: **REPLICATED_WITHIN_BOUNDS** (`conformity_ratio = 21/21 = 100.0%`, `p4 = 21/45 = 46.67%` in `[45.0%, 85.0%]`, Wilson CI `[32.94%, 60.92%]`, Clopper-Pearson CI `[31.66%, 62.13%]`, Cluster Bootstrap CI `[22.86%, 67.19%]`; sensitivity `21/38 = 55.26%` on non-`EARLY_RUG`, `15/29 = 51.72%` on complete snapshots; Pool `#415` sole unverified drain during WS Gap #1 [`23:16:39.80Z..23:26:01.92Z`, `510.70s`, `10` reconnect attempts, affecting `#407..#415`] with `0` `getTransaction` calls for its Withdraw; `#408` & `#414` `UNKNOWN` due to valid snapshot coverage `<90%`, not missed in-horizon drains, post-horizon Withdraws excluded; `estimated_missed_events = 1` heuristic does not affect `N` or `k_post_baseline`; 46th `ADMITTED` event in `fee_account_events` [`11:19:21.65Z`] not admitted because minute window did not close before `end_utc`; no protocol gate on transient `DEGRADED` status; verdict hinges on a single pool: at `k_B = 20`, `p4 = 20/45 = 44.44%` would be `RATE_DRIFT`; see §29).
-- Cohort 13 Authorized Window: **`2026-11-14T13:45:00Z` .. `2026-11-15T03:35:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-14T13:50:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §30.1 Amendment 16; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 10, Cohort 11, Cohort 12, and Cohort 13 strictly non-pooled).
+- Cohort 13 Initial Window (`2026-11-14T13:45:00Z` .. `2026-11-15T03:35:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794663900).
+- Cohort 13 Rescheduled Authorized Window: **`2026-11-14T14:25:00Z` .. `2026-11-15T04:15:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-14T14:30:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §30.2 Amendment 16; session-bounded `watch_queue` filtering active; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 10, Cohort 11, Cohort 12, and Cohort 13 strictly non-pooled).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;

@@ -861,15 +861,36 @@ enqueue_watch_queue = enqueue_watch_pools
 
 
 
-def get_pending_watch_queue(c, limit: int | None = None) -> list[sqlite3.Row]:
-    """Retrieve pending pools from watch_queue ordered by id ASC (FIFO)."""
+def get_pending_watch_queue(
+    c,
+    limit: int | None = None,
+    min_added_at: float | None = None,
+    max_added_at: float | None = None,
+) -> list[sqlite3.Row]:
+    """Retrieve pending pools from watch_queue ordered by id ASC (FIFO).
+
+    When min_added_at and/or max_added_at are specified, only rows with
+    added_at within those bounds are returned so stale PENDING rows from
+    previous cohort windows are never admitted into a new cohort.
+    """
+    clauses = ["status = 'PENDING'"]
+    params: list[float | int] = []
+    if min_added_at is not None:
+        clauses.append("added_at >= ?")
+        params.append(float(min_added_at))
+    if max_added_at is not None:
+        clauses.append("added_at <= ?")
+        params.append(float(max_added_at))
+    where_sql = " AND ".join(clauses)
     if limit is not None:
+        params.append(int(limit))
         return c.execute(
-            "SELECT * FROM watch_queue WHERE status = 'PENDING' ORDER BY id ASC LIMIT ?",
-            (limit,),
+            f"SELECT * FROM watch_queue WHERE {where_sql} ORDER BY id ASC LIMIT ?",
+            tuple(params),
         ).fetchall()
     return c.execute(
-        "SELECT * FROM watch_queue WHERE status = 'PENDING' ORDER BY id ASC"
+        f"SELECT * FROM watch_queue WHERE {where_sql} ORDER BY id ASC",
+        tuple(params),
     ).fetchall()
 
 

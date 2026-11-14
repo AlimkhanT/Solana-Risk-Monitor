@@ -5144,3 +5144,73 @@ def test_session_summary_persists_swap_dump_and_unverified_margin(tmp_path: Path
     assert summary["unverified_ratio"] == round(1 / 13, 4)
     assert summary["unverified_margin_pct"] == round(0.10 - (1 / 13), 4)
     assert summary["unverified_pool_headroom"] == 0
+
+
+def test_stale_pending_watch_queue_from_prior_cohort_excluded_in_next_cohort(tmp_path: Path):
+    """Amendment 16 (§30.2): Verify a stale PENDING item in watch_queue from Cohort 12
+    (added_at < start_utc of Cohort 13) is filtered out by db.get_pending_watch_queue
+    and never admitted into Cohort 13 via watch_pools.
+    """
+    from risk_monitor.collector import watch_pools
+
+    db_file = tmp_path / "monitor.sqlite3"
+    _init_test_db(db_file)
+    conn = db.connect(db_file)
+
+    # Cohort 12 end-of-window timestamp: 2026-11-14T11:19:21.652Z
+    k12_stale_ts = datetime.fromisoformat("2026-11-14T11:19:21.652+00:00").timestamp()
+    # Cohort 13 window: 2026-11-14T14:25:00Z .. 2026-11-15T04:15:00Z
+    k13_start_ts = datetime.fromisoformat("2026-11-14T14:25:00+00:00").timestamp()
+    k13_end_ts = datetime.fromisoformat("2026-11-15T04:15:00+00:00").timestamp()
+    k13_pool_ts = k13_start_ts + 15.0  # 14:25:15Z inside first minute window [14:25:00Z, 14:26:00Z)
+
+    stale_k12_pool = "GcmKEoWK9hcpHGEsZJfTGHZSLToAPAhYYwCrY4bxKzYV"
+    fresh_k13_pool = "FreshK13Pool1111111111111111111111111111111"
+
+    # Enqueue stale K12 pool (status='PENDING', added_at=k12_stale_ts) and fresh K13 pool
+    db.enqueue_watch_pools(conn, [stale_k12_pool], added_at=k12_stale_ts)
+    db.enqueue_watch_pools(conn, [fresh_k13_pool], added_at=k13_pool_ts)
+
+    # Unfiltered query sees both PENDING pools
+    all_pending = db.get_pending_watch_queue(conn)
+    assert [r["pool"] for r in all_pending] == [stale_k12_pool, fresh_k13_pool]
+
+    # Window-bounded query for K13 returns ONLY fresh_k13_pool
+    k13_pending = db.get_pending_watch_queue(
+        conn,
+        limit=2,
+        min_added_at=k13_start_ts,
+        max_added_at=k13_end_ts,
+    )
+    assert [r["pool"] for r in k13_pending] == [fresh_k13_pool]
+
+    # Calling watch_pools at 14:26:00Z (after first K13 minute window closes) with K13 window bounds
+    # must admit ONLY fresh_k13_pool and leave stale_k12_pool untouched (never admitted into K13).
+    cfg = {
+        "sampling": {"window_seconds": 60, "max_admissions_per_window": 2, "seed": 42, "version": "v1"},
+        "scope": {"observation": {"active_limit": 10}},
+    }
+    offline_map = {
+        stale_k12_pool: {"mint": "MintStaleK121111111111111111111111111111111", "pool_creator": "CreatorK12"},
+        fresh_k13_pool: {"mint": "MintFreshK131111111111111111111111111111111", "pool_creator": "CreatorK13"},
+    }
+    admitted_rows = watch_pools(
+        conn=conn,
+        pool_addresses=[r["pool"] for r in k13_pending],
+        cfg=cfg,
+        as_of=k13_start_ts + 60.0,
+        offline_mint_map=offline_map,
+        wait_for_window=False,
+        legacy=False,
+        min_added_at=k13_start_ts,
+        max_added_at=k13_end_ts,
+    )
+    admitted_pools = [r["pool"] for r in admitted_rows if r["decision"] == "ADMITTED"]
+    assert admitted_pools == [fresh_k13_pool]
+    assert stale_k12_pool not in [r["pool"] for r in admitted_rows]
+
+    # Verify discoveries/admissions has zero entries for stale_k12_pool
+    stale_disc = conn.execute("SELECT * FROM discoveries WHERE pool = ?", (stale_k12_pool,)).fetchall()
+    assert len(stale_disc) == 0
+    conn.close()
+

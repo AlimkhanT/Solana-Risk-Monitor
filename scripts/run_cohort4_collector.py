@@ -1943,7 +1943,14 @@ class Cohort4Collector:
                     pass
                 else:
                     capacity = self.sampling_cfg.get("max_admissions_per_window", 2)
-                    pending_queue = db.get_pending_watch_queue(conn, limit=capacity)
+                    min_wq_ts = None if self.shakedown else start_ts
+                    max_wq_ts = None if self.shakedown else end_ts
+                    pending_queue = db.get_pending_watch_queue(
+                        conn,
+                        limit=capacity,
+                        min_added_at=min_wq_ts,
+                        max_added_at=max_wq_ts,
+                    )
 
                     if pending_queue and curr_min_window > last_admit_window_start:
                         prev_closed_window = curr_min_window - 60
@@ -1958,6 +1965,8 @@ class Cohort4Collector:
                                 rpc_client=rpc_client,
                                 wait_for_window=False,
                                 legacy=False,
+                                min_added_at=min_wq_ts,
+                                max_added_at=max_wq_ts,
                             )
                             last_admit_window_start = curr_min_window
                             conn.execute(
