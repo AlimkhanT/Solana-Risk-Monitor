@@ -606,7 +606,10 @@ class DiscoveryProbe:
                         for sub_p in sub_payloads:
                             await ws.send(json.dumps(sub_p))
                         if self.lp_tracker is not None:
-                            for lp_sub_p in self.lp_tracker.get_all_ws_subscriptions():
+                            lp_resubs = self.lp_tracker.get_all_ws_subscriptions()
+                            if lp_resubs:
+                                print(f"[STAGE 2 LP] Sending {len(lp_resubs)} LP logsSubscribe requests on WS session")
+                            for lp_sub_p in lp_resubs:
                                 await ws.send(json.dumps(lp_sub_p))
                             self.lp_tracker.drain_pending_ws_subscriptions()
                         resp = await ws.recv()
@@ -671,6 +674,14 @@ class DiscoveryProbe:
                             try:
                                 data = json.loads(msg)
                             except Exception:
+                                continue
+
+                            if "id" in data and "error" in data and "params" not in data:
+                                self.log_error(
+                                    "WS_SUB_ERROR",
+                                    f"id={data.get('id')} error={json.dumps(data.get('error'))}",
+                                )
+                                print(f"Subscription error: {msg}")
                                 continue
 
                             if "id" in data and "result" in data and "params" not in data:

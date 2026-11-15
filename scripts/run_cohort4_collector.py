@@ -277,7 +277,7 @@ class Cohort4Collector:
         self.lp_tracker = LPTracker(
             db_path=self.db_path,
             raw_dir=self.raw_dir,
-            fetch_tx_func=self.fetch_transaction,
+            fetch_tx_func=self.fetch_lp_transaction,
             record_live_event_func=self.record_live_event,
             record_rpc_call_func=self.record_rpc_call,
         )
@@ -1548,6 +1548,41 @@ class Cohort4Collector:
                 request_duration_seconds=duration_s,
             )
             return None
+
+    def fetch_lp_transaction(self, signature: str) -> dict | None:
+        """Fetch parsed transaction for LPTracker events without polluting Stream A Withdraw error telemetry."""
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTransaction",
+            "params": [
+                signature,
+                {
+                    "encoding": "json",
+                    "maxSupportedTransactionVersion": 1,
+                    "commitment": "confirmed",
+                },
+            ],
+        }
+        delays = (0.0, 0.8, 1.5)
+        for attempt, delay_s in enumerate(delays, start=1):
+            if delay_s > 0:
+                self._withdraw_retry_sleep(delay_s)
+            try:
+                with httpx.Client(timeout=20.0, verify=certifi.where()) as client:
+                    resp = client.post(self.rpc_url, json=payload)
+                    if resp.status_code != 200:
+                        continue
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("result") is not None:
+                        return body
+            except Exception as exc:
+                if attempt == len(delays):
+                    self.discovery_probe.log_error(
+                        "LP_FETCH_ERROR",
+                        f"{type(exc).__name__} for sig={signature}",
+                    )
+        return None
 
     def on_stream_a_withdraw_notification(
         self,
