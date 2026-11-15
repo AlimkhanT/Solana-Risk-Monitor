@@ -1374,9 +1374,19 @@ Adopted and frozen prior to Cohort 13 data collection:
 
 ---
 
+## 33. AMENDMENT 18 — SERIES CLOSURE ON COHORT 13 (SCENARIO A) (2026-11-15)
+
+### 33.1 Series Closure & Final Analytical Report Scope
+Сценарий А принят: серия K10-K13 завершена на K13. K14 не запускается.
+Финальный аналитический отчёт строится на K8, K11, K12, K13 (без объединения, описательное сравнение).
+
+- **Non-Pooling & Invariance Preserved**: Cohorts K8, K11, K12, and K13 remain strictly unpooled (`без объединения`). No collector code, label thresholds, `[45.0%, 85.0%]` replication corridor, `src/risk_monitor/tx_parser.py`, or Option 4B definitions are modified.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 & 17 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 & 18 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
@@ -1401,6 +1411,7 @@ Adopted and frozen prior to Cohort 13 data collection:
 - Cohort 13 Rescheduled Authorized Window: **`2026-11-14T14:25:00Z` .. `2026-11-15T04:15:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-14T14:30:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §30.2 Amendment 16; session-bounded `watch_queue` filtering active; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 10, Cohort 11, Cohort 12, and Cohort 13 strictly non-pooled).
 - Cohort 13 session completed (`2026-11-14T14:25:00Z` .. `2026-11-15T04:15:10Z`, N13=45 >= N_min=30, k_post_baseline=26, k_early_rug=4, k_drained=30, k_withdraw=26, k_swap_dump=0, k_unverified=0, rpc_backfill_events_count=0, withdraw_fetched=5190/5190 [100.0%], ws_reconnect_count=0, total_downtime_seconds=0.0): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 0/26 = 0.00% <= 10.0%`, margin `+10.00 pp`, headroom `2` pools). Primary verdict: **REPLICATED_WITHIN_BOUNDS** (`conformity_ratio = 26/26 = 100.0%`, `p4 = 26/45 = 57.78%` in `[45.0%, 85.0%]`, `+12.78 pp` / `+5` pools above lower bound, Wilson CI `[43.30%, 71.03%]`, Clopper-Pearson CI `[42.15%, 72.34%]`, Cluster Bootstrap CI `[33.33%, 74.14%]`; non-`EARLY_RUG` & complete-snapshots sensitivity `26/41 = 63.41%`, `coverage_ok == 1` sensitivity `25/40 = 62.50%`, `0-MISSED` sensitivity `24/37 = 64.86%`; `12` `MISSED` checks across `#470` [`2`], `#471` [`6`, `coverage_ok = 0`], `#473` [`1`], `#477` [`3`] with `snaps / checks >= 0.90` on all 41 non-`EARLY_RUG` pools -> `incomplete_snapshots_count = 4`; `30` drain verification rows = `26` in-horizon `Criterion B=1` pools + `3` post-horizon creator `Withdraw` pools [`#477` at `+425.48m`, `#478` at `+103.46m`, `#490` at `+110.83m`, `Criterion B=1`] + `1` non-creator dust partial `Withdraw` on `#481` [`+34.57m`, `Criterion B=0`]; 2 unpromoted `ADMITTED` pools `SPm4Nx2r...` & `99CevyKk...` for `target_mint = EfG1anmc...` [previously observed in C10 `#353` & C12 `#431`; no `UNIQUE(mint)` rule, schema uses `UNIQUE(mint, pool)`] did not become observations due to Jupiter `SOURCE_ERROR` on baseline buy quote [`808` `source_gaps` entries], `p4` range across all 47 `ADMITTED` pools `26/47..28/47 = 55.32%..59.57%` [`55.3%..59.6%`], verdict unchanged; last pool `#495` started `02:29:21.48Z`, horizon closed `03:29:21.48Z` / final snapshot `03:29:31.35Z`, `0` `scheduled_checks` with `cancel_reason`; stale C12 `watch_queue` item excluded; see §31).
 - Amendment 17 (Series K10–K13 Stop/Continue Rule, §32): Серия K10–K13 завершена. K14 — опциональная доп. проверка тренда, без изменения порогов/коридора/Option 4B. Если K14 даёт `MEASUREMENT_INCOMPLETE` или `INSUFFICIENT_SAMPLE`, серия завершена без продления. Решение о запуске K14 принимается до просмотра любых его данных.
+- Amendment 18 (Series Closure on Cohort 13 — Scenario A, §33): Сценарий А принят: серия K10-K13 завершена на K13. K14 не запускается. Финальный аналитический отчёт строится на K8, K11, K12, K13 (без объединения, описательное сравнение).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
