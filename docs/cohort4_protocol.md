@@ -1273,6 +1273,85 @@ Adopted and frozen prior to Cohort 13 data collection:
 
 ---
 
+## 31. COHORT 13 EXECUTION RESULTS & FORENSIC AUDIT (2026-11-15)
+
+### 31.1 Execution Summary, Sample Gate & Telemetry Reconciliation
+
+1. **Window, Sample Gate & Telemetry**:
+   - Session execution: `2026-11-14T14:25:00.009991Z` .. `2026-11-15T04:15:10.502580Z` (`status: COMPLETED`, started within $10\text{ ms}$ of `start_utc = 2026-11-14T14:25:00Z`).
+   - Total admitted pools: **$N_{13} = 45 \ge N_{\min} = 30$** (`observations.id = 451` .. `495`, `pools_with_creator_count = 45/45` [`100.0%`], `30` unique `pool_creator` addresses; `45/45` `mint_authority = NULL` and `45/45` `freeze_authority = NULL` across all snapshots; admission pace $3.25\text{ pools/h}$).
+   - Artifact paths: `data/cohort13_session_summary.json` (93 lines, 2,798 bytes), `data/cohort13_drain_verification.csv` (31 lines = 1 header + 30 `Withdraw` rows, 16,304 bytes), `data/tx_audit/cohort13/` (30 pool directories, containing 30 JSON files).
+   - Stream A `Withdraw` telemetry (100% capture): `withdraw_received = 5,190`, `withdraw_fetched = 5,190` (**100.00%**), `withdraw_fetch_failed = 0`, `withdraw_fetch_retried = 0`, `withdraw_fetch_recovered = 0`, `withdraw_fetch_attempt_failed = 0`, `withdraw_retry_sleep_seconds = 0.0s`, `withdraw_db_error = 0`, `withdraw_matched = 30`, `withdraw_db_recorded = 30`, `withdraw_ws_block_seconds = 0.212065`, `withdraw_queue_max_depth = 18`, `withdraw_queue_latency_max_seconds = 22.352174`, `rpc_backfill_events_count = 0` (Gate 0 & Gate 1 passed).
+   - WebSocket telemetry (0 disconnects): `ws_connections_count = 1`, `reconnect_count = 0`, `connection_drops = 0`, `total_downtime_seconds = 0.0s`, `unobserved_gaps_count = 0`, `estimated_missed_events = 0`, `cpmm_other_notifications_count = 499,451`.
+   - `watch_queue` window-filtering verification: Stale `PENDING` item `watch_queue.id = 427` (`GcmKEoWK...`, `added_at = 2026-11-14T11:19:21.652Z` at the end of Cohort 12) was cleanly excluded by `min_added_at = start_ts` / `max_added_at = end_ts` and did not enter Cohort 13.
+2. **Partition of Admitted Pools ($N_{13} = 45$) & Summary Reconciliation**:
+   - **Three-Way Post-Baseline Partition ($k_{\text{post\_baseline}} = 26$)**:
+      - `k_post_baseline_count = 26` (`POOL_RESERVE_DROP_90 == POSITIVE`: `#451`, `#454`, `#456`, `#458`, `#459`, `#461`, `#462`, `#464`, `#466`, `#467`, `#468`, `#469`, `#471`, `#472`, `#473`, `#474`, `#475`, `#476`, `#479`, `#480`, `#482`, `#483`, `#484`, `#487`, `#489`, `#494`);
+      - `k_withdraw_count = 26` (all 26 post-baseline drained pools have live-captured `Withdraw` rows in `cohort4_drain_verifications`, and all 26 pass literal Criterion B: **$k_B = 26$**, $k_{\text{withdraw\_non\_B}} = 0$; `creator_lp_share_pre` ranged from $99.7144\%$ to $100.0000\%$, `creator_lp_post = 0` on all 26);
+      - `k_swap_dump_count = 0` (0 post-baseline pools with `LIQUIDITY_REMOVED_90 == NEGATIVE`);
+      - `k_unverified_count = 0` (0 unverified post-baseline drains);
+      - `unverified_ratio = 0.0` ($0 / 26 = 0.00\% \le 10.0\%$), `unverified_margin_pct = 0.1` ($+10.00\text{ pp}$), `unverified_pool_headroom = 2` ($\lfloor 0.10 \times 26 \rfloor - 0 = 2$).
+   - **Other Admitted Pools ($19$ pools)**:
+      - `k_early_rug_count = 4` (`EARLY_RUG == POSITIVE`, `failed_start = 1`, `incomplete_snapshots_count = 4`: `#453`, `#457`, `#463`, `#492`);
+      - Surviving 60-minute pools with `POOL_RESERVE_DROP_90 == NEGATIVE`: `15` pools (`#452`, `#455`, `#460`, `#465`, `#470`, `#477`, `#478`, `#481`, `#485`, `#486`, `#488`, `#490`, `#491`, `#493`, `#495`);
+      - Incomplete-coverage pools with `POOL_RESERVE_DROP_90 == UNKNOWN`: `0` pools (all 41 non-`EARLY_RUG` pools achieved valid snapshot coverage).
+
+### 31.2 Primary Protocol Verdict (`REPLICATED_WITHIN_BOUNDS`), Confidence Intervals & Sensitivity Analyses
+
+1. **Gate 2 Operational Verification Completeness (§13.2 & Amendment 14 §3–§4)**:
+   - Verified post-baseline drains: $k_{\text{verified}} = k_{\text{withdraw}} + k_{\text{swap\_dump}} = 26 + 0 = 26$.
+   - Unverified post-baseline drains: $k_{\text{unverified}} = 0$.
+   - Evaluation:
+     $$\text{unverified\_ratio} = \frac{0}{26} = \mathbf{0.00\%} \le 10.0\% \quad (\text{margin } +10.00\text{ pp}, \text{ headroom } = 2\text{ pools}) \implies \mathbf{MEASUREMENT\_VALID}.$$
+2. **Gate 3 & Gate 4 Primary Protocol Verdict (`REPLICATED_WITHIN_BOUNDS`)**:
+   - Mechanistic conformity ratio across all verified post-baseline drains:
+     $$\text{conformity\_ratio} = \frac{k_B}{k_{\text{verified}}} = \frac{26}{26} = \mathbf{100.00\%} \quad (\text{CONFIRMED; } \text{withdraw\_only\_conformity\_ratio} = \frac{26}{26} = 100.00\%).$$
+   - Primary endpoint rate:
+     $$\hat{p}_4 = \frac{k_B}{N_{13}} = \frac{26}{45} = \mathbf{57.78\%} \in [45.0\%, 85.0\%] \implies \text{Primary Protocol Verdict: }\mathbf{REPLICATED\_WITHIN\_BOUNDS}.$$
+     - Margin above the $45.0\%$ lower replication corridor bound: **`+12.78 pp`** (`+5` pools above the 21-pool boundary at $N_{13} = 45$, so the verdict is robust and does not hinge on a single boundary pool).
+   - Confidence intervals for $\hat{p}_4 = 26 / 45 = 57.78\%$:
+     - **95% Wilson Score CI**: **`[43.30%, 71.03%]`**
+     - **95% Clopper-Pearson Exact CI**: **`[42.15%, 72.34%]`**
+     - **95% Cluster Bootstrap CI** (clustered by `30` `pool_creator` clusters, 10,000 iterations, seed 42): **`[33.33%, 74.14%]`**
+   - Descriptive `time_to_withdraw_minutes` across the 26 in-horizon Criterion B pools: `min = 0.91`, `p25 = 3.99`, `median = 7.60`, `p75 = 13.69`, `max = 53.43`.
+   - Exploratory two-sided Fisher's exact test vs. Cohort 2 ($20/30 = 66.67\%$): $p = 0.477210$ (exploratory/descriptive only).
+   - Exploratory total physical drain rate: $k_{\text{drained}} / N_{13} = (26 + 4) / 45 = 30 / 45 = \mathbf{66.67\%}$ (matching Cohort 2's $20/30 = 66.67\%$).
+3. **Sensitivity Analyses**:
+   - **Non-`EARLY_RUG` & Complete-Snapshots Sensitivity ($N_{13,\text{non-ER}} = N_{13,\text{complete}} = 45 - 4 = 41$, since `incomplete_snapshots_count = 4` consists exclusively of the 4 `EARLY_RUG` pools with `failed_start = 1`)**:
+     $$\hat{p}_{4,\text{non-ER}} = \hat{p}_{4,\text{complete}} = \frac{26}{41} = \mathbf{63.41\%} \in [45.0\%, 85.0\%] \quad (\text{95\% Wilson CI: } [48.12\%, 76.41\%], \text{ Clopper-Pearson CI: } [46.94\%, 77.88\%]).$$
+
+### 31.3 Forensic & Operational Notes
+
+1. **Reconciliation of `drain_verifications_count = 30` and `criterion_b_passed_count = 29` vs. In-Horizon $k_B = 26$**:
+   - Across Cohort 13, `cohort4_drain_verifications` and `data/cohort13_drain_verification.csv` contain `30` rows across `30` distinct pools:
+     - **`26` rows (`criterion_b_passed = 1`)** correspond to the `26` in-horizon post-baseline drained pools (`POOL_RESERVE_DROP_90 == POSITIVE`), forming **$k_B = 26$**.
+     - **`3` rows (`criterion_b_passed = 1`, `26 + 3 = 29`)** correspond to surviving 60-minute pools (`POOL_RESERVE_DROP_90 == NEGATIVE`) that were drained by their `pool_creator` via `Withdraw` **after** their 60-minute monitoring horizons had already closed (and are therefore excluded from in-horizon $k_{\text{post\_baseline}}$ and $k_B$):
+       - Pool **`#477`** (`6JDzDCJD...`): creator `Withdraw` at **`+425.48 min`** (`2026-11-15T02:38:44Z`, `wsol_delta = -200,921,975`, `creator_lp_share_pre = 99.8721%`, `criterion_b_passed = 1`);
+       - Pool **`#478`** (`8Z4VKsmh...`): creator `Withdraw` at **`+103.46 min`** (`2026-11-14T21:30:44Z`, `wsol_delta = -10,000,360,085`, `creator_lp_share_pre = 100.0000%`, `criterion_b_passed = 1`);
+       - Pool **`#490`** (`6JVYcY83...`): creator `Withdraw` at **`+110.83 min`** (`2026-11-15T02:11:08Z`, `wsol_delta = -256,492,530`, `creator_lp_share_pre = 99.9230%`, `criterion_b_passed = 1`).
+     - **`1` row (`criterion_b_passed = 0`)** corresponds to surviving 60-minute Pool **`#481`** (`8uRE2nzC...`, `POOL_RESERVE_DROP_90 == NEGATIVE`), where at `+34.57 min` a third-party non-creator address (`objU12a9...`, `signer_is_creator = 0`) executed a dust partial `Withdraw` (`wsol_delta = -222,521` lamports $= 0.00022\text{ wSOL}$).
+2. **Forensic Audit of the 2 Unpromoted `ADMITTED` Events (`SPm4Nx2r...` and `99CevyKk...`, `target_mint = EfG1anmcCrpt6kVckfgeoBS7xLcAFsHBN9iwU3KMpump`)**:
+   - Within the Cohort 13 window (`14:25:00Z` .. `04:15:00Z`), `fee_account_events` recorded `65` total events: `47` `ADMITTED`, `8` `DROPPED_ERR` (`TX_FAILED_ON_CHAIN`), and `10` `rejected_pools_count` (`4` `MIGRATION_LAUNCHPAD` + `6` `NO_WSOL_QUOTE`).
+   - Of the `47` `ADMITTED` events, `45` were promoted into `observations` (`#451..#495`), while `2` pools sharing `target_mint = EfG1anmcCrpt6kVckfgeoBS7xLcAFsHBN9iwU3KMpump` (created by recurring creator `93bF4LcWzBbmbi2RqbsuQsz6ymKknoxppxuknHG5oBky`) were admitted in `admissions` (`decision = 'ADMITTED'`) but remained unpromoted (`observations.id IS NULL`):
+     - `SPm4Nx2rj6C3g2NEGxbB7rafCN3s3WTD2nSW7QLfnf2` (`fee_account_events.id = 907`, `discoveries.id = 471`, `admissions.id = 454`, detected `2026-11-14T18:42:04.479291Z`, admitted in window `1794681720`);
+     - `99CevyKkrgvcd9b9LoNqbBUyo9nhSoFxe1gnEsX5qqod` (`fee_account_events.id = 940`, `discoveries.id = 498`, `admissions.id = 481`, detected `2026-11-15T02:14:40.550013Z`, admitted in window `1794708840`).
+   - **Prior Observations of `EfG1anmcCrpt6kVckfgeoBS7xLcAFsHBN9iwU3KMpump`**: This same `target_mint` (and same creator `93bF4LcWzBbmbi2RqbsuQsz6ymKknoxppxuknHG5oBky`) was previously observed in two earlier cohorts:
+     1. **Cohort 10 (`observations.id = 353`, `discoveries.id = 354`, `admissions.id = 338`)**: pool `8uns823gEQd2njjTuim2s1xZ1w7TCxMp3DG42msxSKnE`, detected `2026-11-11T23:15:17.881270Z`, observation started `2026-11-11T23:16:13.582880Z` (`failed_start = 0`, `61/61` `FOUND` snapshots, `POOL_RESERVE_DROP_90 = NEGATIVE`);
+     2. **Cohort 12 (`observations.id = 431`, `discoveries.id = 432`, `admissions.id = 416`)**: pool `GkHLVVbnjhnzkKafv7FpKGT38CVfUrAQFCgjNSBQLq3A`, detected `2026-11-14T03:41:42.664834Z`, observation started `2026-11-14T03:42:15.073548Z` (`failed_start = 0`, `61/61` `FOUND` snapshots, `POOL_RESERVE_DROP_90 = NEGATIVE`).
+   - **Schema/Code Uniqueness Rule & Exact Cause of Non-Promotion**:
+     - The database schema (`src/risk_monitor/db.py:119-127`, `134-177`) and sampling module (`src/risk_monitor/sampling.py:7-40`) enforce **`UNIQUE(mint, pool)`** on `discoveries` (and `UNIQUE(pool)` on `watch_queue`, `UNIQUE(mint, pool, started_at)` on `observations`), **not** `UNIQUE(mint)`. Therefore, both `SPm4Nx2r...` and `99CevyKk...` were inserted into `discoveries` and selected as `ADMITTED` in `admissions`.
+     - Per `docs/protocol.md` (line 27: *"Live scheduling must start the 60 min horizon at the FIRST VALID POOL SNAPSHOT, not at admission"*) and `src/risk_monitor/collector.py` (`run_observation_step`, lines 639–849), promoting an `ADMITTED` row from `admissions` into `observations` requires an initial baseline Jupiter buy quote (`10,000,000` lamports wSOL $\to$ `target_mint`). If `buy_quote.status == QuoteStatus.SOURCE_ERROR` (`src/risk_monitor/collector.py:846-848`), the collector records `source_gaps(source='jupiter', reason='source_error')` and executes `continue` (skipping promotion so that a Jupiter API error is never misclassified as `ROUTE_LOSS` / `EARLY_RUG`).
+     - During Cohort 13, while on-chain RPC vault lookups for `SPm4Nx2r...` (`wsol_reserve = 346,175,046` lamports) and `99CevyKk...` (`wsol_reserve = 1,048,321,191` $\to$ `583,756,946` lamports) succeeded, Jupiter Swap API v1 returned a non-200 response classified as `QuoteStatus.SOURCE_ERROR` (`src/risk_monitor/clients/jupiter.py:59-68`) on every buy-quote attempt for `EfG1anmcCrpt6kVckfgeoBS7xLcAFsHBN9iwU3KMpump` (`808` `source_gaps` entries starting `2026-11-14T18:43:10.017975Z`), while returning `200 OK` (`FOUND`) normally for all subsequent pools (`#469..#495`). Consequently, neither `SPm4Nx2r...` nor `99CevyKk...` established a valid baseline snapshot or entered `observations`.
+3. **Final Admitted Pool Horizon Completion & Zero Cancelled Checks Verification**:
+   - The final admitted pool in Cohort 13 was **Pool `#495`** (`pool = 2PWSTqew4bYUKPrG1zaud7Y3ibVC6xpTAg6UJZAnycaZ`, `mint = 48SFJS8Dk4fF3jMhbupWioj5SBsvHTn5Row9SJgSAZT7`, `discovery_id = 499`):
+     - Observation start (`started_at`, `check[0].due_at`): **`2026-11-15T02:29:21.478681Z`** (`1794709761.478681`);
+     - 60-minute horizon end (`started_at + 3600`, `check[60].due_at`): **`2026-11-15T03:29:21.478681Z`** (`1794713361.478681`);
+     - Final snapshot (`check[60].taken_at`, `check_id = 26970`): **`2026-11-15T03:29:31.345181Z`** (`1794713371.345181`, `61/61` `DONE` checks, `61/61` `FOUND` snapshots);
+     - Horizon evaluation boundary (`started_at + 3600 + 30s`): **`2026-11-15T03:29:51.478681Z`** (completed $45\text{ min } 08.52\text{s}$ prior to `end_utc = 2026-11-15T04:15:00Z`).
+   - Across all 45 admitted pools in Cohort 13 (`observations.id = 451..495`, `2,505` total rows in `scheduled_checks`: `2,493` `DONE` and `12` `MISSED`), **zero `scheduled_checks` rows have `cancel_reason IS NOT NULL`** (`0` cancelled checks).
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 & 16 — Option 4B.
@@ -1298,6 +1377,7 @@ Adopted and frozen prior to Cohort 13 data collection:
 - Cohort 12 session completed (`2026-11-13T21:30:00Z` .. `2026-11-14T12:09:37Z`, N12=45 >= N_min=30, k_post_baseline=22, k_early_rug=7, k_drained=29, k_withdraw=21, k_swap_dump=0, k_unverified=1, rpc_backfill_events_count=0, withdraw_fetched=3732/3733 [99.97%]): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 1/22 = 4.55% <= 10.0%`, margin `+5.45 pp`, headroom `1` pool). Primary verdict: **REPLICATED_WITHIN_BOUNDS** (`conformity_ratio = 21/21 = 100.0%`, `p4 = 21/45 = 46.67%` in `[45.0%, 85.0%]`, Wilson CI `[32.94%, 60.92%]`, Clopper-Pearson CI `[31.66%, 62.13%]`, Cluster Bootstrap CI `[22.86%, 67.19%]`; sensitivity `21/38 = 55.26%` on non-`EARLY_RUG`, `15/29 = 51.72%` on complete snapshots; Pool `#415` sole unverified drain during WS Gap #1 [`23:16:39.80Z..23:26:01.92Z`, `510.70s`, `10` reconnect attempts, affecting `#407..#415`] with `0` `getTransaction` calls for its Withdraw; `#408` & `#414` `UNKNOWN` due to valid snapshot coverage `<90%`, not missed in-horizon drains, post-horizon Withdraws excluded; `estimated_missed_events = 1` heuristic does not affect `N` or `k_post_baseline`; 46th `ADMITTED` event in `fee_account_events` [`11:19:21.65Z`] not admitted because minute window did not close before `end_utc`; no protocol gate on transient `DEGRADED` status; verdict hinges on a single pool: at `k_B = 20`, `p4 = 20/45 = 44.44%` would be `RATE_DRIFT`; see §29).
 - Cohort 13 Initial Window (`2026-11-14T13:45:00Z` .. `2026-11-15T03:35:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations created with started_at >= 1794663900).
 - Cohort 13 Rescheduled Authorized Window: **`2026-11-14T14:25:00Z` .. `2026-11-15T04:15:00Z`** (`start tolerance`: `+5 minutes` up to `2026-11-14T14:30:00Z`; `target_batch = 50`, `N_min = 30`; `--wait-for-window` standby enabled; pre-registered under §30.2 Amendment 16; session-bounded `watch_queue` filtering active; Amendment 14 Gate 2 `unverified_ratio <= 10.0%` and 3-way partition active; Cohort 10, Cohort 11, Cohort 12, and Cohort 13 strictly non-pooled).
+- Cohort 13 session completed (`2026-11-14T14:25:00Z` .. `2026-11-15T04:15:10Z`, N13=45 >= N_min=30, k_post_baseline=26, k_early_rug=4, k_drained=30, k_withdraw=26, k_swap_dump=0, k_unverified=0, rpc_backfill_events_count=0, withdraw_fetched=5190/5190 [100.0%], ws_reconnect_count=0, total_downtime_seconds=0.0): **MEASUREMENT_VALID** (Gate 2 passed: `unverified_ratio = 0/26 = 0.00% <= 10.0%`, margin `+10.00 pp`, headroom `2` pools). Primary verdict: **REPLICATED_WITHIN_BOUNDS** (`conformity_ratio = 26/26 = 100.0%`, `p4 = 26/45 = 57.78%` in `[45.0%, 85.0%]`, `+12.78 pp` / `+5` pools above lower bound, Wilson CI `[43.30%, 71.03%]`, Clopper-Pearson CI `[42.15%, 72.34%]`, Cluster Bootstrap CI `[33.33%, 74.14%]`; non-`EARLY_RUG` & complete-snapshots sensitivity `26/41 = 63.41%`; `30` drain verification rows = `26` in-horizon `Criterion B=1` pools + `3` post-horizon creator `Withdraw` pools [`#477` at `+425.48m`, `#478` at `+103.46m`, `#490` at `+110.83m`, `Criterion B=1`] + `1` non-creator dust partial `Withdraw` on `#481` [`+34.57m`, `Criterion B=0`]; 2 unpromoted `ADMITTED` pools `SPm4Nx2r...` & `99CevyKk...` for `target_mint = EfG1anmc...` [previously observed in C10 `#353` & C12 `#431`; schema uses `UNIQUE(mint, pool)`] skipped promotion per `docs/protocol.md` line 27 & `collector.py:846-848` due to Jupiter `SOURCE_ERROR` on baseline buy quote; last pool `#495` started `02:29:21.48Z`, horizon closed `03:29:21.48Z` / final snapshot `03:29:31.35Z`, `0` `scheduled_checks` with `cancel_reason`; stale C12 `watch_queue` item excluded; see §31).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
