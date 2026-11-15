@@ -1380,6 +1380,8 @@ Adopted and frozen prior to Cohort 13 data collection:
 Сценарий А принят: серия K10-K13 завершена на K13. K14 не запускается.
 Финальный аналитический отчёт строится на K8, K11, K12, K13 (без объединения, описательное сравнение).
 
+- **K8 окно**: `2026-11-08T18:10Z..2026-11-09T04:00Z (intake cutoff; 05:00Z final 60m observation horizon close)`.
+- **K13 телеметрия**: `0 unverified, 0 реконнектов, 0 простоев (withdraw_fetch_failed = 0)`.
 - **Non-Pooling & Invariance Preserved**: Cohorts K8, K11, K12, and K13 remain strictly unpooled (`без объединения`). No collector code, label thresholds, `[45.0%, 85.0%]` replication corridor, `src/risk_monitor/tx_parser.py`, or Option 4B definitions are modified.
 
 ---
