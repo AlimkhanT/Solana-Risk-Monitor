@@ -134,3 +134,58 @@
 {"utc_time": "2026-11-11T02:36:17.498957+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.05s", "downtime_s": 3.05}
 {"utc_time": "2026-11-11T03:31:16.194663+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.22s)", "downtime_s": 0.0}
 {"utc_time": "2026-11-11T03:31:19.007815+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.81s", "downtime_s": 2.81}
+{"utc_time": "2026-11-11T18:12:16.549487+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #1, backoff 2.46s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T18:12:19.034284+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #2, backoff 4.8s)", "downtime_s": 2.48}
+{"utc_time": "2026-11-11T18:12:23.859993+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #3, backoff 8.73s)", "downtime_s": 7.31}
+{"utc_time": "2026-11-11T18:12:32.607489+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #4, backoff 18.03s)", "downtime_s": 16.06}
+{"utc_time": "2026-11-11T18:31:24.522939+00:00", "type": "WS_CLOSED", "details": "Code 1001:  (attempt #1, backoff 2.42s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T18:31:27.515267+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.99s", "downtime_s": 2.99}
+{"utc_time": "2026-11-11T18:32:58.685649+00:00", "type": "WS_CLOSED", "details": "Code 1001:  (attempt #1, backoff 2.45s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T18:33:01.714501+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.03s", "downtime_s": 3.03}
+{"utc_time": "2026-11-11T18:35:08.162524+00:00", "type": "WS_CLOSED", "details": "Code 1001:  (attempt #1, backoff 2.08s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T18:35:10.789969+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.63s", "downtime_s": 2.63}
+{"utc_time": "2026-11-11T19:43:59.249411+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.15s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T19:44:02.201423+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.95s", "downtime_s": 2.95}
+{"utc_time": "2026-11-11T21:30:46.520442+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.46s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-11T21:30:49.540541+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.02s", "downtime_s": 3.02}
+{"utc_time": "2026-11-12T07:49:03.341406+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.47s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-12T07:49:06.383869+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.04s", "downtime_s": 3.04}
+{"utc_time": "2026-11-12T20:01:02.558822+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.03s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-12T20:01:05.172737+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.61s", "downtime_s": 2.61}
+{"utc_time": "2026-11-12T22:50:26.413020+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.27s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-12T22:50:29.371245+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.96s", "downtime_s": 2.96}
+{"utc_time": "2026-11-12T22:52:15.342869+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.22s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-12T22:52:18.156558+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.81s", "downtime_s": 2.81}
+{"utc_time": "2026-11-13T00:27:00.521822+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.31s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-13T00:27:03.368969+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.85s", "downtime_s": 2.85}
+{"utc_time": "2026-11-13T01:44:29.850829+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.3s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-13T01:44:32.727115+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.88s", "downtime_s": 2.88}
+{"utc_time": "2026-11-13T03:00:59.536261+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.19s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-13T03:01:02.368279+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.83s", "downtime_s": 2.83}
+{"utc_time": "2026-11-13T03:27:31.452305+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.02s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-13T03:27:34.070681+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.62s", "downtime_s": 2.62}
+{"utc_time": "2026-11-13T07:52:56.887602+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.1s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-13T07:52:59.622418+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.74s", "downtime_s": 2.74}
+{"utc_time": "2026-11-13T23:17:31.221992+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.21s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-13T23:18:03.469412+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #2, backoff 4.02s)", "downtime_s": 32.25}
+{"utc_time": "2026-11-13T23:18:37.528463+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #3, backoff 9.51s)", "downtime_s": 66.31}
+{"utc_time": "2026-11-13T23:19:17.069330+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #4, backoff 19.81s)", "downtime_s": 105.85}
+{"utc_time": "2026-11-13T23:20:06.937559+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #5, backoff 32.38s)", "downtime_s": 155.72}
+{"utc_time": "2026-11-13T23:21:09.347415+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #6, backoff 34.78s)", "downtime_s": 218.13}
+{"utc_time": "2026-11-13T23:22:14.169923+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #7, backoff 30.83s)", "downtime_s": 282.95}
+{"utc_time": "2026-11-13T23:23:15.036628+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #8, backoff 36.01s)", "downtime_s": 343.82}
+{"utc_time": "2026-11-13T23:24:21.090999+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #9, backoff 31.44s)", "downtime_s": 409.87}
+{"utc_time": "2026-11-13T23:25:22.575315+00:00", "type": "WS_EXCEPTION", "details": "TimeoutError: timed out during opening handshake (attempt #10, backoff 35.58s)", "downtime_s": 471.36}
+{"utc_time": "2026-11-13T23:26:01.923469+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 510.70s", "downtime_s": 510.7}
+{"utc_time": "2026-11-14T00:35:58.789776+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.13s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-14T00:36:01.675736+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.89s", "downtime_s": 2.89}
+{"utc_time": "2026-11-14T06:34:38.012910+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.02s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-14T06:34:40.633662+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.62s", "downtime_s": 2.62}
+{"utc_time": "2026-11-14T06:52:24.734329+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.33s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-14T06:52:27.635809+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.90s", "downtime_s": 2.9}
+{"utc_time": "2026-11-14T07:22:54.134768+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.07s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-14T07:22:56.786104+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.65s", "downtime_s": 2.65}
+{"utc_time": "2026-11-14T13:46:56.128778+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #1, backoff 2.42s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-14T13:46:58.568352+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #2, backoff 4.78s)", "downtime_s": 2.44}
+{"utc_time": "2026-11-14T13:47:03.375313+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #3, backoff 9.79s)", "downtime_s": 7.25}
+{"utc_time": "2026-11-14T13:47:13.190020+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #4, backoff 17.33s)", "downtime_s": 17.06}
