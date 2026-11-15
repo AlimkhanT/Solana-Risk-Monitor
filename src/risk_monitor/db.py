@@ -3,8 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 import sqlite3
 import threading
+import time
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 _MIGRATE_LOCK = threading.RLock()
 
 PILOT_QUOTES_DDL = """
@@ -115,6 +116,33 @@ CREATE TABLE IF NOT EXISTS cohort4_drain_verifications(
 );
 """
 
+LP_STATUS_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS lp_status_log(
+ id INTEGER PRIMARY KEY,
+ observation_id INTEGER NOT NULL REFERENCES observations(id),
+ pool TEXT NOT NULL,
+ lp_mint TEXT NOT NULL,
+ creator_lp_ata TEXT NOT NULL,
+ timestamp REAL NOT NULL,
+ slot INTEGER,
+ signature TEXT NOT NULL,
+ instruction_name TEXT,
+ event_type TEXT NOT NULL,
+ creator_lp_balance_before INTEGER,
+ creator_lp_balance_after INTEGER,
+ creator_lp_delta INTEGER,
+ lp_supply_before INTEGER,
+ lp_supply_after INTEGER,
+ burn_amount INTEGER NOT NULL DEFAULT 0,
+ transfer_to TEXT,
+ lp_status TEXT NOT NULL DEFAULT 'UNKNOWN',
+ time_to_lp_protection_s REAL,
+ recorded_at REAL NOT NULL,
+ raw_ref TEXT,
+ UNIQUE(observation_id, signature, event_type)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS discoveries(
  id INTEGER PRIMARY KEY, mint TEXT NOT NULL, pool TEXT NOT NULL,
@@ -209,12 +237,13 @@ CREATE TABLE IF NOT EXISTS label_results(
 CREATE TABLE IF NOT EXISTS source_gaps(id INTEGER PRIMARY KEY,source TEXT,start REAL,end REAL,reason TEXT);
 CREATE TABLE IF NOT EXISTS usage_counters(day TEXT,provider TEXT,requests INTEGER,
  PRIMARY KEY(day,provider));
-""" + PILOT_QUOTES_DDL + SIMULATIONS_DDL + WATCH_QUEUE_DDL + FEE_ACCOUNT_EVENTS_DDL + COHORT4_DRAIN_VERIFICATIONS_DDL
+""" + PILOT_QUOTES_DDL + SIMULATIONS_DDL + WATCH_QUEUE_DDL + FEE_ACCOUNT_EVENTS_DDL + COHORT4_DRAIN_VERIFICATIONS_DDL + LP_STATUS_LOG_DDL
 
 
 def migrate(c):
     """Upgrade databases created by older versions. CREATE IF NOT EXISTS never alters existing tables."""
     c.executescript(COHORT4_DRAIN_VERIFICATIONS_DDL)
+    c.executescript(LP_STATUS_LOG_DDL)
     _cols = lambda tbl: {r[1] if isinstance(r, tuple) else r['name'] for r in c.execute(f'PRAGMA table_info({tbl})')}
     cols = _cols('label_results')
     if 'coverage_ok' not in cols:
@@ -1087,6 +1116,125 @@ def get_drain_verifications(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM cohort4_drain_verifications ORDER BY observation_id ASC"
     ).fetchall()
+
+
+def record_lp_status_event(conn: sqlite3.Connection, record: dict) -> int:
+    """Record a real-time LP status log event (INITIAL, BURN, TRANSFER, LOCK_INDICATOR, OTHER)."""
+    payload = {
+        "observation_id": int(record["observation_id"]),
+        "pool": str(record["pool"]),
+        "lp_mint": str(record["lp_mint"]),
+        "creator_lp_ata": str(record["creator_lp_ata"]),
+        "timestamp": float(record["timestamp"]),
+        "slot": int(record["slot"]) if record.get("slot") is not None else None,
+        "signature": str(record["signature"]),
+        "instruction_name": (
+            str(record["instruction_name"])
+            if record.get("instruction_name") is not None
+            else None
+        ),
+        "event_type": str(record["event_type"]),
+        "creator_lp_balance_before": (
+            int(record["creator_lp_balance_before"])
+            if record.get("creator_lp_balance_before") is not None
+            else None
+        ),
+        "creator_lp_balance_after": (
+            int(record["creator_lp_balance_after"])
+            if record.get("creator_lp_balance_after") is not None
+            else None
+        ),
+        "creator_lp_delta": (
+            int(record["creator_lp_delta"])
+            if record.get("creator_lp_delta") is not None
+            else None
+        ),
+        "lp_supply_before": (
+            int(record["lp_supply_before"])
+            if record.get("lp_supply_before") is not None
+            else None
+        ),
+        "lp_supply_after": (
+            int(record["lp_supply_after"])
+            if record.get("lp_supply_after") is not None
+            else None
+        ),
+        "burn_amount": int(record.get("burn_amount") or 0),
+        "transfer_to": (
+            str(record["transfer_to"])
+            if record.get("transfer_to") is not None
+            else None
+        ),
+        "lp_status": str(record.get("lp_status") or "UNKNOWN"),
+        "time_to_lp_protection_s": (
+            float(record["time_to_lp_protection_s"])
+            if record.get("time_to_lp_protection_s") is not None
+            else None
+        ),
+        "recorded_at": float(record.get("recorded_at") or time.time()),
+        "raw_ref": str(record["raw_ref"]) if record.get("raw_ref") is not None else None,
+    }
+    with conn:
+        cur = conn.execute(
+            """
+            INSERT OR REPLACE INTO lp_status_log(
+                observation_id, pool, lp_mint, creator_lp_ata,
+                timestamp, slot, signature, instruction_name, event_type,
+                creator_lp_balance_before, creator_lp_balance_after, creator_lp_delta,
+                lp_supply_before, lp_supply_after, burn_amount, transfer_to,
+                lp_status, time_to_lp_protection_s, recorded_at, raw_ref
+            ) VALUES (
+                :observation_id, :pool, :lp_mint, :creator_lp_ata,
+                :timestamp, :slot, :signature, :instruction_name, :event_type,
+                :creator_lp_balance_before, :creator_lp_balance_after, :creator_lp_delta,
+                :lp_supply_before, :lp_supply_after, :burn_amount, :transfer_to,
+                :lp_status, :time_to_lp_protection_s, :recorded_at, :raw_ref
+            )
+            """,
+            payload,
+        )
+        return int(cur.lastrowid)
+
+
+def get_lp_status_events(
+    conn: sqlite3.Connection, observation_id: int | None = None
+) -> list[sqlite3.Row]:
+    """Retrieve LP status log events ordered chronologically."""
+    if observation_id is not None:
+        return conn.execute(
+            "SELECT * FROM lp_status_log WHERE observation_id = ? ORDER BY timestamp ASC, id ASC",
+            (int(observation_id),),
+        ).fetchall()
+    return conn.execute(
+        "SELECT * FROM lp_status_log ORDER BY observation_id ASC, timestamp ASC, id ASC"
+    ).fetchall()
+
+
+def get_pool_lp_status(conn: sqlite3.Connection, observation_id: int) -> dict | None:
+    """Compute current LP status and time_to_lp_protection for an observation from lp_status_log."""
+    rows = get_lp_status_events(conn, observation_id=observation_id)
+    if not rows:
+        return None
+    latest = rows[-1]
+    first_protection = None
+    for r in rows:
+        if r["time_to_lp_protection_s"] is not None:
+            first_protection = float(r["time_to_lp_protection_s"])
+            break
+    return {
+        "observation_id": int(observation_id),
+        "pool": latest["pool"],
+        "lp_mint": latest["lp_mint"],
+        "creator_lp_ata": latest["creator_lp_ata"],
+        "lp_status": latest["lp_status"],
+        "creator_lp_balance": latest["creator_lp_balance_after"],
+        "lp_supply": latest["lp_supply_after"],
+        "time_to_lp_protection_s": first_protection,
+        "events_count": len(rows),
+        "last_event_type": latest["event_type"],
+        "last_signature": latest["signature"],
+        "last_timestamp": latest["timestamp"],
+    }
 
 
 

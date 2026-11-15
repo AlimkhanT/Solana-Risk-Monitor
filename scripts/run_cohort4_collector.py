@@ -56,6 +56,7 @@ from risk_monitor.cli import _load_env_file
 from risk_monitor.clients.jupiter import JupiterClient
 from risk_monitor.clients.solana_rpc import SolanaRpc
 from risk_monitor.collector import run_observation_step, watch_pools
+from risk_monitor.lp_tracker import LPTracker
 from scripts.discovery_probe import (
     BoundedSignatureLRU,
     DiscoveryProbe,
@@ -272,6 +273,15 @@ class Cohort4Collector:
         else:
             resolved_discovery_dir = self.db_path.parent / "discovery"
 
+        # Stage 2 Real-Time LP Monitor (read-only tracking of lp_mint & creator_lp_ata)
+        self.lp_tracker = LPTracker(
+            db_path=self.db_path,
+            raw_dir=self.raw_dir,
+            fetch_tx_func=self.fetch_transaction,
+            record_live_event_func=self.record_live_event,
+            record_rpc_call_func=self.record_rpc_call,
+        )
+
         # Discovery probe instance (STRICTLY live WebSocket only)
         # Note: stop_on_target=False and max_duration_seconds includes +3900s (60m horizon + 5m buffer)
         # so Stream A stays open until all admitted pools finish their 60-minute monitoring horizons.
@@ -287,6 +297,7 @@ class Cohort4Collector:
             max_consecutive_failures=self.max_consecutive_reconnect_failures,
             on_degraded=self._on_probe_degraded,
             stop_on_target=False,
+            lp_tracker=self.lp_tracker,
         )
 
     def _on_probe_withdraw_error(self, signature: str, exc: Exception) -> None:
@@ -1328,6 +1339,15 @@ class Cohort4Collector:
             f"(creator_lp_pre={parsed['creator_lp_pre']}, post={parsed['creator_lp_post']}, "
             f"share={parsed['creator_lp_share_pre']}, Criterion B={parsed['criterion_b_passed']})"
         )
+        if getattr(self, "lp_tracker", None) is not None and oid in self.lp_tracker.pools_by_oid:
+            try:
+                self.lp_tracker.process_lp_transaction(
+                    observation_id=oid,
+                    signature=sig,
+                    tx_resp=tx_resp,
+                )
+            except Exception:
+                pass
         return record
 
     def _log_withdraw_diag_failure(
@@ -2012,6 +2032,16 @@ class Cohort4Collector:
                         "AND (pool_creator IS NULL OR TRIM(pool_creator) = '')"
                     )
                     conn.commit()
+                    if getattr(self, "lp_tracker", None) is not None:
+                        try:
+                            self.lp_tracker.sync_admitted_pools(
+                                conn,
+                                raw_dir=self.raw_dir,
+                                min_started_at=None if self.shakedown else start_ts,
+                                max_started_at=None if self.shakedown else end_ts,
+                            )
+                        except Exception as lp_sync_err:
+                            print(f"[COHORT 4 LP TRACKER WARNING] sync_admitted_pools failed: {lp_sync_err}")
                 except Exception as e:
                     print(f"[COHORT 4 ERROR] Observation step failed: {e}")
 

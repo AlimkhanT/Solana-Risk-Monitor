@@ -564,7 +564,7 @@ def test_old_v09_database_is_migrated_to_v10(tmp_path):
     raw.close()
 
     c = db.connect(path)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
     # 1. Discoveries migration columns
     disc_cols = {r['name'] for r in c.execute("PRAGMA table_info(discoveries)")}
@@ -607,6 +607,61 @@ def test_old_v09_database_is_migrated_to_v10(tmp_path):
     assert summary["admitted"] == 1
     assert summary["is_closed"] is True
     c.close()
+
+
+def test_old_v10_database_is_migrated_to_v11(tmp_path):
+    """Verify that an existing v10 database without lp_status_log is cleanly migrated to v11."""
+    path = tmp_path / "old_v10.sqlite3"
+    raw = sqlite3.connect(path)
+    raw.executescript(OLD_V9_SCHEMA)
+    raw.execute("PRAGMA user_version = 10")
+    raw.execute("INSERT INTO discoveries(id, mint, pool, detected_at, source) VALUES(1, 'm1', 'p1', 100.0, 'test')")
+    raw.execute("INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw) VALUES(1, 'm1', 'p1', 100.0, 3600, 60, '5000000')")
+    raw.commit()
+    raw.close()
+
+    c = db.connect(path)
+    try:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 11
+        tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "lp_status_log" in tables
+
+        db.record_lp_status_event(
+            c,
+            {
+                "observation_id": 1,
+                "pool": "p1",
+                "lp_mint": "lp_mint_1",
+                "creator_lp_ata": "ata_1",
+                "timestamp": 115.0,
+                "slot": 420001,
+                "signature": "sig_burn_1",
+                "instruction_name": "Burn",
+                "event_type": "BURN",
+                "creator_lp_balance_before": "1000000",
+                "creator_lp_balance_after": "0",
+                "creator_lp_delta": "-1000000",
+                "lp_supply_before": "1000100",
+                "lp_supply_after": "100",
+                "burn_amount": "1000000",
+                "transfer_to": None,
+                "lp_status": "LP_FULLY_BURNED",
+                "time_to_lp_protection_s": 15.0,
+                "recorded_at": 115.5,
+                "raw_ref": "data/raw/lp_events.jsonl",
+            },
+        )
+        events = db.get_lp_status_events(c, observation_id=1)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "BURN"
+        assert events[0]["lp_status"] == "LP_FULLY_BURNED"
+        assert events[0]["time_to_lp_protection_s"] == 15.0
+
+        latest = db.get_pool_lp_status(c, 1)
+        assert latest is not None
+        assert latest["lp_status"] == "LP_FULLY_BURNED"
+    finally:
+        c.close()
 
 
 def test_cohort4_drain_verifications_table_created_on_migration(tmp_path):
@@ -661,6 +716,7 @@ def test_in_memory_db_connect_behavior_unchanged():
         tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "observations" in tables
         assert "cohort4_drain_verifications" in tables
+        assert "lp_status_log" in tables
     finally:
         c.close()
 
@@ -695,6 +751,7 @@ def test_migrate_copies_of_all_existing_databases_in_data_dir(tmp_path):
         "watch_queue",
         "fee_account_events",
         "cohort4_drain_verifications",
+        "lp_status_log",
     )
 
     sha_before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in sqlite_files}

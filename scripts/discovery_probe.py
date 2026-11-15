@@ -147,6 +147,7 @@ class DiscoveryProbe:
         signature_lru_maxsize: int = 50_000,
         stop_on_target: bool = True,
         on_withdraw_error: Callable[[str, Exception], None] | None = None,
+        lp_tracker: Any = None,
     ):
         verify_program_constants()
         self.http_url = rpc_url
@@ -172,6 +173,7 @@ class DiscoveryProbe:
         self.on_degraded = on_degraded
         self.stop_on_target = bool(stop_on_target)
         self.on_withdraw_error = on_withdraw_error
+        self.lp_tracker = lp_tracker
         self.intake_closed: bool = False
 
         # Bounded LRU deduplication sets & state
@@ -206,7 +208,7 @@ class DiscoveryProbe:
         self.withdraw_ws_block_seconds: float = 0.0
         self.withdraw_queue_max_depth: int = 0
         self.withdraw_queue_latency_max_seconds: float = 0.0
-        self._withdraw_queue: queue.Queue[ tuple[str, float] | str | None ] = queue.Queue()
+        self._withdraw_queue: queue.Queue[Any] = queue.Queue()
         self._withdraw_worker_thread: threading.Thread | None = None
         self.events_data: list[dict] = []
         self.delays: list[float] = []
@@ -233,12 +235,23 @@ class DiscoveryProbe:
             return None
 
     def _withdraw_worker_loop(self) -> None:
-        """Background worker thread that processes queued Withdraw events off the WebSocket recv loop."""
+        """Background worker thread that processes queued Withdraw and LP events off the WebSocket recv loop."""
         while True:
             item = self._withdraw_queue.get()
             try:
                 if item is None:
                     break
+                if isinstance(item, tuple) and len(item) == 3 and item[0] == "LP_EVENT":
+                    _, ws_data, enqueued_at = item
+                    if self.lp_tracker is not None:
+                        try:
+                            self.lp_tracker.handle_ws_notification(ws_data)
+                        except Exception as ex:
+                            self.log_error(
+                                "LP_TRACKER_ERROR",
+                                f"{type(ex).__name__}: {ex}",
+                            )
+                    continue
                 if isinstance(item, tuple):
                     sig, enqueued_at = item
                 else:
@@ -249,6 +262,13 @@ class DiscoveryProbe:
                     self.withdraw_queue_latency_max_seconds = latency_s
             finally:
                 self._withdraw_queue.task_done()
+
+    def _enqueue_lp_notification(self, ws_data: dict) -> None:
+        """Enqueue a live LP notification for background processing without blocking the WebSocket recv loop."""
+        if self.lp_tracker is None:
+            return
+        self._ensure_withdraw_worker_started()
+        self._withdraw_queue.put_nowait(("LP_EVENT", ws_data, time.monotonic()))
 
     def _ensure_withdraw_worker_started(self) -> None:
         """Ensure background Withdraw worker thread is running."""
@@ -354,7 +374,16 @@ class DiscoveryProbe:
         else:
             data = msg
 
+        if "id" in data and "result" in data and "params" not in data:
+            if self.lp_tracker is not None:
+                self.lp_tracker.handle_subscription_ack(data)
+            return None
+
         params = data.get("params") or {}
+        sub_id = params.get("subscription")
+        if self.lp_tracker is not None and self.lp_tracker.is_lp_subscription_id(sub_id):
+            return self.lp_tracker.handle_ws_notification(data)
+
         result_val = params.get("result", {}).get("value", {})
         signature = result_val.get("signature")
         logs = result_val.get("logs", [])
@@ -576,6 +605,10 @@ class DiscoveryProbe:
                         cpmm_sub_id = None
                         for sub_p in sub_payloads:
                             await ws.send(json.dumps(sub_p))
+                        if self.lp_tracker is not None:
+                            for lp_sub_p in self.lp_tracker.get_all_ws_subscriptions():
+                                await ws.send(json.dumps(lp_sub_p))
+                            self.lp_tracker.drain_pending_ws_subscriptions()
                         resp = await ws.recv()
                         print(f"Subscribed: {resp}")
                         try:
@@ -584,6 +617,8 @@ class DiscoveryProbe:
                                 fee_sub_id = resp_json.get("result")
                             elif resp_json.get("id") == 2:
                                 cpmm_sub_id = resp_json.get("result")
+                            elif self.lp_tracker is not None:
+                                self.lp_tracker.handle_subscription_ack(resp_json)
                         except Exception:
                             pass
 
@@ -620,6 +655,10 @@ class DiscoveryProbe:
                             if time.time() - self.started_at >= self.max_duration_seconds:
                                 break
 
+                            if self.lp_tracker is not None:
+                                for lp_sub_p in self.lp_tracker.drain_pending_ws_subscriptions():
+                                    await ws.send(json.dumps(lp_sub_p))
+
                             try:
                                 msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
                             except asyncio.TimeoutError:
@@ -639,6 +678,8 @@ class DiscoveryProbe:
                                     fee_sub_id = data.get("result")
                                 elif data.get("id") == 2:
                                     cpmm_sub_id = data.get("result")
+                                elif self.lp_tracker is not None and self.lp_tracker.handle_subscription_ack(data):
+                                    pass
                                 print(f"Subscribed: {msg}")
                                 continue
 
@@ -646,6 +687,10 @@ class DiscoveryProbe:
                             if not params:
                                 continue
                             sub_id = params.get("subscription")
+                            if self.lp_tracker is not None and self.lp_tracker.is_lp_subscription_id(sub_id):
+                                self._enqueue_lp_notification(data)
+                                continue
+
                             result_val = params.get("result", {}).get("value", {})
                             signature = result_val.get("signature")
                             logs = result_val.get("logs", [])
