@@ -34,4 +34,4 @@ data/raw/
 data/raw_backup*
 data/withdraw_fetch_errors.jsonl
 *withdraw_fetch_errors.jsonl
-
+data_test/discovery/raw_fee_account_events.jsonl
