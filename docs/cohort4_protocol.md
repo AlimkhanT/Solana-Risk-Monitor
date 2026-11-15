@@ -1415,9 +1415,40 @@ PnL-бэктест на K8-K13: edge отсутствует. TRAIN EV -33.64%, T
 
 ---
 
+## 36. AMENDMENT 19 (2026-11-15, STAGE 2 COHORT 14 PRE-REGISTRATION WITH REAL-TIME LP TRACKING)
+
+Adopted and frozen prior to Stage 2 Cohort 14 (`cohort_14`) data collection:
+
+### 36.1 Scope & Continuity with §33 (Amendment 18) and §35.2
+
+- **Legacy Series Closure Unchanged**: Per §33 (Amendment 18), the legacy LP-blind replication series `K10–K13` remains closed and strictly unpooled. `K14` (`cohort_14`) is launched as a **Stage 2** prospective cohort implementing §35.2 real-time LP tracking (`LPTracker` subscriptions on `lp_mint` and `creator_lp_ata`, persisted in `lp_status_log` and `data/raw/lp_events.jsonl`), and will NOT be pooled with `K8` or `K10–K13`.
+- **Invariance Preserved**: Пороги меток (`POOL_RESERVE_DROP_50/80/90`, `ROUTE_LOSS_3/5`, `LIQUIDITY_REMOVED_75/90`), Criterion B, Gate 2 (`unverified_ratio <= 10.0%`), Option 4B и коридор репликации **`[45.0%, 85.0%]`** **не изменяются**.
+
+### 36.2 Pre-Registered Execution Window & Hypothesis
+
+1. **Authorized Execution Window (15h 00m Intake Window $\ge 14\text{h}$ for $N_{14} \ge 30$)**:
+   - **`start_utc`**: **`2026-11-15T15:10:00Z`** (`2026-11-15T20:10:00+05:00`)
+   - **`end_utc`**: **`2026-11-16T06:10:00Z`** (`2026-11-16T11:10:00+05:00`, 15 hours 00 minutes intake cutoff; `+65 min` tail allowed for closing the 60-minute horizon of final admitted pools)
+   - **Start Tolerance & Standby**: `+5 minutes` (strictly up to `2026-11-15T15:15:00Z`); `--wait-for-window` enabled prior to `start_utc` so intake begins cleanly at `2026-11-15T15:10:00Z`.
+   - **Sample Size Gate**: `target_batch = 50`, minimum sample gate $N_{\min} = 30$ (if $N_{14} < 30$, legacy sample gate classifies `INSUFFICIENT_SAMPLE`).
+2. **Pre-Registered Stage 2 Hypothesis (§35.2)**:
+   - **Гипотеза**: **"LP защищён -> пул кандидат"** — пулы, в которых создатель сжёг или перевёл/залочил LP-токены (`LP_FULLY_BURNED` / `LP_TRANSFERRED`), демонстрируют статистически/описательно меньшую долю сливов (и большую долю 60-минутного выживания), чем пулы со статусом `LP_HELD_BY_CREATOR`.
+3. **Pre-Registered Stage 2 Primary Metric & Breakdown**:
+   - **Метрика**: доля пулов со статусом `LP_FULLY_BURNED` / `LP_TRANSFERRED` (плюс полная разбивка `LP_HELD_BY_CREATOR` / `LP_FULLY_BURNED` / `LP_PARTIALLY_BURNED` / `LP_TRANSFERRED` / `UNKNOWN`) среди **выживших 60м** (`POOL_RESERVE_DROP_90 == NEGATIVE`) vs. среди **слитых** (`POOL_RESERVE_DROP_90 == POSITIVE` / верифицированный `Withdraw`), по таблице `lp_status_log` и `data/raw/lp_events.jsonl`.
+   - **Disambiguation Rule**: Внутренний SPL burn внутри транзакции Raydium CPMM `Withdraw` классифицируется как `event_type = 'OTHER'`, `lp_status = 'UNKNOWN'` (`burn_amount = 0`), и не учитывается как защита LP (`LP_FULLY_BURNED` / `LP_PARTIALLY_BURNED`).
+4. **Dedicated Artifact Paths**:
+   - Database: `data/monitor.sqlite3`
+   - Pre-cohort backup: `data/monitor_backup_pre_cohort14.sqlite3`
+   - Session summary: `data/cohort14_session_summary.json`
+   - Drain verification CSV: `data/cohort14_drain_verification.csv`
+   - Transaction audit directory: `data/tx_audit/cohort14`
+   - Stage 2 LP event log: `data/raw/lp_events.jsonl` and `lp_status_log`
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 & 18 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 & 19 — Option 4B.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
@@ -1445,6 +1476,7 @@ PnL-бэктест на K8-K13: edge отсутствует. TRAIN EV -33.64%, T
 - Amendment 18 (Series Closure on Cohort 13 — Scenario A, §33): Сценарий А принят: серия K10-K13 завершена на K13. K14 не запускается. Финальный аналитический отчёт строится на K8, K11, K12, K13 (без объединения, описательное сравнение).
 - Retrospective Reserve & Price Trajectory Analysis (§34): Verified across K8, K11, K12, K13 (unpooled) using $P_{\text{loc}}(t)/P_{0,\text{loc}}$ with `|quote_divergence_bps| <= 500` that `68.8%–90.5%` of `IN_HORIZON_DRAIN_CRIT_B` pools are flat "zombie" pools ($P_{\max\_\text{pre}} / P_0 < 1.05\text{x}$), `[R >= thr, P < thr] = 0/175`, and first-hour trajectories cannot distinguish active `POST_HORIZON_DRAIN` pools from active `TRUE_SURVIVOR` pools while LP tokens remain unlocked.
 - Exploratory PnL Backtest & Stage 2 Pre-Registration Note (§35): PnL-бэктест на K8-K13: edge отсутствует. TRAIN EV -33.64%, TEST EV -17.91% (ончейн-коррекция #465), ALL EV -24.20%, медиана отрицательна в обоих сплитах. Причина: асимметрия RUGGED (-104%) vs TP (+35%), 5/10 пулов слиты создателем. Вывод: механика 'вход по ценовому импульсу в пулы с LP у создателя' не даёт положительного EV на этой выборке. Следующий шаг: Этап 2 — реалтайм-мониторинг с трекингом LP (подписка на `lp_mint` и `creator wallet`, отслеживание `Burn`/`Lock` в реальном времени) как prereg для будущей гипотезы "LP защищён -> пул кандидат".
+- Stage 2 Cohort 14 Authorized Window (Amendment 19, §36): **`2026-11-15T15:10:00Z` .. `2026-11-16T06:10:00Z`** (15h 00m intake window $\ge 14\text{h}$; `start tolerance`: `+5 minutes` up to `2026-11-15T15:15:00Z`; `--wait-for-window` enabled; `target_batch = 50`, `N_min = 30`; hypothesis `"LP защищён -> пул кандидат"`, metric `LP_FULLY_BURNED / LP_TRANSFERRED` share among 60m survivors vs drained pools; thresholds, `[45.0%, 85.0%]` corridor, and Option 4B unchanged; strictly non-pooled with K8 & K10–K13).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;
