@@ -1574,11 +1574,43 @@ Adopted and frozen prior to Stage 2 Cohort 14 (`cohort_14`) data collection:
 
 ---
 
+## 39. AMENDMENT 21 (2026-11-17, STAGE 2 COHORT 15 PRE-REGISTRATION UNDER AMENDMENT 20)
+
+Adopted and frozen prior to Cohort 15 (`cohort_15`) data collection (`docs/amendment21_draft.md`):
+
+### 39.1 Readiness & Scope Continuity
+
+- **Prior Cohorts Frozen & Non-Pooled**: Per §33 (`Amendment 18`), §37 (`K14 = MEASUREMENT_INCOMPLETE`, Gate 2 `2/19 = 10.53%`), and §38, all prior cohorts (`K8`, `K10–K14`) remain permanently frozen and strictly unpooled (`K15` не объединяется с `K8/K10–K14`).
+- **Amendment 20 Tooling Active (`77e1bb7`, tests `60/60 collector` + `5/5 lp_tracker`)**: Full `v0`/ALT matching via `_extract_all_account_keys` (`accountKeys` + `meta.loadedAddresses`), bounded short-TTL (`30.0s`, max `500`) in-memory deferred Withdraw race buffer (`#517`/`#283` safeguard preserving `rpc_backfill_events_count == 0`, single-use `getTransaction` permit, Option 4B filter, post-window-close boundary, and no duplicate write on immediate match), and read-only `session_summary.json` reconciliation (`lp_auditor_consistency`).
+- **Invariance Preserved**: Пороги меток (`POOL_RESERVE_DROP_50/80/90`, `ROUTE_LOSS_3/5`, `LIQUIDITY_REMOVED_75/90`), 60-минутный горизонт, Criterion B (`src/risk_monitor/tx_parser.py`), Gate 2 `unverified_ratio <= 10.0%`, Option 4B и коридор репликации **`[45.0%, 85.0%]`** **не изменяются**.
+
+### 39.2 Pre-Registered Execution Window & Hypotheses (`cohort_15`)
+
+1. **Authorized 14-Hour Execution Window (Start `17 Nov 2026` local time `+05:00`)**:
+   - **`start_utc`**: **`2026-11-16T19:34:00Z`** (`2026-11-17T00:34:00+05:00`)
+   - **`end_utc`**: **`2026-11-17T09:34:00Z`** (`2026-11-17T14:34:00+05:00`, exact `14h 00m` intake window; `+65 min` tail allowed solely to close 60-minute horizons of admitted pools)
+   - **Start Mode & Tolerance**: Immediate start **without `--wait-for-window`** (`+5 minutes` tolerance up to `2026-11-16T19:39:00Z` / `2026-11-17T00:39:00+05:00`).
+   - **Sample Size Gates**: `target_batch = 50`, minimum sample gate **`N_min = 30`** (`N_15 < 30` -> `INSUFFICIENT_SAMPLE`).
+2. **Primary Hypothesis (Protocol Option 4B)**:
+   - Та же первичная репликационная гипотеза: $p_4 = k_B / N_{15}$ оценивается относительно замороженного коридора **`[45.0%, 85.0%]`** после прохождения Gate 2 (`unverified_ratio <= 10.0%`, `rpc_backfill_events_count == 0`).
+3. **Secondary Hypothesis Verification (Stage 2 LP Hypothesis — Exploratory)**:
+   - Вторичная (strictly exploratory) проверка Stage 2 LP-гипотезы §35.2 / §36 (`"LP защищён -> пул кандидат"`): описательное сравнение долей `LP_FULLY_BURNED` / `LP_TRANSFERRED` (включая `LockCpLiquidity` в `lp_status_log`) среди выживших 60м (`POOL_RESERVE_DROP_90 == NEGATIVE`) vs. слитых (`POOL_RESERVE_DROP_90 == POSITIVE`), а также landmark-срезы `t=3m` и `t=15m` (счётчики и интервалы Клоппера–Пирсона) без влияния на вердикт по коридору `[45%, 85%]`.
+4. **Dedicated Artifact Paths (`cohort_15`)**:
+   - Database: `data/monitor.sqlite3`
+   - Pre-cohort backup: `data/monitor_backup_pre_cohort15.sqlite3`
+   - Session summary: `data/cohort15_session_summary.json`
+   - Drain verification CSV: `data/cohort15_drain_verification.csv`
+   - Transaction audit dir: `data/tx_audit/cohort15`
+   - Stage 2 LP logs: `lp_status_log` and `data/raw/lp_events.jsonl`
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 & 19 — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED) & 21 (Cohort 15) — Option 4B.
 - Retrospective On-Chain `lp_mint` Audit & Sensitivity Analysis (`§38`, read-only): `104` non-CDV pools audited across `K8, K10 (ref), K11–K13` (`0` missing `lp_mint`, `0` `truncated_50`, full `v0` `meta.loadedAddresses` handling); **`0` hidden in-horizon `Withdraw`s among `TRUE_SURVIVOR`**; `#415` (`K12`) classified strictly as **WS Gap #1** (`510.70s` outage, NOT `v0`/ALT); `#283` (`K8`) uncovered as uncommitted `cohort_label = NULL` visibility race (`BmtLkJ3v...` arrived in Stream A at `+4.95s`, `10.60s` prior to `conn.commit()`, exploratory note without changing §21 verdict); `#331/#348` (`K10`) confirmed `0-Withdraw` physical `Swap`-dumps; `3` live-session `v0`/ALT post-horizon misses (`#333, #426, #449`) + `18` post-session `Withdraw`s recorded; `K14` `~19:06 UTC` gap confirmed `3.13s` with `20/20` LP resubscription ACKs and `0` missed LP events. All prior cohort verdicts strictly unchanged.
 - Amendment 20 (`docs/amendment20_draft.md`, draft `266c670`, status: **IMPLEMENTED**, commit `77e1bb7`, tests: **`60/60 collector`** [`tests/test_cohort4_collector.py`] + **`5/5 lp_tracker`** [`tests/test_lp_tracker.py`], no live run): implemented (a) full `v0` static `accountKeys` + `meta.loadedAddresses` (`writable`/`readonly`) matching via `_extract_all_account_keys`, (b) bounded short-TTL in-memory re-matching buffer (`30.0s`, max `500`) for `#517`/`#283` pre-commit races (preserving `rpc_backfill_events_count == 0`, single-use `getTransaction` permit, Option 4B filter, post-window-close boundary, and no duplicate write on immediate match), (c) read-only `session_summary` consistency check between `LPTracker` and `WithdrawAuditor` (`lp_tracker_only_withdraw_count`, `withdraw_auditor_only_count`, `post_baseline_unexplained_by_either_count`, `lp_withdraw_auditor_consistent`), and (d) `#534`/`#517`/`#283`/reconciliation regression tests; all frozen thresholds, `[45.0%, 85.0%]` corridor, Criterion B, Option 4B, and historical K8–K14 verdicts remain untouched.
+- Amendment 21 / Cohort 15 Authorized Window (§39, `docs/amendment21_draft.md`): **`2026-11-16T19:34:00Z` .. `2026-11-17T09:34:00Z`** (`2026-11-17T00:34:00+05:00` .. `2026-11-17T14:34:00+05:00`, exact `14h 00m` intake window, start on `17 Nov` local time without `--wait-for-window`, `+5m` tolerance to `19:39:00Z`, `target_batch = 50`, `N_min = 30`); Amendment 20 active; primary `[45%, 85%]` corridor + Option 4B unchanged; secondary exploratory Stage 2 LP check; strictly non-pooled with `K8` and `K10–K14`.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
