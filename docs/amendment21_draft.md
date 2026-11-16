@@ -21,7 +21,8 @@
    - **Launch Mode & Start Tolerance**: Immediate launch **without `--wait-for-window`** (`+5 minutes` dynamic start tolerance strictly through `2026-11-16T19:48:00Z` / `2026-11-17T00:48:00+05:00`).
 2. **Sample Size Gates**:
    - **`target_batch`**: `50` admitted pools (pacing continues until `end_utc`, capped only by closed-window admission rate).
-   - **`N_min`**: `30` admitted pools (kept strictly invariant; if $N_{15} < 30$ over the 8h17m window, §6.2 / §6.3 Step 1 classifies as `INSUFFICIENT_SAMPLE`).
+   - **`N_min`**: `30` admitted pools (kept strictly invariant).
+   - **Window Length & Data-Volume Risk Note**: Так как окно короче стандартных `14h` (`8h 17m`), повышен риск `INSUFFICIENT_SAMPLE` при $N_{15} < 30$ — это **не провал механизма**, а **недостаток данных** (объёма выборки за укороченное окно).
 
 ---
 
@@ -64,7 +65,6 @@ sqlite3 data/monitor_backup_pre_cohort15.sqlite3 "PRAGMA integrity_check;"
   --start-utc 2026-11-16T19:43:00Z \
   --end-utc 2026-11-17T04:00:00Z \
   --target-batch 50 \
-  --db data/monitor.sqlite3 \
   --summary-path data/cohort15_session_summary.json \
   --drain-csv data/cohort15_drain_verification.csv \
   --audit-dir data/tx_audit/cohort15 \
@@ -75,7 +75,6 @@ sqlite3 data/monitor_backup_pre_cohort15.sqlite3 "PRAGMA integrity_check;"
   --start-utc 2026-11-16T19:43:00Z \
   --end-utc 2026-11-17T04:00:00Z \
   --target-batch 50 \
-  --db data/monitor.sqlite3 \
   --summary-path data/cohort15_session_summary.json \
   --drain-csv data/cohort15_drain_verification.csv \
   --audit-dir data/tx_audit/cohort15
