@@ -1526,9 +1526,59 @@ Adopted and frozen prior to Stage 2 Cohort 14 (`cohort_14`) data collection:
 
 ---
 
+## 38. RETROSPECTIVE ON-CHAIN `lp_mint` AUDIT (`K8, K10–K13`), SENSITIVITY ANALYSIS & `K14` RECONNECT TELEMETRY (2026-11-16, READ-ONLY)
+
+### 38.1 Scope, Completeness & Key Finding (`0` Hidden In-Horizon `Withdraw`s Among `TRUE_SURVIVOR`)
+
+- **Audited Universe (`104` pools total, read-only)**: Every pool without a row in `cohort4_drain_verifications` across `K8` (`25/49`: `6` `EARLY_RUG` + `1` `k_unverified` [`#283`] + `18` `DROP_90=NEGATIVE`), `K10` *(reference only)* (`28/46`: `10` `EARLY_RUG` + `2` `UNVERIFIED_DROP90` [`#331, #348`] + `16` `DROP_90=NEGATIVE`), `K11` (`18/36`: `10` `EARLY_RUG` + `8` `DROP_90=NEGATIVE`), `K12` (`18/45`: `7` `EARLY_RUG` + `1` `k_unverified` [`#415`] + `10` `DROP_90=NEGATIVE`), and `K13` (`15/45`: `4` `EARLY_RUG` + `11` `DROP_90=NEGATIVE`), covering **100% of `k_unverified`** across those cohorts.
+- **RPC `getSignaturesForAddress(lp_mint)` Completeness**: Resolved `lp_mint` (`0/104` missing) and inspected all non-initialize signatures (`truncated_50 = False` for `104/104` pools) using full `v0` transaction keys (`message.accountKeys` + `meta.loadedAddresses.writable/readonly`) and `parse_drain_transaction` Criterion B evaluation.
+- **Zero Hidden In-Horizon `Withdraw`s Among `TRUE_SURVIVOR` (`0/63` across `no-CDV DROP_90=NEGATIVE`)**: Neither any `no-CDV DROP_90=NEGATIVE` pool (`K8: 0/18`, `K10: 0/16`, `K11: 0/8`, `K12: 0/10`, `K13: 0/11`) nor K12's `DROP_90=UNKNOWN` pools (`#408, #414`) experienced an omitted `<= 60 min` `Withdraw`; every newly uncovered `Withdraw` on a surviving pool occurred strictly post-horizon (`+63.03 min` to `+9597.79 min`).
+
+### 38.2 Forensic Root Causes of `k_unverified`, Live-Session `v0`/ALT Misses & `EARLY_RUG` Exclusions
+
+1. **Cohort 12 Pool `#415` (`5qAgtKDT...`, `k_unverified = 1`) — WS Outage Gap #1 (Strictly NOT `v0`/ALT)**:
+   - On-chain `lp_mint` (`14mvmuct...`) shows a real Criterion B `Withdraw` (`F2WjJXFk...`, `slot = 469108341`, `blockTime = 2026-11-13T23:21:34Z`, `+9.39 min` after `started_at = 23:12:10.792Z`, `ver = 0`, `pool_in_static = True`, `pool_in_loaded = False`, `creator_lp_share_pre = 0.998814`, `wsol_delta = -200,877,884`).
+   - Why missed: `23:21:34Z` fell mid-way inside **WS Gap #1** (`2026-11-13T23:17:31.222Z` .. `23:26:01.923Z`, `510.70 s`, `10` reconnect attempts / `TimeoutError`); `0` occurrences in `data_test/discovery/raw_fee_account_events.jsonl`, checks `c[7..10]` = `MISSED`. Therefore `#415` is classified strictly as a **WS disconnect gap**, not a `v0`/ALT lookup failure.
+2. **Cohort 8 Pool `#283` (`5vGQtQz4...`, `k_unverified = 1`) — Pre-Commit `cohort_label = NULL` Visibility Race (Exploratory Correction to §21.2)**:
+   - On-chain `lp_mint` (`i2aKDoqo...`) shows a real Criterion B `Withdraw` (`BmtLkJ3v...`, `slot = 467101156`, `blockTime = 2026-11-08T23:34:14Z`, `+0.07 min` / `+4.2 s` after `started_at = 23:34:09.753Z`, `ver = legacy`, `pool_in_static = True`, `creator_lp_share_pre = 0.999993`, `wsol_delta = -301,671,062`).
+   - Contrary to §21.2's earlier inference that zero `Withdraw` existed on-chain, Stream A **did receive** `BmtLkJ3v...` (`received_at = 1794180854.70754` = `23:34:14.708Z` in `raw_fee_account_events.jsonl:108865`, `+4.95 s` after `started_at`). However, `run_observation_step()` executed 2 baseline quotes + 6 due checks until `23:34:25.311Z` before `scripts/run_cohort4_collector.py:2057-2069` executed `UPDATE observations SET cohort_label = 'cohort_4_live_websocket'` and `conn.commit()`, leaving `#283` invisible to `WithdrawAuditor`'s query (`WHERE o.cohort_label = 'cohort_4_live_websocket'`) for `15.56 s` (`10.60 s` *after* `BmtLkJ3v...` arrived). Official §21 verdict remains frozen.
+3. **Cohort 10 Pools `#331` & `#348` *(Reference)* — Confirmed Physical `Swap`-Dumps (`0 Withdraw`)**:
+   - Both pools have `sig_count = 1` (`Init` only), `0` `Withdraw` transactions on-chain, and `LIQUIDITY_REMOVED_90 == NEGATIVE` / `LIQUIDITY_REMOVED_75 == NEGATIVE`, confirming zero telemetry loss.
+4. **Live-Session vs. Post-Session `v0`/ALT & Delayed `Withdraw`s Among `no-CDV` Survivors**:
+   - **`3` live-session `v0` ALT misses (`bt <= session_end_utc`, all `Criterion B = True`, `pool_in_static = False`, `pool_in_loaded = True`, and all `3` confirmed received in Stream A `raw_fee_account_events.jsonl`)**:
+     - `K10 #333` (`+72.63m`, `PWmHWX9y...`, `wsol = -1,032,800,162`); `K12 #426` (`+64.69m`, `3fGxmeQe...`, `wsol = -417,919,006`); `K12 #449` (`+63.03m`, `7hpH1qrL...`, `wsol = -428,093,574`, `33s` before `session_end_utc`).
+   - **`18` post-session `Withdraw`s (`bt > session_end_utc`)**:
+     - `K8` (`4`): `#258` (`+3010.22m`, `v0 ALT`, `CritB=True`), `#282` (`+1170.60m`, `CritB=True`), `#289` (`+1105.34m`, `CritB=True`), `#294` (`+9597.79m`, `CritB=False`, `share=0.0`, `-347,105,266` after `LockCpLiquidity` at `+1.22m`).
+     - `K10` (`2` post-session + `#333`): `#347` (`+1083.01m`, `CritB=True`), `#349` (`+626.21m`, `CritB=False`, `share=0.0`, `signer_cr=1`, `-16,103,048,411`).
+     - `K11` (`3`): `#386` (`+502.31m`, `CritB=True`), `#399` (`+4292.70m`, `CritB=True`), `#405` (`+811.57m`, `CritB=True`).
+     - `K12` (`3` post-session + `#426, #449`): `#433` (`+741.91m`, `CritB=True`), `#434` (`+448.42m`, `CritB=True`), `#448` (`+149.11m`, `CritB=True`).
+     - `K13` (`6`): `#460` (`+743.23m`, `CritB=True`), `#485` (`+1066.38m`, `CritB=True`, after `CreateVestingEscrowV2`/`ClaimV2`), `#486` (`+1028.92m`, `CritB=True`), `#488` (`+1476.20m`, `CritB=True`), `#493` (`+834.34m`, `v0 ALT`, `CritB=False`, `share=0.550989`, `-1,011,691,561`), `#495` (`+189.41m`, `CritB=False`, `share=0.0`, `-353,935,375`, prior to `LockCpLiquidity` at `+192.66m`).
+5. **`37` `EARLY_RUG` Pools (`failed_start = 1`)**:
+   - `0/37` had a `Withdraw` prior to `started_at`; `25/37` (`K8: 6/6`, `K10: 6/10`, `K11: 8/10`, `K12: 1/7`, `K13: 4/4`) had `Withdraw`s between `+1.38m` and `+6070.81m` after Jupiter failed the baseline buy quote (`ROUTE_LOSS`), including `3` `v0` ALT cases (`K8 #286, #291; K12 #416`). Excluded from `cohort4_drain_verifications` strictly by design per Option 4B (`scripts/run_cohort4_collector.py:1740-1744`).
+
+### 38.3 Sensitivity Table (Strictly Non-Verdict — Official Verdicts Unchanged)
+
+| Cohort | Official Verdict *(Frozen)* | Official `k_unverified` / `unverified_ratio` | Sensitivity `k_unverified` / `unverified_ratio` | DB `no-CDV TRUE_SURVIVOR` (`DROP_90=NEG`) | New Post-Horizon `Withdraw`s Among `TRUE_SURVIVOR` (`CritB=1` / All `Withdraw`) | Still `0-Withdraw` | Existing DB Post-Horizon / Boundary CDV Note |
+| --- | --- | --- | --- | ---: | --- | ---: | --- |
+| **K8** (`N=49`) | `PARTIAL_SUPPORT` / `RATE_DRIFT` | `1 / 21 = 4.76%` | **`0 / 21 = 0.00%`** (`#283` recovered) | `18` | **`3 / 18` (`16.67%`)** / **`4 / 18` (`22.22%`)** | `14` (`77.78%`) | Existing CDVs: `3` `CritB=1` (`#255, #269, #288`) + `1` `CritB=0` (`#297`) |
+| **K10** *(ref, `N=46`)* | `MEASUREMENT_INCOMPLETE` | `2 / 18 = 11.11%` | On-chain Withdraw only: `2 / 18 = 11.11%`; Amend 14 `Swap`-dump rule: **`0 / 18 = 0.00%`** | `16` | **`2 / 16` (`12.50%`)** / **`3 / 16` (`18.75%`)** | `13` (`81.25%`) | Existing CDVs: `#338` (`+60.08m`, `CritB=1`), `#328` (`CritB=0`) |
+| **K11** (`N=36`) | `PARTIAL_SUPPORT` / `RATE_DRIFT` | `0 / 17 = 0.00%` | **`0 / 17 = 0.00%`** (unchanged) | `8` | **`3 / 8` (`37.50%`)** / **`3 / 8` (`37.50%`)** | `5` (`62.50%`) | Existing CDVs: `#402` (`+81.77m`, `CritB=1`) |
+| **K12** (`N=45`) | `REPLICATED_WITHIN_BOUNDS` | `1 / 22 = 4.55%` | Stream A telemetry: `1 / 22 = 4.55%` (Gap #1); On-chain mechanism: **`0 / 22 = 0.00%`** (`#415` is Crit B `Withdraw`) | `10` | **`5 / 10` (`50.00%`)** / **`5 / 10` (`50.00%`)** | `5` (`50.00%`) | Existing CDVs: `3` `CritB=1` (`#420, #428, #430`), `1` `CritB=0` (`#443`), `2` `UNKNOWN` (`#414 CritB=1`, `#408 CritB=0`) |
+| **K13** (`N=45`) | `REPLICATED_WITHIN_BOUNDS` | `0 / 26 = 0.00%` | **`0 / 26 = 0.00%`** (unchanged) | `11` | **`4 / 11` (`36.36%`)** / **`6 / 11` (`54.55%`)** | `5` (`45.45%`) | Existing CDVs: `3` `CritB=1` (`#477, #478, #490`), `1` `CritB=0` in-horizon dust (`#481`) |
+
+### 38.4 Cohort 14 (`~19:06 UTC`) Reconnect Telemetry & LP Resubscription Verification
+
+- **WS Disconnect/Reconnect Telemetry (`cohort14_session_summary.json` & `discovery_errors.jsonl`)**: `ws_connections_count = 2`, `reconnect_count = 1`, `connection_drops = 1`, `unobserved_gaps_count = 1`, `estimated_missed_events = 0`. Single drop occurred at `2026-11-15T19:06:26.989038Z` (`WS_CLOSED Code 1006`) with `WS_RECONNECTED` at `2026-11-15T19:06:30.116403Z` — exact gap duration **`3.13 s`**.
+- **`20 / 20` Stage 2 LP Resubscriptions Confirmed**: Immediately after reconnecting, `LPTracker` sent `20` `logsSubscribe` requests covering all `10` active (`failed_start = 0`) pools registered prior to `19:06:30Z` (`#496, #497, #498, #499, #500, #501, #504, #505, #506, #508`: `lp_mint` + `creator_lp_ata` each), and received **`20/20` ACKs** (`id=10000..10019`, `result 20451980..20451999`).
+- **Zero Missed LP Events**: On-chain `getSignaturesForAddress` across all `10` `(lp_mint, creator_lp_ata)` pairs around `19:06:10..19:06:50Z` returned `[]` (`0` transactions). Moreover, `#508`'s 60m horizon closed at `18:52:22Z` and `#512` was detected at `19:51:03Z`, so zero pools had open horizons during the `3.13 s` drop. Cross-checking K14 `lp_status_log` (`21` `Withdraw` rows across `21` pools) vs. `cohort4_drain_verifications` (`20` rows) cleanly isolates `#534` (`4JyWatyQ...`, `in LPTracker only`) and `#517` (absent from both), motivating the prospective improvements drafted in `docs/amendment20_draft.md`.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 & 19 — Option 4B.
+- Retrospective On-Chain `lp_mint` Audit & Sensitivity Analysis (`§38`, read-only): `104` non-CDV pools audited across `K8, K10 (ref), K11–K13` (`0` missing `lp_mint`, `0` `truncated_50`, full `v0` `meta.loadedAddresses` handling); **`0` hidden in-horizon `Withdraw`s among `TRUE_SURVIVOR`**; `#415` (`K12`) classified strictly as **WS Gap #1** (`510.70s` outage, NOT `v0`/ALT); `#283` (`K8`) uncovered as uncommitted `cohort_label = NULL` visibility race (`BmtLkJ3v...` arrived in Stream A at `+4.95s`, `10.60s` prior to `conn.commit()`, exploratory note without changing §21 verdict); `#331/#348` (`K10`) confirmed `0-Withdraw` physical `Swap`-dumps; `3` live-session `v0`/ALT post-horizon misses (`#333, #426, #449`) + `18` post-session `Withdraw`s recorded; `K14` `~19:06 UTC` gap confirmed `3.13s` with `20/20` LP resubscription ACKs and `0` missed LP events. All prior cohort verdicts strictly unchanged.
+- Draft Amendment 20 (`docs/amendment20_draft.md`, commit `266c670`, DRAFT ONLY — not yet approved or implemented, no collector run): prospective proposal for (a) full `v0` static + `meta.loadedAddresses` key matching, (b) bounded short-TTL in-memory re-matching buffer for `#517`/`#283` pre-commit races (preserving `rpc_backfill_events_count == 0` and single-use `getTransaction` permit), (c) read-only `session_summary` consistency check between `LPTracker` and `WithdrawAuditor`, and (d) `#534`/`#517` regression fixtures; all frozen thresholds, `[45.0%, 85.0%]` corridor, Criterion B, and Option 4B remain untouched.
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
