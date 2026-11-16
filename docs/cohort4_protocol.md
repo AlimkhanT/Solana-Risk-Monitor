@@ -1446,6 +1446,86 @@ Adopted and frozen prior to Stage 2 Cohort 14 (`cohort_14`) data collection:
 
 ---
 
+## 37. STAGE 2 COHORT 14 EXECUTION RESULTS, FORENSIC AUDIT & LANDMARK EXPLORATION (2026-11-16)
+
+### 37.1 Execution Summary, Gate 2 Verdict (`MEASUREMENT_INCOMPLETE`) & Exploratory Metrics
+
+1. **Window, Integrity & Artifact Reconciliation**:
+   - Session execution: `2026-11-15T15:10:00.004023Z` .. `2026-11-16T06:53:46.179129Z` (`status = COMPLETED`, `rpc_backfill_events_count = 0`, `PRAGMA integrity_check = ok`).
+   - Total admitted observations: **$N_{14} = 47 \ge N_{\min} = 30$** (`observations.id = 496..542`; `failed_start = 0`: `35`, `failed_start = 1`: `12`; `pools_with_creator_count = 47/47` [`100.0%`]; `0` missed or cancelled `scheduled_checks`, `coverage_ok = 1` across `47/47`, `incomplete_snapshots_count = 12`).
+   - Committed artifacts: `data/cohort14_session_summary.json`, `data/cohort14_drain_verification.csv` (20 `Withdraw` rows), `data/cohort14_lp_status_log.csv` (61 `lp_status_log` rows exported from SQLite; raw `data/raw/lp_events.jsonl` remains in gitignored `data/raw/`), `data/tx_audit/cohort14/` (20 JSON files), `data_test/discovery/session_20261115_150035.jsonl` (47 events).
+   - Stream A & WS telemetry: `withdraw_received = 2,712`, `withdraw_fetched = 2,712` (`100.0%`), `fetch_failed = 0`, `matched = 20`, `unmatched = 2,692` (`pool_not_in_admitted_observations`), `db_recorded = 20`, `db_error = 0`, `withdraw_ws_block_seconds = 0.13475s`, `withdraw_queue_max_depth = 17`, `withdraw_queue_latency_max_seconds = 5.698835s`. Single WS reconnect occurred at `2026-11-15T19:06:26.989Z..19:06:30.116Z` (Code 1006, `total_downtime_seconds = 3.13s`, `estimated_missed_events = 0`, `20` LP `logsSubscribe` resubscriptions ACKed; `94` total `Subscribed` ACKs over session; `discovery_errors.jsonl` logged 2 entries for that reconnect; `withdraw_fetch_errors.jsonl` = 0 entries).
+2. **Option 4B Partition, Gate 2 Verdict (Unchanged) & Exploratory Corridor Comparison**:
+   - `k_early_rug = 12` (`EARLY_RUG == POSITIVE`, `failed_start = 1`: `#502, #503, #507, #509, #510, #511, #515, #522, #526, #527, #532, #537`).
+   - `k_post_baseline = 19` (`POOL_RESERVE_DROP_90 == POSITIVE` with `failed_start = 0`).
+   - `k_withdraw = 17` (all 17 verified in `cohort4_drain_verifications` satisfy literal Criterion B $\implies k_B = 17$), `k_swap_dump = 0`, `k_unverified = 2` (`#517`, `#534`).
+   - **Gate 2 Verdict (`MEASUREMENT_INCOMPLETE`, preserved without alteration)**:
+     $$\text{unverified\_ratio} = \frac{2}{19} = \mathbf{10.53\%} > 10.0\% \quad (\text{margin } -0.0053, \text{ headroom } -1\text{ pool; CP 95\%: } [1.30\%, 33.14\%]) \implies \mathbf{MEASUREMENT\_INCOMPLETE}.$$
+   - **Exploratory Legacy Rate Metrics (against `[45.0%, 85.0%]`, strictly non-pooled with K8 & K10–K13)**:
+     - $\hat{p}_4 = k_B / N_{14} = \mathbf{17 / 47 = 36.17\%}$ (exploratory `RATE_DRIFT` below `[45.0%, 85.0%]`; CP 95%: `[22.67%, 51.48%]`).
+     - Non-`EARLY_RUG` exploratory rate (`failed_start = 0`, `n = 35`): **`17 / 35 = 48.57%`** (CP 95%: `[31.38%, 66.01%]`); total post-baseline drops `k_post_baseline / 35 = 19 / 35 = 54.29%` (CP 95%: `[36.65%, 71.17%]`).
+     - Counterfactual note (non-protocol): Stage 2 `LPTracker` captured `#534`'s in-horizon creator `Withdraw` (`lp_status_log` `#50`); including `#534` yields `18 / 19 = 94.74%` verified post-baseline drains (`unverified = 1 / 19 = 5.26%`, `18 / 47 = 38.30%`).
+
+### 37.2 Forensic Audit of Unverified Drains `#534` and `#517` (Read-Only RPC + Log Proof)
+
+1. **`#534` (`H51P5bWKpYgjQMAkULE6LxHiALQuKR13jVt7rRjABzuw`) — `v0` ALT `accountKeys` Mismatch in Legacy `WithdrawAuditor` vs. `LPTracker`**:
+   - Creator executed `Withdraw` `4JyWatyQcu1r5AfBKY5YA5vhK8EVFAyUFSXRtunhkqemMeQ9XiKyTPWbT4vjxZpB6P25GyBu8RgHotxRaShaXKTZ` (`slot = 469978307`, `2026-11-16T03:19:45Z`, `dt = +31.56m` after `started_at = 02:48:11.299Z`), draining `346,410,161,413 -> 0` LP and `-130,765,366` wSOL (`Criterion B = True` on `parse_drain_transaction`, `creator_lp_share_pre = 0.997807`).
+   - Stream A WS **received** `4JyWatyQ...` (`raw_fee_account_events.jsonl` at `1794799185.933`) AND Stage 2 `LPTracker` **captured and parsed it** (`lp_status_log` `#50`, `recorded_at = 1794799186.171`).
+   - **Why `WithdrawAuditor` missed `#534`**: `4JyWatyQ...` is a Solana **`v0` transaction using Address Lookup Tables (ALT)**. Under `getTransaction(..., encoding="json")` (`scripts/run_cohort4_collector.py:1400`), `transaction.message.accountKeys` contains only `8` static keys and omits the pool address (`H51P5bWK...` resides in `meta.loadedAddresses`), whereas `WithdrawAuditor` (`scripts/run_cohort4_collector.py:1762–1767`) checks `obs["pool"] in account_keys` strictly on static `message.accountKeys`. It therefore routed `4JyWatyQ...` into `withdraw_unmatched_reasons["pool_not_in_admitted_observations"]`. `LPTracker` avoids this blind spot because it maps `subscription_id -> observation_id` directly from `lp_mint`/`creator_lp_ata` WS subscriptions and inspects `preTokenBalances`/`postTokenBalances`.
+2. **`#517` (`CNJNTfZ7ghTnPhEmV4FAugh7sa3StJ1j9Nq8pki7DYi8`) — 0.615s Admission-Commit Race (NOT WS Reconnect / Gap / Queue Drop)**:
+   - On-chain `lp_mint` (`3jWzn94C...`) sequence around admission window `1794774600` (`20:30:00..20:31:00Z`):
+     - `Initialize` (`5U1X8zSU...`): `slot = 469864038`, `20:30:05Z` (`wSOL = 202,671,718`).
+     - `Withdraw #1` (`51dAxjsw...`): `slot = 469864249`, `20:30:51Z` (50% LP withdrawn: `424,264,068,611 -> 212,132,034,306`, `wSOL -> 101,336,394`; arrived in Stream A at `20:30:51.322Z` prior to window close, unmatched as pre-admission).
+     - `Withdraw #2` (`4exQyR393UTypfVq2voGKxhnsepBc6uQCzT5SWvB7f2iUPRU8WtsykSTBWWMkq4g1aCnaM2FfiU6GnNBm9fEYc44`): `slot = 469864348`, `2026-11-15T20:31:11Z` (`blockTime = 1794774671`), draining remaining `212,132,034,306 -> 0` LP and `-101,335,325` wSOL (`Criterion B = True` on `parse_drain_transaction`, leaving `1,069` lamports wSOL).
+   - **Why `WithdrawAuditor` & `LPTracker` missed `Withdraw #2`**: Stream A WS **did receive** `4exQyR...` at `received_at = 1794774671.589` (`20:31:11.589Z` in `raw_fee_account_events.jsonl`), **`0.615s` before** `#517` committed to `observations` at `started_at = 1794774672.203720` (`20:31:12.204Z`, after baseline `chk[0] = 101,336,394` RPC/Jupiter fetches completed). When the worker queried `observations` shortly after `20:31:11.589Z`, `#517` was not committed yet (`pool_not_in_admitted_observations`). `LPTracker` registered `lp_mint`/`creator_lp_ata` even later (`recorded_at = 20:31:14.589Z`, `logsSubscribe` `id=10028, 10029`, ~3s after `Withdraw #2`). The sole WS reconnect happened ~85 minutes earlier (`19:06 UTC`, `0` missed events), and the worker queue (`max_depth = 17`, global `max_latency = 5.698835s`) did not drop `4exQyR...`.
+
+### 37.3 Stage 2 LP Distribution & Docs-Only Raydium Locker (`LP_LOCKED`) Note
+
+1. **On-Chain Identification of `3f7GcQFG397GAaEnv51zR6tsTVihYRydnydDD1cXekxH` & Docs-Only `LP_LOCKED` Note**:
+   - `getAccountInfo` (`owner = 11111111111111111111111111111111`, `executable = False`, `lamports = 13115408`, `space = 0`) and `_is_on_ed25519_curve == False` confirm `3f7GcQ...` is an **off-curve PDA**, not an EOA wallet. It is not in `KNOWN_LOCKER_PROGRAM_IDS` itself because it is the **authority PDA** of **`LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE`** (`RAYDIUM_LOCKER_PROGRAM_ID`, which IS in `KNOWN_LOCKER_PROGRAM_IDS`).
+   - All `3` K14 `TransferChecked` transactions (`#500` at `+2.08m`, `#505` at `+0.26m`, `#538` at `+0.40m`) invoked `LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE` with **`Instruction: LockCpLiquidity`**. On-chain check (`2026-11-16T17:42Z`) shows all `3` recipient ATAs (`EFTAx...`, `Cg4om...`, `3dGKT...`) still retain `100%` of locked LP (`1,314,534,038`, `37,060,442`, `27,859,850`) with `1` ATA signature (`LockCpLiquidity`) and `0` subsequent `Transfer`/`Withdraw`/`Burn`.
+   - **Docs-Only Note**: Renaming the semantic label for verified `LockCpLiquidity` transfers to `3f7GcQ...` from `LP_TRANSFERRED` to `LP_LOCKED` is documented here **solely as a docs note for potential future versions**; no code, thresholds, or stored K14 DB values are modified.
+2. **Stage 2 LP Status Distribution across Outcome Classes (`N = 47`, `lp_status_log` = 61 events across 35 active pools)**:
+
+| Outcome Class | Count | LP Protection / Event Distribution (`lp_status_log` / Session Data) | Pool IDs |
+| --- | ---: | --- | --- |
+| **`EARLY_RUG`** (`failed_start = 1`) | **12** | Not registered in `lp_status_log` (`12`) | `#502, #503, #507, #509, #510, #511, #515, #522, #526, #527, #532, #537` |
+| **`drain в горизонте`** (`DROP_90 = POSITIVE`) | **19** | `LP_FULLY_BURNED`: `0`; `LP_TRANSFERRED`: `0`; Creator `Withdraw -> 0` (`OTHER/UNKNOWN`): **`18`** (`17` in `WithdrawAuditor` incl. `#530` [`Deposit` `+6.88m` -> `Withdraw` `+25.55m`], + `#534` `+31.56m` in `lp_status_log`); Pre-commit `Withdraw #2` race (`INITIAL: LP_HELD_BY_CREATOR` only): **`1`** (`#517`) | `#501, #504, #506, #508, #513, #514, #516, #517, #519, #520, #525, #530, #533, #534, #536, #539, #540, #541, #542` |
+| **`post-horizon drain`** (`DROP_90 = NEGATIVE`, subsequent `Withdraw`) | **2** | `LP_HELD_BY_CREATOR` at 60m, then creator `Withdraw` (`Criterion B = 1`): **`2`** | `#498` (`+138.94m`), `#529` (`+67.92m`) |
+| **`survivor`** (`DROP_90 = NEGATIVE`, no drain observed through `06:53:46Z`) | **14** | `LP_FULLY_BURNED` (`BurnChecked`): **`1`** (`#499` `+11.22m`); `LP_TRANSFERRED` (Raydium `LockCpLiquidity` via `3f7GcQ...`): **`3`** (`#500` `+2.08m`, `#505` `+0.26m`, `#538` `+0.40m`); `LP_HELD_BY_CREATOR` untouched: **`9`**; Partial `Withdraw -5%` in-horizon (`OTHER/UNKNOWN`, `Criterion B = 0`, ~95% LP held, 60m reserve `7.75x`): **`1`** (`#523` `+6.19m`) | Protected (`4`): `#499, #500, #505, #538`; Unprotected (`10`): `#496, #497, #512, #518, #521, #523, #524, #528, #531, #535` |
+
+   - Protected LP (`LP_FULLY_BURNED` / `LP_TRANSFERRED` [Raydium Locker]) share: **`4 / 16 = 25.00%`** among 60m `NEGATIVE` pools (`4 / 14 = 28.57%` among `survivor` excluding `#498, #529`) vs. **`0 / 19 = 0.00%`** among `drain в горизонте` (`0 / 21 = 0.00%` including post-horizon drains).
+
+### 37.4 Exploratory Landmark Exploration at `t = 3 min` and `t = 15 min` (Descriptive Only)
+
+*Disclaimer: Small exploratory sample ($N_{14} = 47$); only counts, proportions, and exact 95% Clopper-Pearson confidence intervals are reported below — no p-values and no causal conclusions.*
+
+1. **Landmark `t = 3 min` (`t <= 180.0s`)**:
+
+| Group at `t = 3 min` | `n` | In-Horizon Drain (`3–60m`) | CP 95% (In-Horizon) | Post-Horizon Drain (`>60m`) | Total Drain (In + Post) | CP 95% (Total) |
+| --- | ---: | ---: | :---: | ---: | ---: | :---: |
+| `EARLY_RUG` (`failed_start = 1`) *(excluded)* | `12` | `—` | `—` | `—` | `—` | `—` |
+| Drained at `t <= 3 min` (`#506, #517`) *(excluded)* | `2` | `—` | `—` | `—` | `—` | `—` |
+| `LP_TRANSFERRED` (Raydium Locker: `#500, #505, #538`) | **`3`** | **`0 / 3 (0.00%)`** | `[0.00%, 70.76%]` | `0 / 3 (0.00%)` | **`0 / 3 (0.00%)`** | `[0.00%, 70.76%]` |
+| `LP_HELD_BY_CREATOR` (incl. `#499` prior to `+11.22m` burn) | **`30`** | **`17 / 30 (56.67%)`** | `[37.43%, 74.54%]` | `2 / 30 (6.67%)` | **`19 / 30 (63.33%)`** | `[43.86%, 80.07%]` |
+| All alive & undrained at `t = 3 min` | `33` | `17 / 33 (51.52%)` | `[33.54%, 69.20%]` | `2 / 33 (6.06%)` | `19 / 33 (57.58%)` | `[39.22%, 74.52%]` |
+
+2. **Landmark `t = 15 min` (`t <= 900.0s`)** *(all 4 LP protections occurred at `<= 11.22m`)*:
+
+| Group at `t = 15 min` | `n` | In-Horizon Drain (`15–60m`) | CP 95% (In-Horizon) | Post-Horizon Drain (`>60m`) | Total Drain (In + Post) | CP 95% (Total) |
+| --- | ---: | ---: | :---: | ---: | ---: | :---: |
+| `EARLY_RUG` (`failed_start = 1`) *(excluded)* | `12` | `—` | `—` | `—` | `—` | `—` |
+| Drained at `t <= 15 min` (`#501, #504, #506, #513, #514, #516, #517, #519, #525, #533, #539..#542`) *(excluded)* | `14` | `—` | `—` | `—` | `—` | `—` |
+| `LP_FULLY_BURNED` (`#499` `+11.22m`) | `1` | `0 / 1 (0.00%)` | `[0.00%, 97.50%]` | `0 / 1 (0.00%)` | `0 / 1 (0.00%)` | `[0.00%, 97.50%]` |
+| `LP_TRANSFERRED` (Raydium Locker: `#500, #505, #538`) | `3` | `0 / 3 (0.00%)` | `[0.00%, 70.76%]` | `0 / 3 (0.00%)` | `0 / 3 (0.00%)` | `[0.00%, 70.76%]` |
+| *Protected LP at `t = 15 min` (`Burn + Locker`)* | **`4`** | **`0 / 4 (0.00%)`** | **`[0.00%, 60.24%]`** | **`0 / 4 (0.00%)`** | **`0 / 4 (0.00%)`** | **`[0.00%, 60.24%]`** |
+| `LP_HELD_BY_CREATOR` (`16` pools) | `16` | `5 / 16 (31.25%)` | `[11.02%, 58.66%]` | `2 / 16 (12.50%)` | `7 / 16 (43.75%)` | `[19.75%, 70.12%]` |
+| `UNKNOWN` (partial `Withdraw -5%` `#523`, ~95% LP held) | `1` | `0 / 1 (0.00%)` | `[0.00%, 97.50%]` | `0 / 1 (0.00%)` | `0 / 1 (0.00%)` | `[0.00%, 97.50%]` |
+| *Unprotected LP at `t = 15 min` (`Held + #523`)* | **`17`** | **`5 / 17 (29.41%)`** | **`[10.31%, 55.96%]`** | **`2 / 17 (11.76%)`** | **`7 / 17 (41.18%)`** | **`[18.44%, 67.08%]`** |
+| All alive & undrained at `t = 15 min` | `21` | `5 / 21 (23.81%)` | `[8.22%, 47.17%]` | `2 / 21 (9.52%)` | `7 / 21 (33.33%)` | `[14.59%, 56.97%]` |
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
 - Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 & 19 — Option 4B.
@@ -1477,6 +1557,7 @@ Adopted and frozen prior to Stage 2 Cohort 14 (`cohort_14`) data collection:
 - Retrospective Reserve & Price Trajectory Analysis (§34): Verified across K8, K11, K12, K13 (unpooled) using $P_{\text{loc}}(t)/P_{0,\text{loc}}$ with `|quote_divergence_bps| <= 500` that `68.8%–90.5%` of `IN_HORIZON_DRAIN_CRIT_B` pools are flat "zombie" pools ($P_{\max\_\text{pre}} / P_0 < 1.05\text{x}$), `[R >= thr, P < thr] = 0/175`, and first-hour trajectories cannot distinguish active `POST_HORIZON_DRAIN` pools from active `TRUE_SURVIVOR` pools while LP tokens remain unlocked.
 - Exploratory PnL Backtest & Stage 2 Pre-Registration Note (§35): PnL-бэктест на K8-K13: edge отсутствует. TRAIN EV -33.64%, TEST EV -17.91% (ончейн-коррекция #465), ALL EV -24.20%, медиана отрицательна в обоих сплитах. Причина: асимметрия RUGGED (-104%) vs TP (+35%), 5/10 пулов слиты создателем. Вывод: механика 'вход по ценовому импульсу в пулы с LP у создателя' не даёт положительного EV на этой выборке. Следующий шаг: Этап 2 — реалтайм-мониторинг с трекингом LP (подписка на `lp_mint` и `creator wallet`, отслеживание `Burn`/`Lock` в реальном времени) как prereg для будущей гипотезы "LP защищён -> пул кандидат".
 - Stage 2 Cohort 14 Authorized Window (Amendment 19, §36): **`2026-11-15T15:10:00Z` .. `2026-11-16T06:10:00Z`** (15h 00m intake window $\ge 14\text{h}$; `start tolerance`: `+5 minutes` up to `2026-11-15T15:15:00Z`; `--wait-for-window` enabled; `target_batch = 50`, `N_min = 30`; hypothesis `"LP защищён -> пул кандидат"`, metric `LP_FULLY_BURNED / LP_TRANSFERRED` share among 60m survivors vs drained pools; thresholds, `[45.0%, 85.0%]` corridor, and Option 4B unchanged; strictly non-pooled with K8 & K10–K13).
+- Cohort 14 session completed (`2026-11-15T15:10:00.004Z` .. `2026-11-16T06:53:46.179Z`, N14=47 >= N_min=30, k_post_baseline=19, k_early_rug=12, k_withdraw=17, k_swap_dump=0, k_unverified=2, rpc_backfill_events_count=0, withdraw_fetched=2712/2712 [100.0%], ws_reconnect_count=1 [3.13s, estimated_missed_events=0]): **MEASUREMENT_INCOMPLETE** (Gate 2 failed: `unverified_ratio = 2/19 = 10.53% > 10.0%`, margin `-0.0053`, headroom `-1` pool; verdict preserved without alteration). Exploratory Option 4B metrics (non-pooled): `p4 = 17/47 = 36.17%` (CP 95% `[22.67%, 51.48%]`, below `[45.0%, 85.0%]`), non-`EARLY_RUG` `17/35 = 48.57%` (CP 95% `[31.38%, 66.01%]`). Forensics: `#534` missed by `WithdrawAuditor` due to `v0` ALT (`H51P5bWK...` in `loadedAddresses`, not static `accountKeys` under `encoding="json"`), captured by Stage 2 `LPTracker`; `#517` `Withdraw #2` (`20:31:11.589Z` in Stream A) missed in 0.615s admission-commit race prior to `started_at` (`20:31:12.204Z`). Stage 2 LP tracking (`lp_status_log` exported to `data/cohort14_lp_status_log.csv`): protected LP share `4/16 = 25.00%` among 60m `NEGATIVE` (`4/14 = 28.57%` excluding post-horizon `#498, #529`) vs `0/19 = 0.00%` among in-horizon drains (`3` `LP_TRANSFERRED` verified on-chain as Raydium Locker `LockCpLiquidity` via authority PDA `3f7GcQ...` / `LockrWmn...`; renaming to `LP_LOCKED` recorded as docs-only note; exploratory `t=3m` & `t=15m` landmarks with counts & CP 95% CIs only; see §37).
 - Pre-registered Option 4B scope (preserved for future sessions):
   - `k_drained_verified_scope = k_post_baseline` (`POOL_RESERVE_DROP_90 == POSITIVE`);
   - `EARLY_RUG == POSITIVE` pools included in total `k_drained` for frequency reporting, marked `UNVERIFIED_PRE_ADMISSION`, and excluded from `unverified_ratio` denominator and `k_verified`;

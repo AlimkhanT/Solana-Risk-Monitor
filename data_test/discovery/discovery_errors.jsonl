@@ -189,3 +189,5 @@
 {"utc_time": "2026-11-14T13:46:58.568352+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #2, backoff 4.78s)", "downtime_s": 2.44}
 {"utc_time": "2026-11-14T13:47:03.375313+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #3, backoff 9.79s)", "downtime_s": 7.25}
 {"utc_time": "2026-11-14T13:47:13.190020+00:00", "type": "WS_EXCEPTION", "details": "SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000) (attempt #4, backoff 17.33s)", "downtime_s": 17.06}
+{"utc_time": "2026-11-15T19:06:26.989038+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.46s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-15T19:06:30.116403+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.13s", "downtime_s": 3.13}
