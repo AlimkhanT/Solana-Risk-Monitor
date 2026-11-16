@@ -13,11 +13,12 @@
 
 ### 2. Pre-Registered Execution Window & Sample Gates (`cohort_15`)
 
-1. **Authorized 14-Hour Execution Window (Start `17 Nov 2026` local time `+05:00`)**:
-   - **`start_utc`**: **`2026-11-16T19:34:00Z`** (`2026-11-17T00:34:00+05:00`)
-   - **`end_utc`**: **`2026-11-17T09:34:00Z`** (`2026-11-17T14:34:00+05:00`)
-   - **Intake Duration**: Exact **`14 hours 00 minutes`** (`+65 min` post-window tail allowed until `2026-11-17T10:39:00Z` / `15:39:00+05:00` solely for active pools to finish their 60-minute monitoring horizons; `Stream A` remains open while intake is closed).
-   - **Launch Mode & Start Tolerance**: Immediate launch **without `--wait-for-window`** (`+5 minutes` dynamic start tolerance strictly through `2026-11-16T19:39:00Z` / `2026-11-17T00:39:00+05:00`).
+1. **Authorized 14-Hour Execution Window (Rescheduled Window — Start `17 Nov 2026` local time `+05:00`)**:
+   - *Initial Window (`2026-11-16T19:34:00Z` .. `2026-11-17T09:34:00Z`)*: `MISSED_BY_OPERATOR` (`0` runs, `0` observations created; `--preflight` completed at `19:39:19Z` after the `+5m` start tolerance).
+   - **`start_utc`**: **`2026-11-16T19:40:00Z`** (`2026-11-17T00:40:00+05:00`)
+   - **`end_utc`**: **`2026-11-17T09:40:00Z`** (`2026-11-17T14:40:00+05:00`)
+   - **Intake Duration**: Exact **`14 hours 00 minutes`** (`+65 min` post-window tail allowed until `2026-11-17T10:45:00Z` / `15:45:00+05:00` solely for active pools to finish their 60-minute monitoring horizons; `Stream A` remains open while intake is closed).
+   - **Launch Mode & Start Tolerance**: Immediate launch **without `--wait-for-window`** (`+5 minutes` dynamic start tolerance strictly through `2026-11-16T19:45:00Z` / `2026-11-17T00:45:00+05:00`).
 2. **Sample Size Gates**:
    - **`target_batch`**: `50` admitted pools (pacing continues until `end_utc`, capped only by closed-window admission rate).
    - **`N_min`**: `30` admitted pools (if $N_{15} < 30$, §6.2 / §6.3 Step 1 classifies as `INSUFFICIENT_SAMPLE`).
@@ -60,8 +61,8 @@ sqlite3 data/monitor_backup_pre_cohort15.sqlite3 "PRAGMA integrity_check;"
 
 ./.venv/bin/python scripts/run_cohort4_collector.py \
   --cohort cohort_15 \
-  --start-utc 2026-11-16T19:34:00Z \
-  --end-utc 2026-11-17T09:34:00Z \
+  --start-utc 2026-11-16T19:40:00Z \
+  --end-utc 2026-11-17T09:40:00Z \
   --target-batch 50 \
   --db data/monitor.sqlite3 \
   --summary-path data/cohort15_session_summary.json \
@@ -71,8 +72,8 @@ sqlite3 data/monitor_backup_pre_cohort15.sqlite3 "PRAGMA integrity_check;"
 
 ./.venv/bin/python scripts/run_cohort4_collector.py \
   --cohort cohort_15 \
-  --start-utc 2026-11-16T19:34:00Z \
-  --end-utc 2026-11-17T09:34:00Z \
+  --start-utc 2026-11-16T19:40:00Z \
+  --end-utc 2026-11-17T09:40:00Z \
   --target-batch 50 \
   --db data/monitor.sqlite3 \
   --summary-path data/cohort15_session_summary.json \
