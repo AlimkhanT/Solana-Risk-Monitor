@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import csv
 from datetime import datetime, timezone, timedelta
 import json
@@ -67,7 +67,6 @@ from scripts.discovery_probe import (
 )
 
 
-
 def parse_iso_utc(val: str | datetime) -> datetime:
     """Parse ISO-8601 string into a timezone-aware UTC datetime."""
     if isinstance(val, datetime):
@@ -80,6 +79,29 @@ def parse_iso_utc(val: str | datetime) -> datetime:
     else:
         dt = dt.astimezone(timezone.utc)
     return dt
+
+
+def _extract_all_account_keys(tx_result: dict[str, Any]) -> list[str]:
+    """Extract combined Solana account keys from message.accountKeys and meta.loadedAddresses."""
+    if not isinstance(tx_result, dict):
+        return []
+    tx = tx_result.get("transaction") or {}
+    msg = tx.get("message") or {}
+    raw_keys = msg.get("accountKeys") or []
+    keys: list[str] = []
+    for k in raw_keys:
+        pubkey = k.get("pubkey") if isinstance(k, dict) else str(k)
+        if pubkey:
+            keys.append(pubkey)
+    meta = tx_result.get("meta") or {}
+    loaded = meta.get("loadedAddresses") or {}
+    if isinstance(loaded, dict):
+        for section in ("writable", "readonly"):
+            for addr in loaded.get(section) or []:
+                pubkey = addr.get("pubkey") if isinstance(addr, dict) else str(addr)
+                if pubkey:
+                    keys.append(pubkey)
+    return keys
 
 
 class Cohort4Collector:
@@ -103,6 +125,10 @@ class Cohort4Collector:
         shakedown_min_drains: int = 1,
         shakedown_max_minutes: float = 120.0,
         withdraw_diag_log_path: Path | str | None = None,
+        pending_withdraw_ttl_seconds: float = 30.0,
+        pending_withdraw_buffer_max_size: int = 500,
+        pending_withdraw_pre_commit_grace_s: float = 30.0,
+        now_func=None,
     ):
         self.db_path = Path(db_path)
         self.shakedown = bool(shakedown)
@@ -241,6 +267,16 @@ class Cohort4Collector:
         self.withdraw_unmatched_reasons: dict[str, int] = {}
         self.last_withdraw_outcome: dict[str, Any] | None = None
         self._withdraw_retry_sleep = time.sleep
+        self.pending_withdraw_ttl_seconds: float = max(0.0, float(pending_withdraw_ttl_seconds))
+        self.pending_withdraw_buffer_max_size: int = max(1, int(pending_withdraw_buffer_max_size))
+        self.pending_withdraw_pre_commit_grace_s: float = max(0.0, float(pending_withdraw_pre_commit_grace_s))
+        self._now_func = now_func if now_func is not None else time.time
+        self._withdraw_counter_lock = threading.Lock()
+        self._pending_withdraw_lock = threading.Lock()
+        self._pending_withdraw_buffer: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.withdraw_buffer_enqueued: int = 0
+        self.withdraw_buffer_matched: int = 0
+        self.withdraw_buffer_expired: int = 0
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -873,52 +909,60 @@ class Cohort4Collector:
             drain_verifications_count = 0
             criterion_b_passed_count = "NOT_MEASURED"
 
+        cohort4_obs_ids = {int(obs["id"]) for obs in cohort4_obs}
+        non_early_obs_ids: set[int] = set()
+        post_baseline_unexplained_by_cdv_ids: set[int] = set()
         k_post_baseline_count = 0
         k_early_rug_count = 0
         k_withdraw_count = 0
         k_swap_dump_count = 0
         has_label_table = "label_results" in tables
 
-        if has_label_table:
-            for obs in cohort4_obs:
-                oid = obs["id"]
-                failed_start = bool(obs["failed_start"])
+        for obs in cohort4_obs:
+            oid = int(obs["id"])
+            failed_start = bool(obs["failed_start"])
+            obs_labels: dict[str, str] = {}
+            if has_label_table:
                 lr_rows = cur.execute(
                     "SELECT label, version, outcome FROM label_results WHERE observation_id = ?",
                     (oid,),
                 ).fetchall()
-                obs_labels: dict[str, str] = {}
                 for lr in lr_rows:
                     lbl, ver, out = lr[0], lr[1], lr[2]
                     if lbl not in obs_labels or ver == "labels_v2":
                         obs_labels[lbl] = out
 
-                if obs_labels.get("EARLY_RUG") == "POSITIVE":
-                    k_early_rug_count += 1
-                    continue
+            if obs_labels.get("EARLY_RUG") == "POSITIVE":
+                k_early_rug_count += 1
+                continue
 
-                if not failed_start and obs_labels.get("POOL_RESERVE_DROP_90") == "POSITIVE":
-                    k_post_baseline_count += 1
-                    if has_drain_table:
-                        dv_row = cur.execute(
-                            "SELECT count(*), COALESCE(sum(CASE WHEN criterion_b_passed = 1 THEN 1 ELSE 0 END), 0) "
-                            "FROM cohort4_drain_verifications WHERE observation_id = ?",
-                            (oid,),
-                        ).fetchone()
-                        dv_total = dv_row[0] or 0
-                        dv_crit_b = dv_row[1] or 0
-                    else:
-                        dv_total = 0
-                        dv_crit_b = 0
+            if not failed_start:
+                non_early_obs_ids.add(oid)
 
-                    if dv_total >= 1:
-                        k_withdraw_count += 1
-                    elif (
-                        obs_labels.get("LIQUIDITY_REMOVED_90") == "NEGATIVE"
-                        and obs_labels.get("LIQUIDITY_REMOVED_75") == "NEGATIVE"
-                        and dv_crit_b == 0
-                    ):
-                        k_swap_dump_count += 1
+            if has_label_table and not failed_start and obs_labels.get("POOL_RESERVE_DROP_90") == "POSITIVE":
+                k_post_baseline_count += 1
+                if has_drain_table:
+                    dv_row = cur.execute(
+                        "SELECT count(*), COALESCE(sum(CASE WHEN criterion_b_passed = 1 THEN 1 ELSE 0 END), 0) "
+                        "FROM cohort4_drain_verifications WHERE observation_id = ?",
+                        (oid,),
+                    ).fetchone()
+                    dv_total = dv_row[0] or 0
+                    dv_crit_b = dv_row[1] or 0
+                else:
+                    dv_total = 0
+                    dv_crit_b = 0
+
+                if dv_total >= 1:
+                    k_withdraw_count += 1
+                elif (
+                    obs_labels.get("LIQUIDITY_REMOVED_90") == "NEGATIVE"
+                    and obs_labels.get("LIQUIDITY_REMOVED_75") == "NEGATIVE"
+                    and dv_crit_b == 0
+                ):
+                    k_swap_dump_count += 1
+                else:
+                    post_baseline_unexplained_by_cdv_ids.add(oid)
 
         k_unverified_count = k_post_baseline_count - k_withdraw_count - k_swap_dump_count
         unverified_ratio_val = (
@@ -931,6 +975,62 @@ class Cohort4Collector:
         unverified_pool_headroom = (
             int(math.floor(0.10 * k_post_baseline_count)) - k_unverified_count
         )
+
+        # Read-only reconciliation between lp_status_log (Withdraw) and cohort4_drain_verifications
+        has_lp_status_table = "lp_status_log" in tables
+        lp_status_total_rows = 0
+        lp_withdraw_events_count = 0
+        lp_pairs: set[tuple[int, str]] = set()
+        cdv_pairs: set[tuple[int, str]] = set()
+
+        if has_lp_status_table and cohort4_obs_ids:
+            lp_rows = cur.execute(
+                "SELECT observation_id, signature, instruction_name FROM lp_status_log"
+            ).fetchall()
+            for r in lp_rows:
+                row_oid = int(r[0])
+                if row_oid in cohort4_obs_ids:
+                    lp_status_total_rows += 1
+                if row_oid in non_early_obs_ids and "withdraw" in str(r[2] or "").lower():
+                    lp_withdraw_events_count += 1
+                    lp_pairs.add((row_oid, str(r[1])))
+
+        if has_drain_table and non_early_obs_ids:
+            cdv_rows = cur.execute(
+                "SELECT observation_id, signature FROM cohort4_drain_verifications"
+            ).fetchall()
+            for r in cdv_rows:
+                row_oid = int(r[0])
+                if row_oid in non_early_obs_ids:
+                    cdv_pairs.add((row_oid, str(r[1])))
+
+        lp_only_pairs = lp_pairs - cdv_pairs
+        cdv_only_pairs = cdv_pairs - lp_pairs
+        lp_obs_ids = {row_oid for row_oid, _ in lp_pairs}
+        lp_tracker_only_withdraw_obs_ids = sorted({row_oid for row_oid, _ in lp_only_pairs})
+        withdraw_auditor_only_obs_ids = sorted({row_oid for row_oid, _ in cdv_only_pairs})
+        unexplained_by_either_obs_ids = sorted(post_baseline_unexplained_by_cdv_ids - lp_obs_ids)
+
+        lp_tracker_only_withdraw_count = len(lp_only_pairs)
+        withdraw_auditor_only_count = len(cdv_only_pairs)
+        post_baseline_unexplained_by_either_count = len(unexplained_by_either_obs_ids)
+        if not has_lp_status_table or lp_status_total_rows == 0:
+            lp_withdraw_auditor_consistent = True
+        else:
+            lp_withdraw_auditor_consistent = bool(
+                lp_tracker_only_withdraw_count == 0 and withdraw_auditor_only_count == 0
+            )
+        lp_auditor_consistency = {
+            "lp_withdraw_events_count": lp_withdraw_events_count,
+            "lp_status_log_rows_count": lp_status_total_rows,
+            "lp_tracker_only_withdraw_count": lp_tracker_only_withdraw_count,
+            "lp_tracker_only_withdraw_obs_ids": lp_tracker_only_withdraw_obs_ids,
+            "withdraw_auditor_only_count": withdraw_auditor_only_count,
+            "withdraw_auditor_only_obs_ids": withdraw_auditor_only_obs_ids,
+            "post_baseline_unexplained_by_either_count": post_baseline_unexplained_by_either_count,
+            "post_baseline_unexplained_by_either_obs_ids": unexplained_by_either_obs_ids,
+            "lp_withdraw_auditor_consistent": lp_withdraw_auditor_consistent,
+        }
 
         conn.close()
 
@@ -962,27 +1062,51 @@ class Cohort4Collector:
             "withdraw_queue_latency_max_seconds": self.withdraw_queue_latency_max_seconds,
         }
 
+        with self._withdraw_counter_lock:
+            w_received = self.withdraw_received
+            w_fetched = self.withdraw_fetched
+            w_fetch_failed = self.withdraw_fetch_failed
+            w_fetch_retried = self.withdraw_fetch_retried
+            w_fetch_recovered = self.withdraw_fetch_recovered
+            w_fetch_attempt_failed = self.withdraw_fetch_attempt_failed
+            w_diag_log_error = self.withdraw_diag_log_error
+            w_retry_sleep_seconds = self.withdraw_retry_sleep_seconds
+            w_matched = self.withdraw_matched
+            w_unmatched = self.withdraw_unmatched
+            w_db_recorded = self.withdraw_db_recorded
+            w_db_error = self.withdraw_db_error
+            w_unmatched_reasons = dict(self.withdraw_unmatched_reasons)
+            w_buf_enqueued = self.withdraw_buffer_enqueued
+            w_buf_matched = self.withdraw_buffer_matched
+            w_buf_expired = self.withdraw_buffer_expired
+        with self._pending_withdraw_lock:
+            w_buf_size = len(self._pending_withdraw_buffer)
+
         withdraw_telemetry = {
-            "withdraw_received": self.withdraw_received,
-            "fetched": self.withdraw_fetched,
-            "fetch_failed": self.withdraw_fetch_failed,
-            "fetch_retried": self.withdraw_fetch_retried,
-            "fetch_recovered": self.withdraw_fetch_recovered,
-            "fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
-            "diag_log_error": self.withdraw_diag_log_error,
-            "withdraw_fetch_retried": self.withdraw_fetch_retried,
-            "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
-            "withdraw_fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
-            "withdraw_diag_log_error": self.withdraw_diag_log_error,
+            "withdraw_received": w_received,
+            "fetched": w_fetched,
+            "fetch_failed": w_fetch_failed,
+            "fetch_retried": w_fetch_retried,
+            "fetch_recovered": w_fetch_recovered,
+            "fetch_attempt_failed": w_fetch_attempt_failed,
+            "diag_log_error": w_diag_log_error,
+            "withdraw_fetch_retried": w_fetch_retried,
+            "withdraw_fetch_recovered": w_fetch_recovered,
+            "withdraw_fetch_attempt_failed": w_fetch_attempt_failed,
+            "withdraw_diag_log_error": w_diag_log_error,
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
-            "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
+            "withdraw_retry_sleep_seconds": round(w_retry_sleep_seconds, 3),
             "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
             "withdraw_queue_latency_max_seconds": self.withdraw_queue_latency_max_seconds,
-            "matched": self.withdraw_matched,
-            "unmatched": self.withdraw_unmatched,
-            "db_recorded": self.withdraw_db_recorded,
-            "db_error": self.withdraw_db_error,
-            "unmatched_reasons": dict(self.withdraw_unmatched_reasons),
+            "matched": w_matched,
+            "unmatched": w_unmatched,
+            "db_recorded": w_db_recorded,
+            "db_error": w_db_error,
+            "unmatched_reasons": w_unmatched_reasons,
+            "withdraw_buffer_enqueued": w_buf_enqueued,
+            "withdraw_buffer_matched": w_buf_matched,
+            "withdraw_buffer_expired": w_buf_expired,
+            "withdraw_buffer_size": w_buf_size,
         }
 
         summary_data = {
@@ -1010,28 +1134,37 @@ class Cohort4Collector:
             "unverified_ratio": unverified_ratio,
             "unverified_margin_pct": unverified_margin_pct,
             "unverified_pool_headroom": unverified_pool_headroom,
-            "withdraw_received": self.withdraw_received,
-            "fetched": self.withdraw_fetched,
-            "fetch_failed": self.withdraw_fetch_failed,
-            "matched": self.withdraw_matched,
-            "unmatched": self.withdraw_unmatched,
-            "db_recorded": self.withdraw_db_recorded,
-            "db_error": self.withdraw_db_error,
-            "withdraw_fetched": self.withdraw_fetched,
-            "withdraw_fetch_failed": self.withdraw_fetch_failed,
-            "withdraw_fetch_retried": self.withdraw_fetch_retried,
-            "withdraw_fetch_recovered": self.withdraw_fetch_recovered,
-            "withdraw_fetch_attempt_failed": self.withdraw_fetch_attempt_failed,
-            "withdraw_diag_log_error": self.withdraw_diag_log_error,
+            "lp_tracker_only_withdraw_count": lp_tracker_only_withdraw_count,
+            "withdraw_auditor_only_count": withdraw_auditor_only_count,
+            "post_baseline_unexplained_by_either_count": post_baseline_unexplained_by_either_count,
+            "lp_withdraw_auditor_consistent": lp_withdraw_auditor_consistent,
+            "lp_auditor_consistency": lp_auditor_consistency,
+            "withdraw_received": w_received,
+            "fetched": w_fetched,
+            "fetch_failed": w_fetch_failed,
+            "matched": w_matched,
+            "unmatched": w_unmatched,
+            "db_recorded": w_db_recorded,
+            "db_error": w_db_error,
+            "withdraw_fetched": w_fetched,
+            "withdraw_fetch_failed": w_fetch_failed,
+            "withdraw_fetch_retried": w_fetch_retried,
+            "withdraw_fetch_recovered": w_fetch_recovered,
+            "withdraw_fetch_attempt_failed": w_fetch_attempt_failed,
+            "withdraw_diag_log_error": w_diag_log_error,
             "withdraw_ws_block_seconds": self.withdraw_ws_block_seconds,
-            "withdraw_retry_sleep_seconds": round(self.withdraw_retry_sleep_seconds, 3),
+            "withdraw_retry_sleep_seconds": round(w_retry_sleep_seconds, 3),
             "withdraw_queue_max_depth": self.withdraw_queue_max_depth,
             "withdraw_queue_latency_max_seconds": self.withdraw_queue_latency_max_seconds,
-            "withdraw_matched": self.withdraw_matched,
-            "withdraw_unmatched": self.withdraw_unmatched,
-            "withdraw_db_recorded": self.withdraw_db_recorded,
-            "withdraw_db_error": self.withdraw_db_error,
-            "withdraw_unmatched_reasons": dict(self.withdraw_unmatched_reasons),
+            "withdraw_matched": w_matched,
+            "withdraw_unmatched": w_unmatched,
+            "withdraw_db_recorded": w_db_recorded,
+            "withdraw_db_error": w_db_error,
+            "withdraw_unmatched_reasons": w_unmatched_reasons,
+            "withdraw_buffer_enqueued": w_buf_enqueued,
+            "withdraw_buffer_matched": w_buf_matched,
+            "withdraw_buffer_expired": w_buf_expired,
+            "withdraw_buffer_size": w_buf_size,
             "target_batch": self.target_batch,
             "pool_ceiling": self.pool_ceiling,
             "status": self.status,
@@ -1309,14 +1442,15 @@ class Cohort4Collector:
                     conn.close()
                 except Exception:
                     pass
-            self.withdraw_db_error += 1
-            self.last_withdraw_outcome = {
-                "status": "DB_ERROR",
-                "reason": str(exc),
-                "observation_id": oid,
-                "pool": pool,
-                "signature": sig,
-            }
+            with self._withdraw_counter_lock:
+                self.withdraw_db_error += 1
+                self.last_withdraw_outcome = {
+                    "status": "DB_ERROR",
+                    "reason": str(exc),
+                    "observation_id": oid,
+                    "pool": pool,
+                    "signature": sig,
+                }
             self.discovery_probe.log_error(
                 "WITHDRAW_DB_ERROR",
                 f"Failed recording drain verification for obs #{oid} (pool={pool}) sig={sig}: {exc}",
@@ -1327,13 +1461,14 @@ class Cohort4Collector:
                 pass
             return None
 
-        self.withdraw_db_recorded += 1
-        self.last_withdraw_outcome = {
-            "status": "RECORDED",
-            "observation_id": oid,
-            "pool": pool,
-            "signature": sig,
-        }
+        with self._withdraw_counter_lock:
+            self.withdraw_db_recorded += 1
+            self.last_withdraw_outcome = {
+                "status": "RECORDED",
+                "observation_id": oid,
+                "pool": pool,
+                "signature": sig,
+            }
         print(
             f"[COHORT 4 LIVE LP] Obs #{oid}: Recorded live LP audit for {sig[:12]}... "
             f"(creator_lp_pre={parsed['creator_lp_pre']}, post={parsed['creator_lp_post']}, "
@@ -1624,6 +1759,209 @@ class Cohort4Collector:
                 return True
         return False
 
+    def _fetch_eligible_observations(self, conn) -> list[Any]:
+        """Return admitted Option-4B-eligible observations within the cohort window."""
+        start_ts = self.start_utc.timestamp()
+        end_ts = self.end_utc.timestamp()
+        return conn.execute(
+            "SELECT o.id, o.pool, o.started_at, adm.window_start AS adm_window_start, "
+            "COALESCE("
+            "    NULLIF(TRIM(o.pool_creator), ''), "
+            "    NULLIF(TRIM(d.pool_creator), ''), "
+            "    (SELECT NULLIF(TRIM(d2.pool_creator), '') FROM discoveries d2 WHERE d2.pool = o.pool AND NULLIF(TRIM(d2.pool_creator), '') IS NOT NULL LIMIT 1), "
+            "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = o.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
+            ") AS pool_creator "
+            "FROM observations o "
+            "LEFT JOIN discoveries d ON d.id = o.discovery_id "
+            "LEFT JOIN admissions adm ON adm.discovery_id = o.discovery_id "
+            "WHERE o.cohort_label = 'cohort_4_live_websocket' "
+            "AND o.started_at >= ? AND o.started_at <= ? "
+            "AND COALESCE(o.failed_start, 0) = 0 "
+            "AND NOT EXISTS ("
+            "    SELECT 1 FROM label_results lr "
+            "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
+            ")",
+            (start_ts, end_ts),
+        ).fetchall()
+
+    @staticmethod
+    def _is_cpmm_withdraw_tx(res: dict[str, Any], account_keys: list[str]) -> bool:
+        """Return True if parsed tx result is an unfailed Raydium CPMM Withdraw candidate."""
+        if not isinstance(res, dict):
+            return False
+        meta = res.get("meta")
+        if not isinstance(meta, dict) or meta.get("err") is not None:
+            return False
+        logs = meta.get("logMessages")
+        if logs is not None:
+            return any("Instruction: Withdraw" in str(line) for line in logs)
+        return RAYDIUM_CPMM_PROGRAM_ID in account_keys
+
+    def _is_valid_withdraw_for_observation(self, entry: dict[str, Any], obs: Any) -> bool:
+        """Check post-window-close / pre-commit timing boundaries for deferred buffer matching."""
+        tx_ts = (
+            float(entry["block_time"])
+            if entry.get("block_time") is not None
+            else float(entry["received_at"])
+        )
+        received_ts = float(entry["received_at"])
+        window_seconds = float(self.sampling_cfg.get("window_seconds", 60))
+        adm_window_start = obs["adm_window_start"] if "adm_window_start" in obs.keys() else None
+        if adm_window_start is not None:
+            window_close_ts = float(adm_window_start) + window_seconds
+            return tx_ts >= window_close_ts and received_ts >= window_close_ts
+        started_at = float(obs["started_at"])
+        cutoff_ts = started_at - float(self.pending_withdraw_pre_commit_grace_s)
+        return tx_ts >= cutoff_ts and received_ts >= cutoff_ts
+
+    def _purge_expired_pending_withdraws_locked(self, now_t: float) -> int:
+        """Remove expired entries from pending withdraw buffer (caller holds _pending_withdraw_lock)."""
+        expired_sigs = [
+            sig
+            for sig, entry in self._pending_withdraw_buffer.items()
+            if float(now_t) >= float(entry["expires_at"])
+        ]
+        for sig in expired_sigs:
+            self._pending_withdraw_buffer.pop(sig, None)
+        if expired_sigs:
+            with self._withdraw_counter_lock:
+                self.withdraw_buffer_expired += len(expired_sigs)
+        return len(expired_sigs)
+
+    def _enqueue_pending_withdraw(
+        self,
+        signature: str,
+        tx_resp: dict[str, Any],
+        account_keys: list[str],
+        received_at: float,
+        enqueued_at: float,
+    ) -> bool:
+        """Buffer an unmatched valid CPMM Withdraw briefly for post-commit re-matching."""
+        if self.pending_withdraw_ttl_seconds <= 0 or self.pending_withdraw_buffer_max_size <= 0:
+            return False
+        res = tx_resp.get("result") or tx_resp
+        if not self._is_cpmm_withdraw_tx(res, account_keys):
+            return False
+        block_time_raw = res.get("blockTime") if isinstance(res, dict) else None
+        block_time = float(block_time_raw) if block_time_raw is not None else None
+        entry = {
+            "signature": signature,
+            "tx_resp": tx_resp,
+            "account_keys": list(account_keys),
+            "account_key_set": set(account_keys),
+            "block_time": block_time,
+            "received_at": float(received_at),
+            "enqueued_at": float(enqueued_at),
+            "expires_at": float(enqueued_at) + float(self.pending_withdraw_ttl_seconds),
+        }
+        with self._pending_withdraw_lock:
+            self._purge_expired_pending_withdraws_locked(enqueued_at)
+            while len(self._pending_withdraw_buffer) >= self.pending_withdraw_buffer_max_size:
+                self._pending_withdraw_buffer.popitem(last=False)
+                with self._withdraw_counter_lock:
+                    self.withdraw_buffer_expired += 1
+            self._pending_withdraw_buffer[signature] = entry
+        with self._withdraw_counter_lock:
+            self.withdraw_buffer_enqueued += 1
+        return True
+
+    def flush_pending_withdraw_buffer(self, now_t: float | None = None) -> list[dict]:
+        """Re-match buffered live Withdraw events against committed Option-4B observations."""
+        cur_t = float(now_t) if now_t is not None else float(self._now_func())
+        with self._pending_withdraw_lock:
+            self._purge_expired_pending_withdraws_locked(cur_t)
+            if not self._pending_withdraw_buffer:
+                return []
+            snapshot = list(self._pending_withdraw_buffer.items())
+
+        conn = db.connect(self.db_path)
+        to_process: list[tuple[str, dict[str, Any], int, str, str | None]] = []
+        try:
+            obs_rows = self._fetch_eligible_observations(conn)
+            for sig, entry in snapshot:
+                key_set = entry["account_key_set"]
+                matched_obs = None
+                for obs in obs_rows:
+                    if obs["pool"] in key_set and self._is_valid_withdraw_for_observation(entry, obs):
+                        matched_obs = obs
+                        break
+                if matched_obs is None:
+                    continue
+                oid = matched_obs["id"]
+                pool = matched_obs["pool"]
+                creator = matched_obs["pool_creator"]
+                if oid is not None and creator and str(creator).strip():
+                    conn.execute(
+                        "UPDATE observations SET pool_creator = ? WHERE id = ? AND (pool_creator IS NULL OR TRIM(pool_creator) = '')",
+                        (str(creator).strip(), oid),
+                    )
+                    conn.commit()
+                to_process.append((sig, entry, oid, pool, creator))
+        finally:
+            conn.close()
+
+        recorded: list[dict] = []
+        for sig, entry, oid, pool, creator in to_process:
+            with self._pending_withdraw_lock:
+                if sig not in self._pending_withdraw_buffer:
+                    continue
+                if cur_t >= float(self._pending_withdraw_buffer[sig]["expires_at"]):
+                    self._pending_withdraw_buffer.pop(sig, None)
+                    with self._withdraw_counter_lock:
+                        self.withdraw_buffer_expired += 1
+                    continue
+                self._pending_withdraw_buffer.pop(sig, None)
+
+            clean_creator = str(creator).strip() if creator is not None else ""
+            missing_creator_msg = None
+            with self._withdraw_counter_lock:
+                if self.withdraw_unmatched > 0:
+                    self.withdraw_unmatched -= 1
+                prev_unmatched = self.withdraw_unmatched_reasons.get(
+                    "pool_not_in_admitted_observations", 0
+                )
+                if prev_unmatched > 1:
+                    self.withdraw_unmatched_reasons["pool_not_in_admitted_observations"] = (
+                        prev_unmatched - 1
+                    )
+                elif prev_unmatched == 1:
+                    self.withdraw_unmatched_reasons.pop("pool_not_in_admitted_observations", None)
+
+                if not clean_creator:
+                    self.withdraw_unmatched += 1
+                    self.withdraw_unmatched_reasons["missing_pool_creator"] = (
+                        self.withdraw_unmatched_reasons.get("missing_pool_creator", 0) + 1
+                    )
+                    self.last_withdraw_outcome = {
+                        "status": "UNMATCHED",
+                        "reason": "missing_pool_creator",
+                        "observation_id": oid,
+                        "pool": pool,
+                        "signature": sig,
+                    }
+                    missing_creator_msg = (
+                        f"Withdraw {sig} matched obs #{oid} (pool={pool}) via deferred buffer "
+                        "but pool_creator is missing in both observations and discoveries"
+                    )
+                else:
+                    self.withdraw_matched += 1
+                    self.withdraw_buffer_matched += 1
+
+            if missing_creator_msg is not None:
+                self.discovery_probe.log_error("WITHDRAW_UNMATCHED", missing_creator_msg)
+                continue
+
+            rec = self.record_drain_artifact(
+                oid=oid,
+                pool=pool,
+                creator=clean_creator,
+                sig=sig,
+                tx_resp=entry["tx_resp"],
+            )
+            if rec is not None:
+                recorded.append(rec)
+        return recorded
+
     def process_live_withdraw_event(
         self,
         signature: str,
@@ -1631,6 +1969,7 @@ class Cohort4Collector:
         pool: str | None = None,
         creator: str | None = None,
         sleep_func=None,
+        now_t: float | None = None,
     ) -> dict | None:
         """Process live WebSocket Withdraw event under single-use authorization guard.
 
@@ -1641,14 +1980,20 @@ class Cohort4Collector:
         3. fetch_transaction(sig)                  -> called strictly after permit;
            if getTransaction returns null/None (not RPC error), retries up to 2 times
            with pauses of 1s and 2s, tracking withdraw_fetch_retried and withdraw_fetch_recovered.
-        4. Match admitted observation & resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator)
+        4. Match admitted observation via combined static accountKeys + loadedAddresses
+           and resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator);
+           on unmatched CPMM Withdraw, briefly buffer cached tx_resp for post-commit race recovery
         5. If creator is missing -> mark UNMATCHED with reason='missing_pool_creator' (do not crash)
         6. Otherwise parse Criterion B -> save to DB & CSV
         """
-        if not signature or signature in self.processed_withdraw_signatures:
+        event_received_at = float(now_t) if now_t is not None else float(self._now_func())
+        if not signature:
             return None
-        self.processed_withdraw_signatures.add(signature)
-        self.withdraw_received += 1
+        with self._withdraw_counter_lock:
+            if signature in self.processed_withdraw_signatures:
+                return None
+            self.processed_withdraw_signatures.add(signature)
+            self.withdraw_received += 1
 
         # Step 1: Record live event
         self.record_live_event(signature)
@@ -1659,10 +2004,12 @@ class Cohort4Collector:
         # Step 3: Fetch transaction strictly after permit (up to 2 retries at 1s, 2s for null/None only)
         tx_resp = self.fetch_transaction(signature)
         if self._is_null_get_transaction_response(tx_resp):
-            self.withdraw_fetch_retried += 1
+            with self._withdraw_counter_lock:
+                self.withdraw_fetch_retried += 1
             sleep_fn = sleep_func if sleep_func is not None else self._withdraw_retry_sleep
             for delay_s in (1.0, 2.0):
-                self.withdraw_retry_sleep_seconds += float(delay_s)
+                with self._withdraw_counter_lock:
+                    self.withdraw_retry_sleep_seconds += float(delay_s)
                 sleep_fn(delay_s)
                 tx_resp = self.fetch_transaction(signature)
                 if not self._is_null_get_transaction_response(tx_resp):
@@ -1673,39 +2020,42 @@ class Cohort4Collector:
                 and ("result" not in tx_resp or tx_resp.get("result") is not None)
                 and bool(tx_resp)
             ):
-                self.withdraw_fetch_recovered += 1
+                with self._withdraw_counter_lock:
+                    self.withdraw_fetch_recovered += 1
 
         if not tx_resp or not isinstance(tx_resp, dict):
-            self.withdraw_fetch_failed += 1
-            self.last_withdraw_outcome = {
-                "status": "FETCH_FAILED",
-                "reason": "http_or_network_failure",
-                "signature": signature,
-            }
+            with self._withdraw_counter_lock:
+                self.withdraw_fetch_failed += 1
+                self.last_withdraw_outcome = {
+                    "status": "FETCH_FAILED",
+                    "reason": "http_or_network_failure",
+                    "signature": signature,
+                }
             return None
         if tx_resp.get("error") is not None:
-            self.withdraw_fetch_failed += 1
-            self.last_withdraw_outcome = {
-                "status": "FETCH_FAILED",
-                "reason": "rpc_error",
-                "signature": signature,
-            }
+            with self._withdraw_counter_lock:
+                self.withdraw_fetch_failed += 1
+                self.last_withdraw_outcome = {
+                    "status": "FETCH_FAILED",
+                    "reason": "rpc_error",
+                    "signature": signature,
+                }
             return None
         if "result" in tx_resp and tx_resp.get("result") is None:
-            self.withdraw_fetch_failed += 1
-            self.last_withdraw_outcome = {
-                "status": "FETCH_FAILED",
-                "reason": "rpc_result_null",
-                "signature": signature,
-            }
+            with self._withdraw_counter_lock:
+                self.withdraw_fetch_failed += 1
+                self.last_withdraw_outcome = {
+                    "status": "FETCH_FAILED",
+                    "reason": "rpc_result_null",
+                    "signature": signature,
+                }
             return None
 
-        self.withdraw_fetched += 1
+        with self._withdraw_counter_lock:
+            self.withdraw_fetched += 1
 
         # Step 4: Match to admitted post-baseline observation and resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator)
         if oid is None or pool is None or creator is None or not str(creator).strip():
-            start_ts = self.start_utc.timestamp()
-            end_ts = self.end_utc.timestamp()
             conn = db.connect(self.db_path)
             try:
                 if oid is not None and pool is not None:
@@ -1725,58 +2075,49 @@ class Cohort4Collector:
                     if row is not None and not (creator and str(creator).strip()):
                         creator = row["pool_creator"]
                 else:
-                    obs_rows = conn.execute(
-                        "SELECT o.id, o.pool, "
-                        "COALESCE("
-                        "    NULLIF(TRIM(o.pool_creator), ''), "
-                        "    NULLIF(TRIM(d.pool_creator), ''), "
-                        "    (SELECT NULLIF(TRIM(d2.pool_creator), '') FROM discoveries d2 WHERE d2.pool = o.pool AND NULLIF(TRIM(d2.pool_creator), '') IS NOT NULL LIMIT 1), "
-                        "    (SELECT NULLIF(TRIM(f.pool_creator), '') FROM fee_account_events f WHERE f.pool_address = o.pool AND NULLIF(TRIM(f.pool_creator), '') IS NOT NULL LIMIT 1)"
-                        ") AS pool_creator "
-                        "FROM observations o "
-                        "LEFT JOIN discoveries d ON d.id = o.discovery_id "
-                        "WHERE o.cohort_label = 'cohort_4_live_websocket' "
-                        "AND o.started_at >= ? AND o.started_at <= ? "
-                        "AND COALESCE(o.failed_start, 0) = 0 "
-                        "AND NOT EXISTS ("
-                        "    SELECT 1 FROM label_results lr "
-                        "    WHERE lr.observation_id = o.id AND lr.label = 'EARLY_RUG' AND lr.outcome = 'POSITIVE'"
-                        ")",
-                        (start_ts, end_ts),
-                    ).fetchall()
+                    obs_rows = self._fetch_eligible_observations(conn)
 
                     res = tx_resp.get("result") or tx_resp
                     if not isinstance(res, dict):
-                        self.withdraw_unmatched += 1
-                        self.withdraw_unmatched_reasons["invalid_tx_result"] = (
-                            self.withdraw_unmatched_reasons.get("invalid_tx_result", 0) + 1
-                        )
-                        self.last_withdraw_outcome = {
-                            "status": "UNMATCHED",
-                            "reason": "invalid_tx_result",
-                            "signature": signature,
-                        }
+                        with self._withdraw_counter_lock:
+                            self.withdraw_unmatched += 1
+                            self.withdraw_unmatched_reasons["invalid_tx_result"] = (
+                                self.withdraw_unmatched_reasons.get("invalid_tx_result", 0) + 1
+                            )
+                            self.last_withdraw_outcome = {
+                                "status": "UNMATCHED",
+                                "reason": "invalid_tx_result",
+                                "signature": signature,
+                            }
                         return None
-                    tx = res.get("transaction") or {}
-                    msg = tx.get("message") or {}
-                    raw_keys = msg.get("accountKeys") or []
-                    account_keys = [k.get("pubkey") if isinstance(k, dict) else str(k) for k in raw_keys]
+
+                    account_keys = _extract_all_account_keys(res)
+                    account_key_set = set(account_keys)
 
                     matched = None
                     for obs in obs_rows:
-                        if obs["pool"] in account_keys:
+                        if obs["pool"] in account_key_set:
                             matched = obs
                             break
                     if not matched:
-                        self.withdraw_unmatched += 1
-                        self.withdraw_unmatched_reasons["pool_not_in_admitted_observations"] = (
-                            self.withdraw_unmatched_reasons.get("pool_not_in_admitted_observations", 0) + 1
+                        with self._withdraw_counter_lock:
+                            self.withdraw_unmatched += 1
+                            self.withdraw_unmatched_reasons["pool_not_in_admitted_observations"] = (
+                                self.withdraw_unmatched_reasons.get("pool_not_in_admitted_observations", 0) + 1
+                            )
+                            self.last_withdraw_outcome = {
+                                "status": "UNMATCHED",
+                                "reason": "pool_not_in_admitted_observations",
+                                "signature": signature,
+                            }
+                        enqueue_t = float(now_t) if now_t is not None else float(self._now_func())
+                        self._enqueue_pending_withdraw(
+                            signature=signature,
+                            tx_resp=tx_resp,
+                            account_keys=account_keys,
+                            received_at=event_received_at,
+                            enqueued_at=enqueue_t,
                         )
-                        self.last_withdraw_outcome = {
-                            "status": "UNMATCHED",
-                            "reason": "pool_not_in_admitted_observations",
-                            "signature": signature,
-                        }
                         return None
                     oid = matched["id"]
                     pool = matched["pool"]
@@ -1794,24 +2135,26 @@ class Cohort4Collector:
 
         clean_creator = str(creator).strip() if creator is not None else ""
         if not clean_creator:
-            self.withdraw_unmatched += 1
-            self.withdraw_unmatched_reasons["missing_pool_creator"] = (
-                self.withdraw_unmatched_reasons.get("missing_pool_creator", 0) + 1
-            )
-            self.last_withdraw_outcome = {
-                "status": "UNMATCHED",
-                "reason": "missing_pool_creator",
-                "observation_id": oid,
-                "pool": pool,
-                "signature": signature,
-            }
+            with self._withdraw_counter_lock:
+                self.withdraw_unmatched += 1
+                self.withdraw_unmatched_reasons["missing_pool_creator"] = (
+                    self.withdraw_unmatched_reasons.get("missing_pool_creator", 0) + 1
+                )
+                self.last_withdraw_outcome = {
+                    "status": "UNMATCHED",
+                    "reason": "missing_pool_creator",
+                    "observation_id": oid,
+                    "pool": pool,
+                    "signature": signature,
+                }
             self.discovery_probe.log_error(
                 "WITHDRAW_UNMATCHED",
                 f"Withdraw {signature} matched obs #{oid} (pool={pool}) but pool_creator is missing in both observations and discoveries",
             )
             return None
 
-        self.withdraw_matched += 1
+        with self._withdraw_counter_lock:
+            self.withdraw_matched += 1
 
         # Step 5: Parse and save drain artifact to SQLite and CSV
         return self.record_drain_artifact(
@@ -1973,6 +2316,7 @@ class Cohort4Collector:
                     "AND (pool_creator IS NULL OR TRIM(pool_creator) = '')"
                 )
                 conn.commit()
+                self.flush_pending_withdraw_buffer(now_t=now_t)
 
                 start_ts = self.start_utc.timestamp()
                 end_ts = self.end_utc.timestamp()
@@ -2037,6 +2381,7 @@ class Cohort4Collector:
                                 "AND (pool_creator IS NULL OR TRIM(pool_creator) = '')"
                             )
                             conn.commit()
+                            self.flush_pending_withdraw_buffer(now_t=now_t)
                         except Exception as e:
                             print(f"[COHORT 4 ERROR] Admission failed: {e}")
 
@@ -2077,6 +2422,7 @@ class Cohort4Collector:
                             )
                         except Exception as lp_sync_err:
                             print(f"[COHORT 4 LP TRACKER WARNING] sync_admitted_pools failed: {lp_sync_err}")
+                    self.flush_pending_withdraw_buffer(now_t=now_t)
                 except Exception as e:
                     print(f"[COHORT 4 ERROR] Observation step failed: {e}")
 

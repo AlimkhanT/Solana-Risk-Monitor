@@ -5214,3 +5214,795 @@ def test_stale_pending_watch_queue_from_prior_cohort_excluded_in_next_cohort(tmp
     assert len(stale_disc) == 0
     conn.close()
 
+
+
+def _build_v0_alt_withdraw_tx_fixture(
+    *,
+    pool: str,
+    creator: str,
+    mint: str,
+    lp_mint: str,
+    slot: int,
+    block_time: int,
+    creator_lp_pre: int,
+    creator_lp_post: int,
+    wsol_delta: int,
+    target_delta: int,
+    put_pool_in_loaded_addresses: bool = True,
+) -> dict:
+    """Build a sanitized v0 getTransaction fixture with 8 static accountKeys."""
+    from risk_monitor.pool import WSOL_MINT
+    from scripts.discovery_probe import RAYDIUM_CPMM_PROGRAM_ID
+
+    cpmm_authority = "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL"
+    wsol_vault_pre = max(1_000_000, abs(wsol_delta) + 20_000)
+    wsol_vault_post = wsol_vault_pre + wsol_delta
+    target_vault_pre = max(
+        1_000_000,
+        abs(target_delta) + 1_000,
+        ((creator_lp_pre ** 2) // max(1, wsol_vault_pre)) + max(1_000, abs(target_delta) // 100),
+    )
+    target_vault_post = target_vault_pre + target_delta
+
+    # Strictly 8 static accountKeys WITHOUT the pool address (models v0 ALT #534).
+    static_keys = [
+        creator,
+        "CreatorWsolAta11111111111111111111111111111",
+        "CreatorLpAta1111111111111111111111111111111",
+        "CreatorTargetAta111111111111111111111111111",
+        "PoolWsolVault111111111111111111111111111111",
+        "PoolTargetVault1111111111111111111111111111",
+        mint,
+        "ComputeBudget111111111111111111111111111111",
+    ]
+    assert len(static_keys) == 8
+    assert pool not in static_keys
+
+    loaded_addresses = (
+        {
+            "writable": [pool, lp_mint],
+            "readonly": [RAYDIUM_CPMM_PROGRAM_ID, WSOL_MINT, cpmm_authority],
+        }
+        if put_pool_in_loaded_addresses
+        else {"writable": [], "readonly": []}
+    )
+
+    return {
+        "jsonrpc": "2.0",
+        "result": {
+            "version": 0,
+            "slot": slot,
+            "blockTime": block_time,
+            "transaction": {
+                "signatures": ["MockSigPlaceholder"],
+                "message": {
+                    "accountKeys": static_keys,
+                    "instructions": [],
+                    "addressTableLookups": [
+                        {
+                            "accountKey": "ALT1111111111111111111111111111111111111111",
+                            "writableIndexes": [0, 1],
+                            "readonlyIndexes": [2, 3, 4],
+                        }
+                    ]
+                    if put_pool_in_loaded_addresses
+                    else [],
+                },
+            },
+            "meta": {
+                "err": None,
+                "logMessages": [
+                    f"Program {RAYDIUM_CPMM_PROGRAM_ID} invoke [1]",
+                    "Program log: Instruction: Withdraw",
+                    f"Program {RAYDIUM_CPMM_PROGRAM_ID} success",
+                ],
+                "preTokenBalances": [
+                    {
+                        "accountIndex": 2,
+                        "mint": lp_mint,
+                        "owner": creator,
+                        "uiTokenAmount": {"amount": str(creator_lp_pre), "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 3,
+                        "mint": mint,
+                        "owner": creator,
+                        "uiTokenAmount": {"amount": "0", "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 4,
+                        "mint": WSOL_MINT,
+                        "owner": cpmm_authority,
+                        "uiTokenAmount": {"amount": str(wsol_vault_pre), "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 5,
+                        "mint": mint,
+                        "owner": cpmm_authority,
+                        "uiTokenAmount": {"amount": str(target_vault_pre), "decimals": 9},
+                    },
+                ],
+                "postTokenBalances": [
+                    {
+                        "accountIndex": 2,
+                        "mint": lp_mint,
+                        "owner": creator,
+                        "uiTokenAmount": {"amount": str(creator_lp_post), "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 3,
+                        "mint": mint,
+                        "owner": creator,
+                        "uiTokenAmount": {"amount": str(abs(target_delta)), "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 4,
+                        "mint": WSOL_MINT,
+                        "owner": cpmm_authority,
+                        "uiTokenAmount": {"amount": str(wsol_vault_post), "decimals": 9},
+                    },
+                    {
+                        "accountIndex": 5,
+                        "mint": mint,
+                        "owner": cpmm_authority,
+                        "uiTokenAmount": {"amount": str(target_vault_post), "decimals": 9},
+                    },
+                ],
+                "loadedAddresses": loaded_addresses,
+            },
+        },
+        "id": 1,
+    }
+
+
+def test_v0_alt_withdraw_matched_via_loaded_addresses_fixture_534(tmp_path: Path):
+    """Amendment 20(a): Match v0 ALT Withdraw transactions whose pool key is only in meta.loadedAddresses (#534)."""
+    pool_534 = "H51P5bWKpYgjQMAkULE6LxHiALQuKR13jVt7rRjABzuw"
+    creator_534 = "6y1kFXyEeC4DaMfkmTkju4uYCi6nVVvcLAJRuiZkpZKy"
+    lp_mint_534 = "GpM4VMx7hdpmcWrUmNhpyCZbHp7pfcYsm7amYQcS8Hnm"
+    mint_534 = "TargetMint534111111111111111111111111111111"
+    sig_534 = "4JyWatyQcu1r5AfBKY5YA5vhK8EVFAyUFSXRtunhkqemMeQ9XiKyTPWbT4vjxZpB6P25GyBu8RgHotxRaShaXKTZ"
+
+    db_file = tmp_path / "test_534_v0_alt.sqlite3"
+    _init_test_db(db_file)
+    conn = db.connect(db_file)
+    conn.execute(
+        "INSERT INTO discoveries(id, mint, pool, detected_at, source, pool_creator) VALUES (534, ?, ?, ?, 'live_websocket', ?)",
+        (mint_534, pool_534, 1794797230.0, creator_534),
+    )
+    conn.execute(
+        "INSERT INTO observations(id, discovery_id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (534, 534, ?, ?, ?, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+        (mint_534, pool_534, 1794797291.299484, creator_534),
+    )
+    conn.commit()
+    conn.close()
+
+    audit_dir = tmp_path / "tx_audit" / "cohort14"
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary.json",
+        audit_cohort4_dir=audit_dir,
+        drain_csv_path=tmp_path / "drain.csv",
+        discovery_output_dir=tmp_path / "discovery",
+    )
+
+    tx_534 = _build_v0_alt_withdraw_tx_fixture(
+        pool=pool_534,
+        creator=creator_534,
+        mint=mint_534,
+        lp_mint=lp_mint_534,
+        slot=469978307,
+        block_time=1794799185,
+        creator_lp_pre=346410161413,
+        creator_lp_post=0,
+        wsol_delta=-130765366,
+        target_delta=-5000000000,
+        put_pool_in_loaded_addresses=True,
+    )
+    collector.fetch_transaction = lambda s: tx_534
+
+    record = collector.process_live_withdraw_event(sig_534)
+    assert record is not None
+    assert record["observation_id"] == 534
+    assert record["pool"] == pool_534
+    assert record["criterion_b_passed"] == 1
+    assert record["creator_lp_pre"] == 346410161413
+    assert record["creator_lp_post"] == 0
+    assert record["wsol_delta"] == -130765366
+    assert collector.withdraw_matched == 1
+    assert collector.withdraw_unmatched == 0
+    assert (audit_dir / "pool_534" / f"withdraw_{sig_534}.json").exists()
+
+    conn = db.connect(db_file)
+    dv_row = conn.execute(
+        "SELECT observation_id, signature, criterion_b_passed FROM cohort4_drain_verifications WHERE observation_id = 534"
+    ).fetchone()
+    conn.close()
+    assert dv_row is not None
+    assert dv_row["signature"] == sig_534
+    assert dv_row["criterion_b_passed"] == 1
+
+    # Negative control: same 8 static accountKeys with empty loadedAddresses must stay UNMATCHED
+    db_neg = tmp_path / "test_534_neg.sqlite3"
+    _init_test_db(db_neg)
+    conn = db.connect(db_neg)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (534, ?, ?, ?, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+        (mint_534, pool_534, 1794797291.299484, creator_534),
+    )
+    conn.commit()
+    conn.close()
+
+    collector_neg = Cohort4Collector(
+        db_path=db_neg,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary_neg.json",
+        audit_cohort4_dir=tmp_path / "audit_neg",
+        drain_csv_path=tmp_path / "drain_neg.csv",
+        discovery_output_dir=tmp_path / "discovery_neg",
+    )
+    tx_no_loaded = _build_v0_alt_withdraw_tx_fixture(
+        pool=pool_534,
+        creator=creator_534,
+        mint=mint_534,
+        lp_mint=lp_mint_534,
+        slot=469978307,
+        block_time=1794799185,
+        creator_lp_pre=346410161413,
+        creator_lp_post=0,
+        wsol_delta=-130765366,
+        target_delta=-5000000000,
+        put_pool_in_loaded_addresses=False,
+    )
+    collector_neg.fetch_transaction = lambda s: tx_no_loaded
+
+    res_neg = collector_neg.process_live_withdraw_event(sig_534)
+    assert res_neg is None
+    assert collector_neg.withdraw_matched == 0
+    assert collector_neg.withdraw_unmatched == 1
+    assert collector_neg.withdraw_unmatched_reasons["pool_not_in_admitted_observations"] == 1
+
+
+def test_deferred_withdraw_buffer_recovers_pre_commit_race_517_and_283(tmp_path: Path):
+    """Amendment 20(b): Deferred match buffer recovers #517 (-0.615s) and #283 (+4.95s) races with 1 RPC permit."""
+    # --- Sub-case A: #517 (-0.615s pre-observations commit after window_close) ---
+    pool_517 = "CNJNTfZ7ghTnPhEmV4FAugh7sa3StJ1j9Nq8pki7DYi8"
+    creator_517 = "Baz1C9ByMYjrpgB9j5RZUDatoQbJzetk27Kkhn4t5PVx"
+    lp_mint_517 = "3jWzn94CiyaVfdXSTRcnn9E2Fe9A1xDzkk61MMRpRuKx"
+    mint_517 = "TargetMint517111111111111111111111111111111"
+    sig_517_w2 = "4exQyR393UTypfVq2voGKxhnsepBc6uQCzT5SWvB7f2iUPRU8WtsykSTBWWMkq4g1aCnaM2FfiU6GnNBm9fEYc44"
+
+    db_517 = tmp_path / "test_517_race.sqlite3"
+    _init_test_db(db_517)
+    conn = db.connect(db_517)
+    conn.execute(
+        "INSERT INTO discoveries(id, mint, pool, detected_at, source, pool_creator) VALUES (517, ?, ?, ?, 'live_websocket', ?)",
+        (mint_517, pool_517, 1794774590.0, creator_517),
+    )
+    conn.execute(
+        "INSERT INTO admissions(discovery_id, decision, reason, window_start, sampling_version) "
+        "VALUES (517, 'ADMITTED', 'selected', 1794774600, 'v1')",
+    )
+    conn.commit()
+    conn.close()
+
+    sim_clock = [1794774671.589]  # -0.615s before started_at=1794774672.203720, after window_close=1794774660
+    collector_517 = Cohort4Collector(
+        db_path=db_517,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary_517.json",
+        audit_cohort4_dir=tmp_path / "audit_517",
+        drain_csv_path=tmp_path / "drain_517.csv",
+        discovery_output_dir=tmp_path / "disc_517",
+        pending_withdraw_ttl_seconds=30.0,
+        now_func=lambda: sim_clock[0],
+    )
+    tx_517 = _build_v0_alt_withdraw_tx_fixture(
+        pool=pool_517,
+        creator=creator_517,
+        mint=mint_517,
+        lp_mint=lp_mint_517,
+        slot=469925000,
+        block_time=1794774671,
+        creator_lp_pre=212132034306,
+        creator_lp_post=0,
+        wsol_delta=-101335325,
+        target_delta=-9000000000,
+        put_pool_in_loaded_addresses=True,
+    )
+    fetch_calls_517 = []
+
+    def mock_fetch_517(sig: str):
+        fetch_calls_517.append(sig)
+        return tx_517
+
+    collector_517.fetch_transaction = mock_fetch_517
+
+    # Deliver Withdraw #2 BEFORE observations commit
+    assert collector_517.process_live_withdraw_event(sig_517_w2) is None
+    assert len(fetch_calls_517) == 1
+    assert collector_517.rpc_backfill_events_count == 0
+    assert collector_517.withdraw_buffer_enqueued == 1
+    assert collector_517.withdraw_unmatched == 1
+    assert collector_517.withdraw_matched == 0
+
+    # Observation commits 1.5s later
+    sim_clock[0] = 1794774673.1
+    conn = db.connect(db_517)
+    conn.execute(
+        "INSERT INTO observations(id, discovery_id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (517, 517, ?, ?, 1794774672.203720, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+        (mint_517, pool_517, creator_517),
+    )
+    conn.commit()
+    conn.close()
+
+    flushed_517 = collector_517.flush_pending_withdraw_buffer()
+    assert len(flushed_517) == 1
+    assert flushed_517[0]["observation_id"] == 517
+    assert flushed_517[0]["criterion_b_passed"] == 1
+    assert len(fetch_calls_517) == 1  # Strictly zero extra getTransaction calls
+    assert collector_517.rpc_backfill_events_count == 0
+    assert collector_517.withdraw_matched == 1
+    assert collector_517.withdraw_unmatched == 0
+    assert collector_517.withdraw_buffer_matched == 1
+    assert collector_517.withdraw_db_recorded == 1
+    assert len(collector_517._pending_withdraw_buffer) == 0
+
+    # --- Sub-case B: #283 (+4.95s uncommitted cohort_label = NULL) ---
+    pool_283 = "5vGQtQz4qM6TG9x3YpspHXukU5hqihZgpstqqLL9TMHb"
+    creator_283 = "Creator2831111111111111111111111111111111111"
+    lp_mint_283 = "i2aKDoqo8HVwSsHiN3LF8KnCqQKBB6ad57r9HpXNYoz"
+    mint_283 = "TargetMint283111111111111111111111111111111"
+    sig_283 = "BmtLkJ3vRRtpESbYUFgE4aX4Ezjh81cxR6J2MgWjbeZCz6dy3bbB7wDXPPz2CVCt4wkP3xjihoy7SsHaL8GUcUs"
+
+    db_283 = tmp_path / "test_283_race.sqlite3"
+    _init_test_db(db_283)
+    conn = db.connect(db_283)
+    conn.execute(
+        "INSERT INTO discoveries(id, mint, pool, detected_at, source, pool_creator) VALUES (283, ?, ?, ?, 'live_websocket', ?)",
+        (mint_283, pool_283, 1794180770.0, creator_283),
+    )
+    conn.execute(
+        "INSERT INTO admissions(discovery_id, decision, reason, window_start, sampling_version) "
+        "VALUES (283, 'ADMITTED', 'selected', 1794180780, 'v1')",
+    )
+    conn.execute(
+        "INSERT INTO observations(id, discovery_id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (283, 283, ?, ?, 1794180849.753421, 3600, 60, '1000000', ?, NULL, 0)",
+        (mint_283, pool_283, creator_283),
+    )
+    conn.commit()
+    conn.close()
+
+    sim_clock_283 = [1794180854.70754]
+    collector_283 = Cohort4Collector(
+        db_path=db_283,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-08T18:10:00Z",
+        end_utc="2026-11-09T04:00:00Z",
+        session_summary_path=tmp_path / "summary_283.json",
+        audit_cohort4_dir=tmp_path / "audit_283",
+        drain_csv_path=tmp_path / "drain_283.csv",
+        discovery_output_dir=tmp_path / "disc_283",
+        pending_withdraw_ttl_seconds=30.0,
+        now_func=lambda: sim_clock_283[0],
+    )
+    tx_283 = _build_v0_alt_withdraw_tx_fixture(
+        pool=pool_283,
+        creator=creator_283,
+        mint=mint_283,
+        lp_mint=lp_mint_283,
+        slot=467500000,
+        block_time=1794180854,
+        creator_lp_pre=100000000000,
+        creator_lp_post=0,
+        wsol_delta=-301671062,
+        target_delta=-7000000000,
+        put_pool_in_loaded_addresses=True,
+    )
+    fetch_calls_283 = []
+    collector_283.fetch_transaction = lambda s: (fetch_calls_283.append(s) or tx_283)
+
+    assert collector_283.process_live_withdraw_event(sig_283) is None
+    assert len(fetch_calls_283) == 1
+    assert collector_283.withdraw_buffer_enqueued == 1
+
+    # Step 2 commits cohort_label at +10.6s later (well within 30s TTL)
+    sim_clock_283[0] = 1794180865.311
+    conn = db.connect(db_283)
+    conn.execute("UPDATE observations SET cohort_label = 'cohort_4_live_websocket' WHERE id = 283")
+    conn.commit()
+    conn.close()
+
+    flushed_283 = collector_283.flush_pending_withdraw_buffer()
+    assert len(flushed_283) == 1
+    assert flushed_283[0]["observation_id"] == 283
+    assert flushed_283[0]["criterion_b_passed"] == 1
+    assert len(fetch_calls_283) == 1
+    assert collector_283.withdraw_matched == 1
+    assert collector_283.withdraw_unmatched == 0
+
+    # --- Sub-case C1: Negative control — TTL expired -> expires without match ---
+    db_ttl = tmp_path / "test_neg_ttl.sqlite3"
+    _init_test_db(db_ttl)
+    sim_ttl = [1794774671.589]
+    collector_ttl = Cohort4Collector(
+        db_path=db_ttl,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary_ttl.json",
+        audit_cohort4_dir=tmp_path / "audit_ttl",
+        drain_csv_path=tmp_path / "drain_ttl.csv",
+        discovery_output_dir=tmp_path / "disc_ttl",
+        pending_withdraw_ttl_seconds=30.0,
+        now_func=lambda: sim_ttl[0],
+    )
+    collector_ttl.fetch_transaction = lambda s: tx_517
+    assert collector_ttl.process_live_withdraw_event("SigTtlExpired111111111111111111111111111111111111111") is None
+    assert collector_ttl.withdraw_buffer_enqueued == 1
+
+    sim_ttl[0] += 31.0  # > 30s TTL
+    conn = db.connect(db_ttl)
+    conn.execute(
+        "INSERT INTO discoveries(id, mint, pool, detected_at, source, pool_creator) VALUES (517, ?, ?, ?, 'live_websocket', ?)",
+        (mint_517, pool_517, 1794774590.0, creator_517),
+    )
+    conn.execute(
+        "INSERT INTO admissions(discovery_id, decision, reason, window_start, sampling_version) "
+        "VALUES (517, 'ADMITTED', 'selected', 1794774600, 'v1')",
+    )
+    conn.execute(
+        "INSERT INTO observations(id, discovery_id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (517, 517, ?, ?, 1794774672.203720, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+        (mint_517, pool_517, creator_517),
+    )
+    conn.commit()
+    conn.close()
+
+    assert collector_ttl.flush_pending_withdraw_buffer() == []
+    assert collector_ttl.withdraw_buffer_expired == 1
+    assert collector_ttl.withdraw_matched == 0
+    assert collector_ttl.withdraw_unmatched == 1
+    assert len(collector_ttl._pending_withdraw_buffer) == 0
+
+    # --- Sub-case C2: Negative control — Option 4B (failed_start=1 / EARLY_RUG=POSITIVE) ---
+    db_opt4b = tmp_path / "test_neg_opt4b.sqlite3"
+    _init_test_db(db_opt4b)
+    sim_opt4b = [1794774671.589]
+    collector_opt4b = Cohort4Collector(
+        db_path=db_opt4b,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary_opt4b.json",
+        audit_cohort4_dir=tmp_path / "audit_opt4b",
+        drain_csv_path=tmp_path / "drain_opt4b.csv",
+        discovery_output_dir=tmp_path / "disc_opt4b",
+        pending_withdraw_ttl_seconds=30.0,
+        now_func=lambda: sim_opt4b[0],
+    )
+    collector_opt4b.fetch_transaction = lambda s: tx_517 if "517" in s else tx_534_ref
+    tx_534_ref = _build_v0_alt_withdraw_tx_fixture(
+        pool="H51P5bWKpYgjQMAkULE6LxHiALQuKR13jVt7rRjABzuw",
+        creator="6y1kFXyEeC4DaMfkmTkju4uYCi6nVVvcLAJRuiZkpZKy",
+        mint="TargetMint534111111111111111111111111111111",
+        lp_mint="GpM4VMx7hdpmcWrUmNhpyCZbHp7pfcYsm7amYQcS8Hnm",
+        slot=469978307,
+        block_time=1794799185,
+        creator_lp_pre=346410161413,
+        creator_lp_post=0,
+        wsol_delta=-130765366,
+        target_delta=-5000000000,
+        put_pool_in_loaded_addresses=True,
+    )
+    assert collector_opt4b.process_live_withdraw_event("SigOpt4b517FailedStart1111111111111111111111111") is None
+    assert collector_opt4b.process_live_withdraw_event("SigOpt4b534EarlyRug1111111111111111111111111111") is None
+
+    conn = db.connect(db_opt4b)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (517, ?, ?, 1794774672.203720, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 1)",
+        (mint_517, pool_517, creator_517),
+    )
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (534, 'TargetMint534111111111111111111111111111111', 'H51P5bWKpYgjQMAkULE6LxHiALQuKR13jVt7rRjABzuw', 1794797291.299484, 3600, 60, '1000000', '6y1kFXyEeC4DaMfkmTkju4uYCi6nVVvcLAJRuiZkpZKy', 'cohort_4_live_websocket', 0)",
+    )
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (534, 'EARLY_RUG', 'labels_v2', 'POSITIVE')"
+    )
+    conn.commit()
+    conn.close()
+
+    sim_opt4b[0] = 1794774675.0
+    assert collector_opt4b.flush_pending_withdraw_buffer() == []
+    assert collector_opt4b.withdraw_matched == 0
+
+    # --- Sub-case C3: Negative control — pre-window-close (#517 Withdraw #1 at 20:30:51Z < 20:31:00Z) ---
+    db_pre = tmp_path / "test_neg_pre_window.sqlite3"
+    _init_test_db(db_pre)
+    sim_pre = [1794774651.5]
+    collector_pre = Cohort4Collector(
+        db_path=db_pre,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary_pre.json",
+        audit_cohort4_dir=tmp_path / "audit_pre",
+        drain_csv_path=tmp_path / "drain_pre.csv",
+        discovery_output_dir=tmp_path / "disc_pre",
+        pending_withdraw_ttl_seconds=30.0,
+        now_func=lambda: sim_pre[0],
+    )
+    tx_517_pre = _build_v0_alt_withdraw_tx_fixture(
+        pool=pool_517,
+        creator=creator_517,
+        mint=mint_517,
+        lp_mint=lp_mint_517,
+        slot=469924950,
+        block_time=1794774651,  # 20:30:51Z BEFORE window_close 20:31:00Z (1794774660)
+        creator_lp_pre=100000000000,
+        creator_lp_post=90000000000,
+        wsol_delta=-10000000,
+        target_delta=-100000000,
+        put_pool_in_loaded_addresses=True,
+    )
+    collector_pre.fetch_transaction = lambda s: tx_517_pre
+    assert collector_pre.process_live_withdraw_event("51dAxjswPreWindowCloseWithdraw11111111111111111111") is None
+
+    conn = db.connect(db_pre)
+    conn.execute(
+        "INSERT INTO discoveries(id, mint, pool, detected_at, source, pool_creator) VALUES (517, ?, ?, ?, 'live_websocket', ?)",
+        (mint_517, pool_517, 1794774590.0, creator_517),
+    )
+    conn.execute(
+        "INSERT INTO admissions(discovery_id, decision, reason, window_start, sampling_version) "
+        "VALUES (517, 'ADMITTED', 'selected', 1794774600, 'v1')",
+    )
+    conn.execute(
+        "INSERT INTO observations(id, discovery_id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (517, 517, ?, ?, 1794774672.203720, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+        (mint_517, pool_517, creator_517),
+    )
+    conn.commit()
+    conn.close()
+
+    sim_pre[0] = 1794774673.0  # Still within 30s TTL, but event occurred before window_close
+    assert collector_pre.flush_pending_withdraw_buffer() == []
+    assert collector_pre.withdraw_matched == 0
+
+    # --- Sub-case C4: Negative control — observation started_at outside [start_utc, end_utc] window ---
+    db_oow = tmp_path / "test_neg_out_of_window.sqlite3"
+    _init_test_db(db_oow)
+    out_of_window_ts = parse_iso_utc("2026-11-16T08:15:00Z").timestamp()
+    sim_oow = [out_of_window_ts + 2.0]
+    collector_oow = Cohort4Collector(
+        db_path=db_oow,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=tmp_path / "summary_oow.json",
+        audit_cohort4_dir=tmp_path / "audit_oow",
+        drain_csv_path=tmp_path / "drain_oow.csv",
+        discovery_output_dir=tmp_path / "disc_oow",
+        pending_withdraw_ttl_seconds=30.0,
+        now_func=lambda: sim_oow[0],
+    )
+    tx_oow = _build_v0_alt_withdraw_tx_fixture(
+        pool=pool_517,
+        creator=creator_517,
+        mint=mint_517,
+        lp_mint=lp_mint_517,
+        slot=470010000,
+        block_time=int(out_of_window_ts) + 2,
+        creator_lp_pre=212132034306,
+        creator_lp_post=0,
+        wsol_delta=-101335325,
+        target_delta=-444000000000000000,
+        put_pool_in_loaded_addresses=True,
+    )
+    collector_oow.fetch_transaction = lambda s: tx_oow
+    assert collector_oow.process_live_withdraw_event("SigOutOfWindow11111111111111111111111111111111111") is None
+    conn = db.connect(db_oow)
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (600, ?, ?, ?, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+        (mint_517, pool_517, out_of_window_ts, creator_517),
+    )
+    conn.commit()
+    conn.close()
+    sim_oow[0] += 3.0
+    assert collector_oow.flush_pending_withdraw_buffer() == []
+    assert collector_oow.withdraw_matched == 0
+
+
+def test_session_summary_lp_auditor_consistency_reconciliation(tmp_path: Path):
+    """Amendment 20(c): _update_session_summary detects LPTracker-only (#534), CDV-only, and unexplained (#517) without mutating k_unverified."""
+    db_file = tmp_path / "test_summary_reconcile.sqlite3"
+    _init_test_db(db_file)
+    conn = db.connect(db_file)
+
+    obs_base_ts = 1794790000.0
+    pools = [
+        (534, "Mint534", "Pool534", "Creator534", "LpMint534", "Ata534"),
+        (517, "Mint517", "Pool517", "Creator517", "LpMint517", "Ata517"),
+        (501, "Mint501", "Pool501", "Creator501", "LpMint501", "Ata501"),
+        (502, "Mint502", "Pool502", "Creator502", "LpMint502", "Ata502"),
+    ]
+    for oid, mint, pool, creator, lp_mint, ata in pools:
+        conn.execute(
+            "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+            "VALUES (?, ?, ?, ?, 3600, 60, '1000000', ?, 'cohort_4_live_websocket', 0)",
+            (oid, mint, pool, obs_base_ts + oid, creator),
+        )
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (?, 'POOL_RESERVE_DROP_90', 'labels_v2', 'POSITIVE')",
+            (oid,),
+        )
+        conn.execute(
+            "INSERT INTO lp_status_log(observation_id, pool, lp_mint, creator_lp_ata, timestamp, signature, instruction_name, event_type, lp_status, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, NULL, 'INITIAL', 'LP_HELD', ?)",
+            (oid, pool, lp_mint, ata, obs_base_ts + oid, f"initial_{oid}", obs_base_ts + oid),
+        )
+
+    # #534: LPTracker captured Withdraw, WithdrawAuditor missed (v0 ALT before fix)
+    conn.execute(
+        "INSERT INTO lp_status_log(observation_id, pool, lp_mint, creator_lp_ata, timestamp, signature, instruction_name, event_type, lp_status, recorded_at) "
+        "VALUES (534, 'Pool534', 'LpMint534', 'Ata534', ?, 'Sig534Withdraw', 'Withdraw', 'OTHER', 'LP_HELD', ?)",
+        (obs_base_ts + 600.0, obs_base_ts + 600.0),
+    )
+    # #517: Missed by BOTH LPTracker Withdraw and WithdrawAuditor, not classified as Swap dump -> unexplained by either
+    # #501: Recorded cleanly in BOTH LPTracker Withdraw and cohort4_drain_verifications
+    conn.execute(
+        "INSERT INTO lp_status_log(observation_id, pool, lp_mint, creator_lp_ata, timestamp, signature, instruction_name, event_type, lp_status, recorded_at) "
+        "VALUES (501, 'Pool501', 'LpMint501', 'Ata501', ?, 'Sig501Withdraw', 'Withdraw', 'OTHER', 'LP_HELD', ?)",
+        (obs_base_ts + 610.0, obs_base_ts + 610.0),
+    )
+    db.record_drain_verification(
+        conn,
+        {
+            "observation_id": 501,
+            "pool": "Pool501",
+            "pool_creator": "Creator501",
+            "signature": "Sig501Withdraw",
+            "instruction_name": "Withdraw",
+            "signer": "Creator501",
+            "signer_is_creator": 1,
+            "creator_lp_pre": 1000,
+            "creator_lp_post": 0,
+            "lp_mint": "LpMint501",
+            "lp_supply_pre": 1000,
+            "creator_lp_share_pre": 1.0,
+            "lp_burned": 1000,
+            "wsol_delta": -100000,
+            "target_delta": -500000,
+            "both_vault_deltas_negative": 1,
+            "criterion_b_passed": 1,
+            "recorded_at": obs_base_ts + 610.0,
+            "evidence_json_path": "pool_501/withdraw_Sig501.json",
+        },
+    )
+    # #502: Verified Swap dump (LIQUIDITY_REMOVED_90=NEGATIVE & LIQUIDITY_REMOVED_75=NEGATIVE) -> NOT unexplained
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (502, 'LIQUIDITY_REMOVED_90', 'labels_v2', 'NEGATIVE')"
+    )
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (502, 'LIQUIDITY_REMOVED_75', 'labels_v2', 'NEGATIVE')"
+    )
+    conn.commit()
+    conn.close()
+
+    summary_path = tmp_path / "cohort14_summary.json"
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-15T17:10:00Z",
+        end_utc="2026-11-16T08:10:00Z",
+        session_summary_path=summary_path,
+        audit_cohort4_dir=tmp_path / "audit_sum",
+        drain_csv_path=tmp_path / "drain_sum.csv",
+        discovery_output_dir=tmp_path / "disc_sum",
+    )
+    collector._update_session_summary()
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    # Strict preservation of Protocol Gate 2 counters & k_unverified
+    assert summary["k_post_baseline_count"] == 4
+    assert summary["k_withdraw_count"] == 1
+    assert summary["k_swap_dump_count"] == 1
+    assert summary["k_unverified_count"] == 2
+    assert summary["unverified_ratio"] == 0.5
+
+    # Reconciliation assertions
+    assert summary["lp_tracker_only_withdraw_count"] == 1
+    assert summary["withdraw_auditor_only_count"] == 0
+    assert summary["post_baseline_unexplained_by_either_count"] == 1
+    assert summary["lp_withdraw_auditor_consistent"] is False
+    consistency = summary["lp_auditor_consistency"]
+    assert consistency["lp_withdraw_events_count"] == 2
+    assert consistency["lp_tracker_only_withdraw_obs_ids"] == [534]
+    assert consistency["withdraw_auditor_only_obs_ids"] == []
+    assert consistency["post_baseline_unexplained_by_either_obs_ids"] == [517]
+    assert consistency["lp_withdraw_auditor_consistent"] is False
+
+    # Case 2: Reconcile #534 in cohort4_drain_verifications -> consistent=True (while #517 remains unexplained_by_either=1)
+    conn = db.connect(db_file)
+    db.record_drain_verification(
+        conn,
+        {
+            "observation_id": 534,
+            "pool": "Pool534",
+            "pool_creator": "Creator534",
+            "signature": "Sig534Withdraw",
+            "instruction_name": "Withdraw",
+            "signer": "Creator534",
+            "signer_is_creator": 1,
+            "creator_lp_pre": 1000,
+            "creator_lp_post": 0,
+            "lp_mint": "LpMint534",
+            "lp_supply_pre": 1000,
+            "creator_lp_share_pre": 1.0,
+            "lp_burned": 1000,
+            "wsol_delta": -100000,
+            "target_delta": -500000,
+            "both_vault_deltas_negative": 1,
+            "criterion_b_passed": 1,
+            "recorded_at": obs_base_ts + 600.0,
+            "evidence_json_path": "pool_534/withdraw_Sig534.json",
+        },
+    )
+    conn.commit()
+    conn.close()
+
+    collector._update_session_summary()
+    summary_after = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary_after["lp_tracker_only_withdraw_count"] == 0
+    assert summary_after["withdraw_auditor_only_count"] == 0
+    assert summary_after["post_baseline_unexplained_by_either_count"] == 1
+    assert summary_after["lp_withdraw_auditor_consistent"] is True
+
+    # Case 3: Add a WithdrawAuditor-only entry (without matching Withdraw in lp_status_log) -> withdraw_auditor_only_count == 1
+    conn = db.connect(db_file)
+    db.record_drain_verification(
+        conn,
+        {
+            "observation_id": 502,
+            "pool": "Pool502",
+            "pool_creator": "Creator502",
+            "signature": "Sig502CdVOnly",
+            "instruction_name": "Withdraw",
+            "signer": "Creator502",
+            "signer_is_creator": 1,
+            "creator_lp_pre": 1000,
+            "creator_lp_post": 0,
+            "lp_mint": "LpMint502",
+            "lp_supply_pre": 1000,
+            "creator_lp_share_pre": 1.0,
+            "lp_burned": 1000,
+            "wsol_delta": -100000,
+            "target_delta": -500000,
+            "both_vault_deltas_negative": 1,
+            "criterion_b_passed": 1,
+            "recorded_at": obs_base_ts + 700.0,
+            "evidence_json_path": "pool_502/withdraw_Sig502.json",
+        },
+    )
+    conn.commit()
+    conn.close()
+
+    collector._update_session_summary()
+    summary_cdv_only = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary_cdv_only["withdraw_auditor_only_count"] == 1
+    assert summary_cdv_only["lp_auditor_consistency"]["withdraw_auditor_only_obs_ids"] == [502]
+    assert summary_cdv_only["lp_withdraw_auditor_consistent"] is False
