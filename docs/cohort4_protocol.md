@@ -1606,13 +1606,80 @@ Adopted and frozen prior to Cohort 15 (`cohort_15`) data collection (`docs/amend
 
 ---
 
+## 40. STAGE 2 COHORT 15 EXECUTION RESULTS, NETWORK/SLEEP FORENSICS & INTAKE RATE (2026-11-17)
+
+### 40.1 Primary Verdict (`INSUFFICIENT_SAMPLE`), Session Status & Exploratory Metrics
+
+1. **Execution Window, Sample Size & Operational Status**:
+   - **Intake Window (§39)**: `2026-11-16T19:43:00Z` .. `2026-11-17T04:00:00Z` (`8h 17m`; `session_start_utc = 2026-11-16T19:45:42.634436Z`, `session_end_utc = 2026-11-17T05:25:11.537929Z`).
+   - **Admitted Sample Size**: **$N_{15} = 18 < N_{\min} = 30$** (`observations.id = 543..560`; `pools_with_creator_count = 18/18` [`100.0%`], `excluded_pools_count = 0`). Under pre-registered hierarchy (§6.2, §6.3 Step 1, §39.2), the primary verdict is permanently frozen as **`INSUFFICIENT_SAMPLE`** (expected sample-size deficit from the shortened `8h 17m` window per §39.2, not mechanism failure).
+   - **Session Operational Status**: Collector ran `IN_PROGRESS` from `19:45:45Z` until `00:12:15Z`, transitioned to **`DEGRADED`** after 5 consecutive WS reconnect failures during Gap #7 (`Status: DEGRADED` on all heartbeats `00:12:15Z..04:50:06Z`), and wrote final `status = "COMPLETED"` in `data/cohort15_session_summary.json` upon closing all 18 pools' 60-minute horizons (`rpc_backfill_events_count = 0`).
+   - **Non-Pooling & Verdict Invariance**: All frozen thresholds (`POOL_RESERVE_DROP_90 >= 90%`, `60m` horizon, Criterion B, `[45.0%, 85.0%]` corridor, Option 4B), prior verdicts (`K8`, `K10–K14`), and this `INSUFFICIENT_SAMPLE` verdict remain unchanged; **K15 is strictly NOT pooled** with `K9`, `K14`, or `K8/K10–K13`.
+
+2. **Exploratory Metrics (Strictly Non-Primary) & Amendment 20 Verification**:
+   - **Option 4B Drain Partition**: `k_post_baseline = 6` (`#545, #547, #555, #556, #559, #560`), `k_early_rug = 1` (`#552`, `failed_start = 1`), `k_withdraw = 6`, `k_swap_dump = 0`, `k_unverified = 0` (`unverified_ratio = 0 / 6 = 0.00% <= 10.0%`).
+   - **Exploratory $\hat{p}_4$ (`k_withdraw / N_15`)**: **`6 / 18 = 33.33%`**, exact two-sided 95% Clopper-Pearson CI **`[13.34%, 59.01%]`** (non-`EARLY_RUG` sensitivity: `6 / 17 = 35.29%`, CP 95% `[14.21%, 61.67%]`).
+     - *Technical Note on `#560` & `cohort4_drain_verifications` (`11` rows, `8` `Criterion B = 1`)*: `Criterion B = 1` covers `5` in-horizon `DROP90=POSITIVE` pools (`#545, #547, #555, #556, #559`, `creator_lp_share_pre = 0.9975..1.0000`) plus `3` post-horizon drains (`#543 +183.78m`, `#544 +427.38m`, `#546 +408.97m`); `#560` recorded `3` `Criterion B = 0` (`creator_lp_share_pre = 0.0`, `signer_is_creator = 0`) `Withdraw` rows (`k_B_strict = 5 / 18 = 27.78%`, CP 95% `[9.69%, 53.48%]`).
+   - **Amendment 20 Live Performance**:
+     - **`v0` ALT `loadedAddresses` matching (`§(a)`)**: Live-matched **Pool `#555`** (`3nHNjoFM...`, `ver = 0`, `pool_in_static = False`, `pool_in_loaded = True`, `Criterion B = 1`, `wsol_delta = -1,539,982,529`) and `#560` (`5GnpMbfa...`, `in_static = False, in_loaded = True`), preventing a `#534`-style `k_unverified` miss.
+     - **Deferred Race Buffer (`§(b)`)**: `withdraw_buffer_enqueued = 1830`, `withdraw_buffer_matched = 0`, `withdraw_buffer_expired = 1830`, `withdraw_buffer_size = 0`.
+     - **Consistency Check (`§(c)`)**: **`lp_withdraw_auditor_consistent = true`** (`lp_withdraw_events_count = 11`, `lp_status_log_rows_count = 53`, **`lp_tracker_only_withdraw_count = 0`**, **`withdraw_auditor_only_count = 0`**, **`post_baseline_unexplained_by_either_count = 0`**).
+   - **Exploratory Stage 2 LP Breakdown (`data/cohort15_lp_status_log.csv`)**: Protected LP inside horizon (`LP_TRANSFERRED` via Raydium Locker `3f7GcQ...`): **`1 / 11` (`9.09%`)** among 60m `DROP90 != POSITIVE` (`#558` locked repeatedly from `+7.13m`, surviving 60m; `#543, #544, #546` drained post-horizon; `#553, #554` `UNKNOWN` with `cov_ok=0`) vs **`0 / 6` (`0.00%`)** among in-horizon `DROP90 = POSITIVE` (`#547` saw unrelated `LP_TRANSFERRED` log event only post-horizon at `+117.87m`, after creator drain at `+40.93m`).
+   - **Withdraw RPC Fetch Telemetry**: `withdraw_received = 1846`, `withdraw_fetched = 1841` (`99.73%`), `withdraw_fetch_failed = 5` (all `transport_exception` during `04:04:03Z..04:12:39Z`), `withdraw_fetch_retried = 6`, `withdraw_fetch_recovered = 1`, `withdraw_db_recorded = 11`, `withdraw_db_error = 0`.
+
+### 40.2 Network Telemetry, Hourly Reconnect Timeline & `pmset` Sleep Forensics
+
+- **Session Network Totals (`cohort15_session_summary.json` & `discovery_errors.jsonl`)**: `ws_connections_count = 10`, **`reconnect_count = 50`**, `connection_drops = 50`, **`total_downtime_seconds = 1894.5 s`**, **`unobserved_gaps_count = 9`** (closed gaps #1–#9 summing `1894.49 s`, plus unclosed Gap #10 at shutdown), `estimated_missed_events = 1` (`discovery_errors.jsonl` in K15: `59` entries = `10` `WS_CLOSED`, `9` `WS_RECONNECTED`, `40` `WS_EXCEPTION` [`36` `TimeoutError` handshake timeouts + `4` DNS `gaierror [Errno 8]`]).
+- **Hourly UTC Clustering & Correlation with `pmset -g log` (`19:45Z .. 05:25Z` = `00:45 .. 10:25 +05:00`)**:
+
+| UTC Hour | `WS_CLOSED` / `Reconnected` | `TimeoutError` | `gaierror` | Gap Episodes (Duration) | OS Power State (`pmset -g log`) |
+| --- | :---: | :---: | :---: | --- | --- |
+| `19:00Z..20:00Z` | `0 / 0` | `0` | `0` | `—` | Awake (`lidopen`) |
+| `21:00Z` | `1 / 1` | `0` | `0` | Gap #1 `21:04:40..21:04:43Z` (`2.95s`) | Awake (`lidopen`) |
+| `22:00Z` | `1 / 1` | `0` | `0` | Gap #2 `22:55:57..22:56:01Z` (`3.44s`) | Awake (`lidopen`) |
+| `23:00Z` | `3 / 3` | `3` | `0` | Gap #3 `23:00:31..23:01:35Z` (`63.98s`), #4 `23:02:19..23:02:22Z` (`2.87s`), #5 `23:34:25..23:34:28Z` (`3.19s`) | Awake (`lidopen`) |
+| `00:00Z` | `2 / 2` | **`15`** | `0` | Gap #6 `00:03:13..00:03:16Z` (`2.72s`), **Gap #7 `00:08:55..00:23:50Z` (`894.80s` / `14.91m`)** | Awake (`lidopen`) — upstream WS/handshake stalls |
+| `01:00Z..02:00Z` | `0 / 0` | `0` | `0` | `—` | Awake (`lidopen`) |
+| `03:00Z` | `1 / 1` | **`11`** | `0` | **Gap #8 `03:02:40..03:12:38Z` (`598.26s` / `9.97m`)** | Awake (`lidopen`) — upstream WS/handshake stalls |
+| `04:00Z..05:25Z` | `2 / 1` | **`7`** | **`4`** | **Gap #9 `04:08:48..04:14:11Z` (`322.28s`)** (`TimeoutError`); **Gap #10 `04:47:50Z..end`** (`gaierror Errno 8`) | Awake until `04:43:32Z`; **`04:43:32Z` `Clamshell Sleep`**, `04:47:04Z` `DarkWake`, **`04:47:49Z` `Maintenance Sleep`** -> periodic ~17m DarkWake/Sleep cycles until `05:25:08Z` DarkWake |
+
+- **Two Distinct Failure Regimes**:
+  1. **`TimeoutError` clusters (`00:08Z..00:23Z`, `03:02Z..03:12Z`, `04:08Z..04:14Z`, total `36` errors)**: Zero OS sleep events in `pmset -g log` prior to `04:43:32Z` (`lidopen` active continuously) -> upstream RPC/WS handshake timeouts unrelated to host sleep.
+  2. **`gaierror` DNS cluster (`04:49:28Z..04:50:02Z`, `4` errors)**: Precisely coincides with **`Clamshell Sleep` (`04:43:32Z` = `09:43:32 +05`) -> `Maintenance Sleep` (`04:47:49Z` = `09:47:49 +05`)**, where `WS_CLOSED (1006)` occurred 1 second later (`04:47:50Z`), DNS resolution failed while Wi-Fi slept, and the session exited 3 seconds after the **`05:25:08Z` (`10:25:08 +05`) `DarkWake`**.
+
+### 40.3 Six `incomplete_snapshots` Pools & `coverage_ok` Breakdown
+
+| Obs ID | Started UTC | `failed_start` | Snaps / Checks | `coverage_ok` | `DROP_90` | `CDV` | Missed Window Overlap |
+| --- | --- | :---: | :---: | :---: | --- | --- | --- |
+| **`#552`** | `2026-11-16 23:17:05Z` | `1` | `1 / 1` (`100.0%`) | `1` | `NOT_APPLICABLE` (`EARLY_RUG=POSITIVE`) | `0` | Counted via `failed_start = 1` |
+| **`#553`** | `2026-11-16 23:41:07Z` | `0` | `51 / 61` (`83.61%`) | **`0`** | `UNKNOWN` | `0` | `10` checks missed `00:09..00:23Z` (**Gap #7**) |
+| **`#554`** | `2026-11-16 23:52:51Z` | `0` | `53 / 61` (`86.89%`) | **`0`** | `UNKNOWN` | `0` | `8` checks missed `00:10..00:22Z` (**Gap #7**) |
+| **`#555`** | `2026-11-17 00:08:08Z` | `0` | `51 / 61` (`83.61%`) | **`0`** | `POSITIVE` | `1` (`CritB=1` `+50.61m`, `v0` ALT) | `10` checks missed `00:09..00:23Z` (**Gap #7**) |
+| **`#559`** | `2026-11-17 03:46:07Z` | `0` | `54 / 61` (`88.52%`) | **`0`** | `POSITIVE` | `1` (`CritB=1` `+9.11m`) | `7` checks missed `04:06..04:13Z` (**Gap #9**) & `04:44..04:46Z` (**Clamshell Sleep**) |
+| **`#560`** | `2026-11-17 03:53:14Z` | `0` | `47 / 61` (`77.05%`) | **`0`** | `POSITIVE` | `3` (`CritB=0`, `share=0.0`) | `14` checks missed `04:04..04:13Z` (**Gap #9**) & `04:44..04:53Z` (**Sleep**) |
+
+*(Pool `#551` missed 1 check at `23:00Z` -> `60/61 = 98.36% >= 90%`, `coverage_ok = 1`; the remaining 11 active pools achieved `61/61` [`100%`], `coverage_ok = 1`.)*
+
+### 40.4 K15 Intake Rate & Required Window Calculation for $N \ge 30$
+
+- **Observed K15 Intake Rate**:
+  - Over authorized `8h 17m` (`8.2833 h`) window: **$r_{\text{window}} = 18 / 8.2833\text{ h} = \mathbf{2.1730\text{ pools/h}}$** (`27.61 min/pool`).
+  - Over actual session intake (`19:45:42Z..04:00:00Z` = `8.2382 h`): **$r_{\text{session}} = 18 / 8.2382\text{ h} = \mathbf{2.1850\text{ pools/h}}$** (`27.46 min/pool`).
+  - Effective online rate excluding `26.20 min` (`0.4367 h`) of intake-phase WS downtime (`7.8014 h` online): **$r_{\text{online}} = 18 / 7.8014\text{ h} = \mathbf{2.3073\text{ pools/h}}$** (`26.00 min/pool`).
+- **Required Window for $N \ge 30$ (and `target_batch = 50`)**:
+  - At $r_{\text{window}} = 2.1730\text{ pools/h}$: $T_{\min}(N \ge 30) = 30 / 2.1730 = \mathbf{13.81\text{ h}}$ (`13h 49m`); $T(N=50) = 23.01\text{ h}$.
+  - At $r_{\text{online}} = 2.3073\text{ pools/h}$: $T_{\min,\text{online}}(N \ge 30) = 30 / 2.3073 = \mathbf{13.00\text{ h}}$; $T(N=50) = 21.67\text{ h}$.
+  - With a ~`15%` safety buffer for WS downtime / arrival variance at K15 pace, future cohorts require an authorized intake window of **`15h 00m .. 16h 00m`** (on host AC power with clamshell sleep disabled).
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED) & 21 (Cohort 15) — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED) & 21 (Cohort 15 Completed: `INSUFFICIENT_SAMPLE`) — Option 4B.
 - Retrospective On-Chain `lp_mint` Audit & Sensitivity Analysis (`§38`, read-only): `104` non-CDV pools audited across `K8, K10 (ref), K11–K13` (`0` missing `lp_mint`, `0` `truncated_50`, full `v0` `meta.loadedAddresses` handling); **`0` hidden in-horizon `Withdraw`s among `TRUE_SURVIVOR`**; `#415` (`K12`) classified strictly as **WS Gap #1** (`510.70s` outage, NOT `v0`/ALT); `#283` (`K8`) uncovered as uncommitted `cohort_label = NULL` visibility race (`BmtLkJ3v...` arrived in Stream A at `+4.95s`, `10.60s` prior to `conn.commit()`, exploratory note without changing §21 verdict); `#331/#348` (`K10`) confirmed `0-Withdraw` physical `Swap`-dumps; `3` live-session `v0`/ALT post-horizon misses (`#333, #426, #449`) + `18` post-session `Withdraw`s recorded; `K14` `~19:06 UTC` gap confirmed `3.13s` with `20/20` LP resubscription ACKs and `0` missed LP events. All prior cohort verdicts strictly unchanged.
-- Amendment 20 (`docs/amendment20_draft.md`, draft `266c670`, status: **IMPLEMENTED**, commit `77e1bb7`, tests: **`60/60 collector`** [`tests/test_cohort4_collector.py`] + **`5/5 lp_tracker`** [`tests/test_lp_tracker.py`], no live run): implemented (a) full `v0` static `accountKeys` + `meta.loadedAddresses` (`writable`/`readonly`) matching via `_extract_all_account_keys`, (b) bounded short-TTL in-memory re-matching buffer (`30.0s`, max `500`) for `#517`/`#283` pre-commit races (preserving `rpc_backfill_events_count == 0`, single-use `getTransaction` permit, Option 4B filter, post-window-close boundary, and no duplicate write on immediate match), (c) read-only `session_summary` consistency check between `LPTracker` and `WithdrawAuditor` (`lp_tracker_only_withdraw_count`, `withdraw_auditor_only_count`, `post_baseline_unexplained_by_either_count`, `lp_withdraw_auditor_consistent`), and (d) `#534`/`#517`/`#283`/reconciliation regression tests; all frozen thresholds, `[45.0%, 85.0%]` corridor, Criterion B, Option 4B, and historical K8–K14 verdicts remain untouched.
+- Amendment 20 (`docs/amendment20_draft.md`, draft `266c670`, status: **IMPLEMENTED**, commit `77e1bb7`, tests: **`60/60 collector`** [`tests/test_cohort4_collector.py`] + **`5/5 lp_tracker`** [`tests/test_lp_tracker.py`], verified live in K15): implemented (a) full `v0` static `accountKeys` + `meta.loadedAddresses` (`writable`/`readonly`) matching via `_extract_all_account_keys`, (b) bounded short-TTL in-memory re-matching buffer (`30.0s`, max `500`) for `#517`/`#283` pre-commit races (preserving `rpc_backfill_events_count == 0`, single-use `getTransaction` permit, Option 4B filter, post-window-close boundary, and no duplicate write on immediate match), (c) read-only `session_summary` consistency check between `LPTracker` and `WithdrawAuditor` (`lp_tracker_only_withdraw_count`, `withdraw_auditor_only_count`, `post_baseline_unexplained_by_either_count`, `lp_withdraw_auditor_consistent`), and (d) `#534`/`#517`/`#283`/reconciliation regression tests; all frozen thresholds, `[45.0%, 85.0%]` corridor, Criterion B, Option 4B, and historical K8–K14 verdicts remain untouched.
 - Cohort 15 Prior Unused Windows (`2026-11-16T19:34:00Z` & `19:40:00Z`): `MISSED_BY_OPERATOR` (`0` runs, `0` observations created).
-- Amendment 21 / Cohort 15 Authorized Window (§39, `docs/amendment21_draft.md`): **`2026-11-16T19:43:00Z` .. `2026-11-17T04:00:00Z`** (`2026-11-17T00:43:00+05:00` .. `2026-11-17T09:00:00+05:00`, `8h 17m` intake ending `09:00 +05`, start without `--wait-for-window`, `+5m` tolerance to `19:48:00Z`, `target_batch = 50`, `N_min = 30`; так как окно короче `14h`, риск `INSUFFICIENT_SAMPLE` при `N < 30` — недостаток данных, не провал); Amendment 20 active; primary `[45%, 85%]` corridor + Option 4B unchanged; secondary exploratory Stage 2 LP check; strictly non-pooled with `K8` and `K10–K14`.
+- Cohort 15 session completed (`2026-11-16T19:45:42.634436Z` .. `2026-11-17T05:25:11.537929Z`, authorized `19:43:00Z..04:00:00Z` [`8h 17m`], N15=18 < N_min=30, k_post_baseline=6, k_early_rug=1, k_withdraw=6, k_swap_dump=0, k_unverified=0, `unverified_ratio=0.0%`, `rpc_backfill_events_count=0`, `lp_withdraw_auditor_consistent=true`, `reconnect_count=50`, `total_downtime_seconds=1894.5s`, `unobserved_gaps_count=9`, operational `DEGRADED` from `00:12:15Z` / final `COMPLETED`): Primary verdict **`INSUFFICIENT_SAMPLE`** (`N=18 < 30` expected data-volume deficit from shortened window); exploratory `p4 = 6/18 = 33.33%` (CP 95% `[13.34%, 59.01%]`, strict `CritB=1` `5/18 = 27.78%` [`9.69%, 53.48%`]); `v0` ALT caught `#555` & `#560` live; `pmset` confirms `TimeoutError` (`00:08Z, 03:02Z, 04:08Z`) occurred with `lidopen`, while `04:47Z` `gaierror` DNS cluster coincided with macOS `Clamshell Sleep` (`04:43:32Z`) -> `Maintenance Sleep` (`04:47:49Z`); `incomplete_snapshots = 6` (`#552` `fs=1 cov_ok=1` + `#553, #554, #555, #559, #560` `cov_ok=0`); observed intake `2.17..2.31 pools/h` requires `>= 13.8h` (`15h–16h` recommended); strictly non-pooled with `K9`, `K14`, and `K8/K10–K13`; verdicts unchanged; K16 not started (see §40).
 - Cohort 4 concluded: INSUFFICIENT_SAMPLE (N=27 < 30, k_B = NOT_MEASURED).
 - Cohort 5 session completed (2026-10-29T18:00:10Z, N5=50, rpc_backfill_events_count=0): MEASUREMENT_INCOMPLETE (drain_verifications=0, k_B = NOT_MEASURED, unverified_ratio=100% > 10%; see §12 Tooling Deviation Note).
 - Cohort 6 Initial Window (`2026-11-01T18:00:00Z` .. `2026-11-02T18:00:00Z`): MISSED_BY_OPERATOR (0 runs, 0 observations with `started_at >= 1793556000`).
