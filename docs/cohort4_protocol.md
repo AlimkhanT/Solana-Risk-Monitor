@@ -1673,9 +1673,9 @@ Adopted and frozen prior to Cohort 15 (`cohort_15`) data collection (`docs/amend
 
 ---
 
-## 41. AMENDMENT 22 (2026-11-17, CANONICAL `k_withdraw` vs. `k_B` / `p4` DEFINITION & COHORT 16 PRE-REGISTRATION DRAFT)
+## 41. AMENDMENT 22 (2026-11-17, CANONICAL `k_withdraw` vs. `k_B` / `p4` DEFINITION & COHORT 16 PRE-REGISTRATION)
 
-**Status**: `DRAFT / AWAITING_OPERATOR_WINDOW_UTC` (`docs/amendment22_draft.md`, collector NOT started).
+**Status**: **`READY`** (`docs/amendment22_draft.md`, adopted and frozen prior to Cohort 16 execution).
 
 ### 41.1 Canonical Definition: `k_withdraw` vs. `k_B` and What Officially Enters `p4`
 
@@ -1692,10 +1692,13 @@ In accordance with §27.1 (Amendment 14) and `scripts/stats_analysis.py:classify
      Thus **only $k_B$ (`Criterion B = 1` post-baseline pools) enters the official numerator of $\hat{p}_4$** (`K11` official `p4 = 16/36`, `K15` exploratory strict `CritB=1` `5/18 = 27.78%` [CP 95% `9.69%, 53.48%`]); `k_withdraw / N` (`K15` `6/18 = 33.33%` [CP 95% `13.34%, 59.01%`]) is reported solely as descriptive sensitivity when $k_{\text{withdraw\_non\_B}} > 0$.
    - **Past Verdicts Unchanged**: All historical verdicts (`K8`, `K10–K15`) remain untouched.
 
-### 41.2 Cohort 16 (`cohort_16`) Pre-Registration Draft & Mandatory Operational Conditions
+### 41.2 Cohort 16 (`cohort_16`) Pre-Registration & Mandatory Operational Conditions
 
-1. **Authorized Window (`PENDING_OPERATOR_WINDOW_UTC`)**:
-   - **`start_utc` / `end_utc`**: ожидают подтверждения оператором (по темпу K15 `2.17..2.31` пулов/ч рекомендовано окно **`15h 00m .. 16h 00m`** для $N \ge 30$; `+65 min` на закрытие 60-мин горизонтов; `target_batch = 50`, `N_min = 30`).
+1. **Authorized Window (`READY`)**:
+   - *Earlier Unlaunched Reference (`18:30:00Z`)*: `0` runs (`MISSED_BY_OPERATOR` / stale prior to launch); adjusted per operator confirmation to current start + fixed `09:30:00Z` end.
+   - **`start_utc`**: **`2026-11-17T19:28:00Z`** (`2026-11-18T00:28:00+05:00`)
+   - **`end_utc`**: **`2026-11-18T09:30:00Z`** (`2026-11-18T14:30:00+05:00`, `14h 02m` intake window $\ge 13.81\text{ h}$; `+65 min` tail allowed solely to close 60-minute horizons of admitted pools).
+   - **Launch Mode & Tolerance**: Immediate launch **without `--wait-for-window`** (`+5m` tolerance through `2026-11-17T19:33:00Z`), `target_batch = 50`, `N_min = 30`.
 2. **Hypotheses & Invariants**:
    - Первичная гипотеза: $\hat{p}_4 = k_B / N_{16}$ в замороженном коридоре **`[45.0%, 85.0%]`** (Option 4B, Gate 2 `unverified_ratio <= 10.0%`).
    - Вторичная (strictly exploratory) проверка: Stage 2 LP-гипотеза §35.2/§36 (`LP_FULLY_BURNED` / `LP_TRANSFERRED` среди выживших vs слитых + `t=3m`, `t=15m` landmarks).
@@ -1703,15 +1706,15 @@ In accordance with §27.1 (Amendment 14) and `scripts/stats_analysis.py:classify
 3. **Mandatory Operational Conditions (Host & Runbook, §40.2 Lesson Learned)**:
    - Запуск под **`caffeinate -dimsu`** при подключённом питании (AC power).
    - **Не закрывать крышку ноутбука** (`Clamshell Sleep` / `Maintenance Sleep` запрещён) до подтверждения `"status": "COMPLETED"` в `data/cohort16_session_summary.json` (включая `+65m` хвост после закрытия intake-окна).
-   - Выделенные пути K16 (применяются только после утверждения `start/end UTC` оператором, пред-бэкапа `data/monitor_backup_pre_cohort16.sqlite3`, `2x PRAGMA integrity_check` и `--preflight`): `data/cohort16_session_summary.json`, `data/cohort16_drain_verification.csv`, `data/cohort16_lp_status_log.csv`, `data/tx_audit/cohort16/`.
+   - Выделенные пути K16 (после пред-бэкапа `data/monitor_backup_pre_cohort16.sqlite3`, `2x PRAGMA integrity_check` и `--preflight`): `data/cohort16_session_summary.json`, `data/cohort16_drain_verification.csv`, `data/cohort16_lp_status_log.csv` (post-session export), `data/tx_audit/cohort16/`.
 
 ---
 
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED) & 21 (Cohort 15 Completed: `INSUFFICIENT_SAMPLE`); **Amendment 22 Drafted** (`docs/amendment22_draft.md`, §41, `AWAITING_OPERATOR_WINDOW_UTC`, K16 collector NOT started).
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED), 21 (Cohort 15 Completed: `INSUFFICIENT_SAMPLE`) & 22 (**`READY`**, Cohort 16) — Option 4B.
 - Amendment 22 Canonical Definition (§41.1, non-retroactive): pools whose `Withdraw` rows all have `Criterion B = 0` (`k_withdraw_non_B`, e.g., K11 `#398` and K15 `#560`) belong to `k_withdraw` and `k_verified` (Gate 2 `unverified_ratio` unchanged), whereas **officially `p4 = k_B / N`** uses strictly `k_B` (`Criterion B = 1` in-horizon post-baseline pools) as numerator (`k_withdraw / N` reported solely as descriptive sensitivity when `k_withdraw_non_B > 0`); all past verdicts unchanged.
-- Amendment 22 / Cohort 16 Pre-Registration Draft (§41.2, `docs/amendment22_draft.md`): **`AWAITING_OPERATOR_WINDOW_UTC`** (`start/end UTC` pending confirmation; recommended `15h–16h`, `target_batch = 50`, `N_min = 30`); Amendment 20 active; frozen `[45%, 85%]` corridor, thresholds, Option 4B, and Gate 2 unchanged; secondary exploratory Stage 2 LP check; strictly non-pooled with `K8/K10–K15`; mandatory operational conditions **`caffeinate`** + **lid kept open until `COMPLETED`**.
+- Amendment 22 / Cohort 16 Authorized Window (§41.2, `docs/amendment22_draft.md`): **`READY`** — **`2026-11-17T19:28:00Z` .. `2026-11-18T09:30:00Z`** (`2026-11-18T00:28:00+05:00` .. `2026-11-18T14:30:00+05:00`, `14h 02m` intake, start without `--wait-for-window`, `+5m` tolerance to `19:33:00Z`, `target_batch = 50`, `N_min = 30`; prior unlaunched `18:30:00Z` reference `0` runs); Amendment 20 active; frozen `[45%, 85%]` corridor, thresholds, Option 4B, and Gate 2 unchanged; secondary exploratory Stage 2 LP check; strictly non-pooled with `K8/K10–K15`; mandatory operational conditions **`caffeinate`** + **lid kept open until `COMPLETED`**.
 - Retrospective On-Chain `lp_mint` Audit & Sensitivity Analysis (`§38`, read-only): `104` non-CDV pools audited across `K8, K10 (ref), K11–K13` (`0` missing `lp_mint`, `0` `truncated_50`, full `v0` `meta.loadedAddresses` handling); **`0` hidden in-horizon `Withdraw`s among `TRUE_SURVIVOR`**; `#415` (`K12`) classified strictly as **WS Gap #1** (`510.70s` outage, NOT `v0`/ALT); `#283` (`K8`) uncovered as uncommitted `cohort_label = NULL` visibility race (`BmtLkJ3v...` arrived in Stream A at `+4.95s`, `10.60s` prior to `conn.commit()`, exploratory note without changing §21 verdict); `#331/#348` (`K10`) confirmed `0-Withdraw` physical `Swap`-dumps; `3` live-session `v0`/ALT post-horizon misses (`#333, #426, #449`) + `18` post-session `Withdraw`s recorded; `K14` `~19:06 UTC` gap confirmed `3.13s` with `20/20` LP resubscription ACKs and `0` missed LP events. All prior cohort verdicts strictly unchanged.
 - Amendment 20 (`docs/amendment20_draft.md`, draft `266c670`, status: **IMPLEMENTED**, commit `77e1bb7`, tests: **`60/60 collector`** [`tests/test_cohort4_collector.py`] + **`5/5 lp_tracker`** [`tests/test_lp_tracker.py`], verified live in K15): implemented (a) full `v0` static `accountKeys` + `meta.loadedAddresses` (`writable`/`readonly`) matching via `_extract_all_account_keys`, (b) bounded short-TTL in-memory re-matching buffer (`30.0s`, max `500`) for `#517`/`#283` pre-commit races (preserving `rpc_backfill_events_count == 0`, single-use `getTransaction` permit, Option 4B filter, post-window-close boundary, and no duplicate write on immediate match), (c) read-only `session_summary` consistency check between `LPTracker` and `WithdrawAuditor` (`lp_tracker_only_withdraw_count`, `withdraw_auditor_only_count`, `post_baseline_unexplained_by_either_count`, `lp_withdraw_auditor_consistent`), and (d) `#534`/`#517`/`#283`/reconciliation regression tests; all frozen thresholds, `[45.0%, 85.0%]` corridor, Criterion B, Option 4B, and historical K8–K14 verdicts remain untouched.
 - Cohort 15 Prior Unused Windows (`2026-11-16T19:34:00Z` & `19:40:00Z`): `MISSED_BY_OPERATOR` (`0` runs, `0` observations created).

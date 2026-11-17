@@ -1,6 +1,6 @@
-# Amendment 22: Canonical `k_withdraw` vs. `k_B` / `p4` Clarification & Stage 2 Cohort 16 (`cohort_16`) Pre-Registration Draft
+# Amendment 22: Canonical `k_withdraw` vs. `k_B` / `p4` Clarification & Stage 2 Cohort 16 (`cohort_16`) Pre-Registration
 
-**Status**: `DRAFT / AWAITING_OPERATOR_WINDOW_UTC` (no collector run launched).
+**Status**: `READY` (finalized prior to Cohort 16 launch).
 
 ---
 
@@ -29,12 +29,14 @@ Per Amendment 14 (§27.1) and `scripts/stats_analysis.py:classify_cohort4_outcom
 
 ---
 
-### 2. Stage 2 Cohort 16 (`cohort_16`) Pre-Registration (Awaiting Operator `start/end UTC`)
+### 2. Stage 2 Cohort 16 (`cohort_16`) Pre-Registration
 
-1. **Authorized Execution Window (`PENDING_OPERATOR_WINDOW_UTC`)**:
-   - **`start_utc`**: `[PENDING_OPERATOR_CONFIRMATION]` *(will be filled strictly upon operator supplying `start_utc`)*
-   - **`end_utc`**: `[PENDING_OPERATOR_CONFIRMATION]` *(will be filled strictly upon operator supplying `end_utc`; `+65 min` post-window tail allowed solely to close 60-minute horizons of admitted pools)*
-   - **Recommended Window Duration (§40.4 Calculation)**: At K15 empirical intake pace ($2.17..2.31\text{ pools/h}$), $N \ge 30$ requires $\ge 13.8\text{ h}$; **`15h 00m .. 16h 00m`** intake window is recommended with ~`15%` arrival-variance safety margin.
+1. **Authorized Execution Window (`14h 02m`, Ending `14:30 +05`)**:
+   - *Note on Operator Adjustment*: Earlier unlaunched reference (`18:30:00Z`) had `0` runs (`MISSED_BY_OPERATOR`); shifted per operator confirmation to launch cleanly without `--wait-for-window`.
+   - **`start_utc`**: **`2026-11-17T19:28:00Z`** (`2026-11-18T00:28:00+05:00`)
+   - **`end_utc`**: **`2026-11-18T09:30:00Z`** (`2026-11-18T14:30:00+05:00`)
+   - **Intake Duration**: **`14 hours 02 minutes`** ($\ge 13.81\text{ h}$ §40.4 threshold for $N \ge 30$; `+65 min` post-window tail allowed until `2026-11-18T10:35:00Z` / `15:35:00+05:00` solely to close 60-minute horizons of admitted pools).
+   - **Launch Mode & Start Tolerance**: Immediate launch **without `--wait-for-window`** (`+5 minutes` dynamic start tolerance strictly through `2026-11-17T19:33:00Z` / `2026-11-18T00:33:00+05:00`).
    - **Sample Size Gates**: `target_batch = 50`, `N_min = 30` ($N_{16} < 30 \implies$ `INSUFFICIENT_SAMPLE`).
 2. **Pre-Registered Hypotheses**:
    - **Primary Endpoint**: $p_4 = k_B / N_{16}$ evaluated against the frozen replication corridor **`[45.0%, 85.0%]`** after Gate 2 completeness (`unverified_ratio <= 10.0%`, `rpc_backfill_events_count == 0`, Option 4B 3-way partition).
@@ -55,9 +57,32 @@ Per Amendment 14 (§27.1) and `scripts/stats_analysis.py:classify_cohort4_outcom
 
 Because K15 lost tail WS connectivity during macOS `Clamshell Sleep` (`04:43:32Z` -> `Maintenance Sleep 04:47:49Z` -> `4x gaierror`), Cohort 16 requires the following host checklist prior to and throughout execution:
 
-1. **AC Power + `caffeinate`**: Keep host plugged into AC power and wrap/accompany the collector session with **`caffeinate -dimsu`** (preventing idle display/system/disk sleep for the full `intake + 65m` tail duration).
+1. **AC Power + `caffeinate`**: Keep host plugged into AC power and accompany the collector session with **`caffeinate -dimsu`** (preventing idle display/system/disk sleep for the full `intake + 65m` tail duration).
 2. **Lid Open Until `COMPLETED`**: **Do NOT close the laptop lid** (`Clamshell Sleep`) until `data/cohort16_session_summary.json` records `"status": "COMPLETED"` (even after `end_utc` closes intake, active 60m monitoring horizons continue for up to `+65 min`).
-3. **Pre-Launch Gate Checklist (To Run Only After Operator Confirms `start/end UTC`)**:
-   - Backup DB (`data/monitor_backup_pre_cohort16.sqlite3`) + 2x `PRAGMA integrity_check;`
-   - `--preflight` check
-   - Dedicated artifact flags: `--cohort cohort_16 --summary-path data/cohort16_session_summary.json --drain-csv data/cohort16_drain_verification.csv --audit-dir data/tx_audit/cohort16` (plus post-session `data/cohort16_lp_status_log.csv` export).
+3. **Pre-Launch Gate Checklist & Execution Commands**:
+   - Dedicated artifacts: `data/monitor_backup_pre_cohort16.sqlite3`, `data/cohort16_session_summary.json`, `data/cohort16_drain_verification.csv`, `data/cohort16_lp_status_log.csv` (post-session export), `data/tx_audit/cohort16/`.
+
+```bash
+sqlite3 data/monitor.sqlite3 ".backup 'data/monitor_backup_pre_cohort16.sqlite3'"
+sqlite3 data/monitor.sqlite3 "PRAGMA integrity_check;"
+sqlite3 data/monitor_backup_pre_cohort16.sqlite3 "PRAGMA integrity_check;"
+
+./.venv/bin/python scripts/run_cohort4_collector.py \
+  --cohort cohort_16 \
+  --start-utc 2026-11-17T19:28:00Z \
+  --end-utc 2026-11-18T09:30:00Z \
+  --target-batch 50 \
+  --summary-path data/cohort16_session_summary.json \
+  --drain-csv data/cohort16_drain_verification.csv \
+  --audit-dir data/tx_audit/cohort16 \
+  --preflight
+
+./.venv/bin/python scripts/run_cohort4_collector.py \
+  --cohort cohort_16 \
+  --start-utc 2026-11-17T19:28:00Z \
+  --end-utc 2026-11-18T09:30:00Z \
+  --target-batch 50 \
+  --summary-path data/cohort16_session_summary.json \
+  --drain-csv data/cohort16_drain_verification.csv \
+  --audit-dir data/tx_audit/cohort16
+```
