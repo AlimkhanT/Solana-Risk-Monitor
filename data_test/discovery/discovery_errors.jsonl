@@ -250,3 +250,23 @@
 {"utc_time": "2026-11-17T04:49:33.275517+00:00", "type": "WS_EXCEPTION", "details": "gaierror: [Errno 8] nodename nor servname provided, or not known (attempt #3, backoff 9.95s)", "downtime_s": 102.52}
 {"utc_time": "2026-11-17T04:49:43.265877+00:00", "type": "WS_EXCEPTION", "details": "gaierror: [Errno 8] nodename nor servname provided, or not known (attempt #4, backoff 19.1s)", "downtime_s": 112.51}
 {"utc_time": "2026-11-17T04:50:02.427785+00:00", "type": "WS_EXCEPTION", "details": "gaierror: [Errno 8] nodename nor servname provided, or not known (attempt #5, backoff 35.88s)", "downtime_s": 131.67}
+{"utc_time": "2026-11-17T19:45:59.053946+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.35s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T19:46:02.222366+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.17s", "downtime_s": 3.17}
+{"utc_time": "2026-11-17T19:46:10.155023+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.19s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T19:46:12.964020+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.81s", "downtime_s": 2.81}
+{"utc_time": "2026-11-17T20:57:26.723170+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.47s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T20:57:29.961578+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.24s", "downtime_s": 3.24}
+{"utc_time": "2026-11-17T21:36:40.071299+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.27s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T21:36:43.091588+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.02s", "downtime_s": 3.02}
+{"utc_time": "2026-11-17T21:44:33.099534+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.38s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T21:44:36.020230+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.92s", "downtime_s": 2.92}
+{"utc_time": "2026-11-17T21:44:37.621334+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.24s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T21:44:40.480576+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.86s", "downtime_s": 2.86}
+{"utc_time": "2026-11-17T23:27:32.392591+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.34s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-17T23:27:35.488502+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 3.10s", "downtime_s": 3.1}
+{"utc_time": "2026-11-18T02:44:07.484857+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.28s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-18T02:44:10.371219+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.89s", "downtime_s": 2.89}
+{"utc_time": "2026-11-18T06:39:16.323102+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.05s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-18T06:39:19.029629+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.71s", "downtime_s": 2.71}
+{"utc_time": "2026-11-18T08:59:35.464384+00:00", "type": "WS_CLOSED", "details": "Code 1006:  (attempt #1, backoff 2.0s)", "downtime_s": 0.0}
+{"utc_time": "2026-11-18T08:59:38.106365+00:00", "type": "WS_RECONNECTED", "details": "Stream reconnected after 2.64s", "downtime_s": 2.64}

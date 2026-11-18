@@ -1710,11 +1710,149 @@ In accordance with §27.1 (Amendment 14) and `scripts/stats_analysis.py:classify
 
 ---
 
+## 42. STAGE 2 COHORT 16 EXECUTION RESULTS, MECHANISM REFUTATION (`REPLICATION_REFUTED`) & DESCRIPTIVE `K12–K16` COMPARISON (2026-11-18)
+
+### 42.1 Primary Verdict (`REPLICATION_REFUTED`), Official Metrics & Operational Telemetry
+
+1. **Execution Window, Sample Size & Integrity**:
+   - **Intake Window (§41.2, Amendment 22)**: `2026-11-17T19:28:00Z` .. `2026-11-18T09:30:00Z` (`14h 02m`; `session_start_utc = 2026-11-17T19:31:20.922852Z`, `session_end_utc = 2026-11-18T10:22:51.582176Z`, `+52.86m` horizon-closing tail). Observed intake pace: `41 / 14.0333 h = 2.9216 pools/h` (`41 / 13.9775 h = 2.9333 pools/h` over active intake).
+   - **Admitted Sample Size (Gate 1 PASSED)**: **$N_{16} = 41 \ge N_{\min} = 30$** (`observations.id = 561..601`; `pools_with_creator_count = 41/41` [`100.0%`], `excluded_pools_count = 0`, `rejected_pools_count = 7`, `scheduled_checks.cancel_reason = 0`).
+   - **DB & Operational Status**: Collector remained `IN_PROGRESS` continuously without `DEGRADED`, finished with `status = "COMPLETED"`, `rpc_backfill_events_count = 0`, and `PRAGMA integrity_check = ok`.
+   - **Committed Artifacts**: `data/cohort16_session_summary.json`, `data/cohort16_drain_verification.csv` (`32` rows), `data/cohort16_lp_status_log.csv` (`71` rows exported from SQLite `observations.id = 561..601`), `data/tx_audit/cohort16/` (`32` JSON files across `18` `pool_*` dirs), `data_test/discovery/session_20261117_193120.jsonl` (`41` events), and `data_test/discovery/discovery_errors.jsonl` (`20` K16 WS events).
+
+2. **Official Classification Strictly via `classify_cohort4_outcome(...)` (`scripts/stats_analysis.py`)**:
+   - **Option 4B Drain Partition**:
+     - `k_early_rug = 8` (`failed_start = 1`, `EARLY_RUG == POSITIVE`: `#561, #573, #577, #579, #581, #588, #590, #593`; `19.51%`, CP 95% `[8.82%, 34.87%]`).
+     - `k_post_baseline = 13` (`POOL_RESERVE_DROP_90 == POSITIVE` with `failed_start = 0`); `k_drained = 21` (`51.22%`, CP 95% `[35.13%, 67.12%]`).
+     - `k_withdraw = 12` (`k_B = 10` [`#563, #569, #571, #574, #578, #587, #589, #592, #596, #600`] + **`k_withdraw_non_B = 2`** [`#564, #570`]).
+     - **`k_swap_dump = 1`** (`#568`: `DROP_90 = POSITIVE` at `+9.27m`, `PRICE_CRASH = POSITIVE`, `LIQUIDITY_REMOVED_75 = NEGATIVE`, `LIQUIDITY_REMOVED_90 = NEGATIVE`, `0` `Withdraw`s).
+     - `k_unverified = 0`, `k_verified = 13` (**Gate 2 PASSED**: `unverified_ratio = 0 / 13 = 0.00% <= 10.0%`, margin `+0.10`, headroom `1` pool).
+     - `incomplete_count = 8`, `k_b_incomplete = 0` (`n_complete = 33`).
+   - **Verdict Output (`classify_cohort4_outcome(41, 21, 10, 13, 8, 8, 0, 0, 1)`, zero manual overrides)**:
+     - **`classification`**: **`REPLICATION_REFUTED`**
+     - **`mechanism_status`**: **`REPLICATION_REFUTED`** (`reason`: *"Criterion B conformity 76.9% < 90% threshold among drained pools (highest priority refute)"*)
+     - **`rate_status`**: **`RATE_DRIFT`** (strictly below pre-registered `[45.0%, 85.0%]` corridor)
+     - **`conformity_ratio`**: **`10 / 13 = 76.92%` (`0.7692` < `90.0%`)**, exact CP 95% `[46.19%, 94.96%]` (`withdraw_only_conformity_ratio = 10 / 12 = 83.33%` [`0.8333`], CP 95% `[51.59%, 97.91%]`)
+     - **Official $\hat{p}_4 = k_B / N_{16}$**: **`10 / 41 = 24.39%` (`0.2439`)**, exact two-sided 95% Clopper-Pearson CI **`[12.36%, 40.30%]`** (Wilson 95%: `[13.83%, 39.34%]`).
+     - *Non-official Descriptive Sensitivity (`§41.1`)*: `k_withdraw / N = 12 / 41 = 29.27%` (CP 95% `[16.13%, 45.54%]`); non-`EARLY_RUG` `k_B / 33 = 10 / 33 = 30.30%` (CP 95% `[15.59%, 48.71%]`), `k_withdraw / 33 = 12 / 33 = 36.36%` (`[20.40%, 54.88%]`), `DROP_90 / 33 = 13 / 33 = 39.39%` (`[22.91%, 57.86%]`); `coverage_ok == 1` non-`EARLY_RUG` `k_B / 30 = 9 / 30 = 30.00%` (`[14.73%, 49.40%]`); complete-snapshots sensitivity `10 / 33 = 30.30%`.
+
+3. **Forensic Notes on Non-`CritB = 1` Mechanisms & `CollectCpFees` False-Withdraw Appearances**:
+   - **Why `k_withdraw_non_B = 2` (`#564`, `#570` — creator `FFM8Gb9J...`)**: Creator executed staged multi-step partial `Withdraw`s instead of a single 100% LP burn (`#564`: 4 txs over `+7.63m..+8.78m`, LP `632.32B -> 17.29B`, wSOL `-452.79M`, reserve `1.8%` of $R_0$; `#570`: 5 halving txs over `+16.20m..+21.04m`, LP `543.23B -> 16.98B`, wSOL `-303.51M`, reserve `3.16%` of $R_0$). Because `parse_drain_transaction` (`src/risk_monitor/tx_parser.py:251,280`) requires `p_amt == 0` on a single tx, each tx recorded `creator_lp_pre = 0, lp_mint = '', creator_lp_share_pre = 0.0, Criterion B = 0`. Per §41.1, `#564` & `#570` belong to `k_withdraw` and are excluded from `k_B`.
+   - **Amendment 14 `Swap`-Dump Rule Tested (`#568`)**: `#568` dropped reserve from `100,000,000` to `7,514` lamports (`0.0075%` of $R_0$) by `+9.27m` with `PRICE_CRASH = POSITIVE`, `LIQUIDITY_REMOVED_75/90 = NEGATIVE`, and `0` `Withdraw`s (`INITIAL: LP_HELD_BY_CREATOR` untouched). Even on `Withdraw`-only conformity (`10 / 12 = 83.33%`), conformity remains below `90%`.
+   - **Raydium Locker `CollectCpFees` & Unrelated Aggregator `Withdraw` in `CDV` (`#562`, `#575`)**: Both `#562` and `#575` stayed `DROP_90 = NEGATIVE` (`survivor`, `0` rug drains). On `#562`, creator locked `82%` + `14.8%` LP into Raydium Locker (`3f7GcQ...`) at `+27.34m` & `+41.56m`, burned the remaining `3.2%` (`BurnChecked`) at `+42.84m`, and later called `LockrWmn6K5t... CollectCpFees` (`7` post-horizon txs `+60.93m..+221.98m`, internally invoking inner CPMM `Withdraw` for accrued fees, `CritB = 0`) plus `1` third-party `v0`/ALT Jupiter multi-hop swap (`3E3yKCbM...`, `+148.19m`, `wsol_delta = 0`, `signer_is_creator = 0`) that emitted Meteora `Instruction: Withdraw` while referencing `8CwTHL6s...` in `loadedAddresses.writable`. On `#575`, LP was held in Locker (`3f7GcQ...` owner of `3,721,291,879` LP) and an in-horizon `+4.29m` `LockrWmn CollectCpFees` tx withdrew only `-13,488` lamports (`0.036%` of $R_0$, `CritB = 0`).
+
+4. **Network Telemetry, Jupiter Gap & Amendment 20 Live Verification**:
+   - **Host & WebSocket Stability (`caffeinate` + open lid)**: `0` `TimeoutError`, `0` `gaierror`, `ws_connections_count = 11`, **`reconnect_count = 10`** (all brief `Code 1006` drops recovering on attempt #1 in `2.64s..3.24s`: `19:45:59Z [3.17s]`, `19:46:10Z [2.81s]`, `20:57:26Z [3.24s]`, `21:36:40Z [3.02s]`, `21:44:33Z [2.92s]`, `21:44:37Z [2.86s]`, `23:27:32Z [3.10s]`, `02:44:07Z [2.89s]`, `06:39:16Z [2.71s]`, `08:59:35Z [2.64s]`), **`total_downtime_seconds = 29.35 s`**, **`unobserved_gaps_count = 10`**, **`estimated_missed_events = 0`**, `cpmm_other_notifications_count = 312,648`.
+   - **Single Jupiter Quote Stall (`source_gaps`)**: `jupiter source_error` at `2026-11-17T21:37:42Z..21:39:15Z` (`93 s`) blocked scheduler ticks (`chk[30]` `#572` `+97.09s`, `chk[45]` `#571` `+151.38s`) and produced all `coverage_ok = 0` labels on `#570` (`chk[60]` missed), `#571` (`chk[46..47]` missed), and `#572` (`chk[31..32]` missed).
+   - **Withdraw Pipeline & Amendment 20**: `withdraw_received = 3,436`, `withdraw_fetched = 3,436` (`100.0%`), `fetch_failed = 0`, `matched = 32`, `db_recorded = 32`, `db_error = 0`, `withdraw_ws_block_seconds = 0.182436 s`, `withdraw_queue_max_depth = 9`, `withdraw_queue_latency_max_seconds = 3.364797 s`, `withdraw_buffer_enqueued = 3,404`, `withdraw_buffer_matched = 0`, `withdraw_buffer_expired = 3,404`, `withdraw_buffer_size = 0`; **`lp_withdraw_auditor_consistent = true`** (`lp_withdraw_events_count = 32`, `lp_status_log_rows_count = 71`, **`lp_tracker_only_withdraw_count = 0`**, **`withdraw_auditor_only_count = 0`**, **`post_baseline_unexplained_by_either_count = 0`**). **Amendment 20 `v0`/ALT live hit**: `#562` tx `3E3yKCbM...` (`ver = 0`, `in_static = False`, `in_loaded = True`) matched symmetrically by `WithdrawAuditor` & `LPTracker`.
+
+### 42.2 Eight `incomplete_snapshots` Pools & All `41` Pools Complete Table
+
+1. **Eight `incomplete_snapshots` Pools (`incomplete_snapshots_count = 8`) & Non-`EARLY_RUG` `coverage_ok = 0` Pools**:
+   - In `scripts/run_cohort4_collector.py:854-868`, `incomplete_snapshots_count` counts pools with `failed_start = 1` OR `snaps / checks < 0.90`. All **`8`** pools with `incomplete_snapshots` are the **`8` `EARLY_RUG` (`failed_start = 1`) pools**: `#561, #573, #577, #579, #581, #588, #590, #593` (`snaps/checks = 1/1 [100%]`, baseline buy quote `ROUTE_LOSS`, `EARLY_RUG = POSITIVE [coverage_ok = 1]`, `POOL_RESERVE_DROP_90 = NOT_APPLICABLE [coverage_ok = 1]`).
+   - Among all `33` non-`EARLY_RUG` pools, **`0/33`** had `snaps/checks < 90%` (minimum `58/61 = 95.08%`): `#564` (`59/61`, `20:42:14Z` & `20:58:14Z` sequential lag `~29s`, `coverage_ok = 1`), **`#570`** (`60/61`, missed `chk[60]` `21:37:03Z` -> `DROP90 = POSITIVE`, **`coverage_ok = 0`**, `final_check_invalid`), **`#571`** (`58/61`, missed `21:35:13Z` & `21:37:13..21:38:13Z` -> `DROP90 = POSITIVE`, **`coverage_ok = 0`**, `consecutive_missing`), **`#572`** (`59/61`, missed `21:37:05..21:38:05Z` -> `DROP90 = UNKNOWN`, **`coverage_ok = 0`**, `consecutive_missing`). Remaining `29/33` active pools achieved `61/61` (`100%`, `coverage_ok = 1`).
+
+2. **All 41 Cohort 16 Pools (`#561..#601`, `lp_status_log` = `71` rows across `33` active pools)**:
+
+| `#ID` | Class | LP Status & Appearance (`+dt min`, UTC) | Drain Time (`+dt min`, UTC / `CDV`) | Snaps | `cov_ok` |
+| :---: | --- | --- | --- | :---: | :---: |
+| `#561` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`19:46:11Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#562` | `survivor` | `HELD` (`+0.00m`) -> `LOCK` `3f7GcQ` (`+27.34m`, `+41.56m`) -> `PART_BURN` (`+42.84m`, `20:30:03Z`) | No drain (`DROP90=NEG`; `7` post-hor. `CollectCpFees` `+60.93..+221.98m` + `1` `v0` swap `wsol=0` `+148.19m`, `CritB=0`) | `61/61` | `1` |
+| `#563` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +1.42m`, `20:03:38Z`) | `+1.45m` (`20:03:39Z`, `CritB=1`, `DROP90 +2.16m`) | `61/61` | `1` |
+| `#564` | `drain в горизонте` (`k_withdraw_non_B`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`4x Withdraw +7.61..+8.76m`) | `+7.63..+8.78m` (`20:10:52..20:12:01Z`, `4x CritB=0`, `DROP90 +9.31m`) | `59/61` | `1` |
+| `#565` | `survivor` | `HELD` (`+0.00m`, `20:07:06Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#566` | `survivor` | `HELD` (`+0.00m`, `20:11:02Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#567` | `survivor` | `HELD` (`+0.00m`, `20:13:04Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#568` | `swap-dump` (`k_swap_dump`) | `HELD` (`+0.00m`, `20:34:04Z`) | `+9.27m` snapshot (`0` `Withdraw`, `LIQ90=NEG`) | `61/61` | `1` |
+| `#569` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +31.56m`, `21:05:40Z`) | `+31.58m` (`21:05:41Z`, `CritB=1`, `DROP90 +32.43m`) | `61/61` | `1` |
+| `#570` | `drain в горизонте` (`k_withdraw_non_B`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`5x Withdraw +16.19..+21.02m`) | `+16.20..+21.04m` (`20:53:15..20:58:06Z`, `5x CritB=0`, `DROP90 +21.21m`) | `60/61` | **`0`** |
+| `#571` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +37.92m`, `21:29:08Z`) | `+37.94m` (`21:29:09Z`, `CritB=1`, `DROP90 +38.25m`) | `58/61` | **`0`** |
+| `#572` | `post-horizon drain` | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +75.77m`, `22:21:51Z`) | `+75.78m` (`22:21:51Z`, `CritB=1`; 60m `DROP90=UNKNOWN`) | `59/61` | **`0`** |
+| `#573` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`21:58:01Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#574` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +6.04m`, `22:07:08Z`) | `+6.06m` (`22:07:08Z`, `CritB=1`, `DROP90 +7.11m`) | `61/61` | `1` |
+| `#575` | `survivor` *(Locker fee harvest)* | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +4.27m`) -> `TRANSFERRED` (`+129.38m`, `00:17:33Z`) | No drain (`DROP90=NEG`; `+4.29m` `CollectCpFees` `-13,488` lamports, `3f7GcQ` holds LP, `CritB=0`) | `61/61` | `1` |
+| `#576` | `survivor` | `HELD` (`+0.00m`, `22:56:12Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#577` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`23:25:12Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#578` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +7.00m`, `23:34:15Z`) | `+7.01m` (`23:34:15Z`, `CritB=1`, `DROP90 +7.13m`) | `61/61` | `1` |
+| `#579` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`23:29:06Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#580` | `survivor` | `HELD` (`+0.00m`, `23:41:10Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#581` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`23:45:14Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#582` | `survivor` | `HELD` (`+0.00m`, `23:57:14Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#583` | `survivor` | `HELD` (`+0.00m`, `00:14:06Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#584` | `survivor` | `HELD` (`+0.00m`, `00:33:15Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#585` | `survivor` | `HELD` (`+0.00m`, `00:41:10Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#586` | `post-horizon drain` | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +321.24m`, `06:25:17Z`) | `+321.25m` (`06:25:17Z`, `CritB=1`, `DROP90=NEG`) | `61/61` | `1` |
+| `#587` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +6.55m`, `01:45:36Z`) | `+6.56m` (`01:45:36Z`, `CritB=1`, `DROP90 +7.22m`) | `61/61` | `1` |
+| `#588` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`01:46:11Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#589` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +5.52m`, `02:24:42Z`) | `+5.55m` (`02:24:43Z`, `CritB=1`, `DROP90 +6.25m`) | `61/61` | `1` |
+| `#590` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`02:36:06Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#591` | `post-horizon drain` | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +132.48m`, `06:26:41Z`) | `+132.50m` (`06:26:41Z`, `CritB=1`, `DROP90=NEG`) | `61/61` | `1` |
+| `#592` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +24.64m`, `05:21:49Z`) | `+24.65m` (`05:21:49Z`, `CritB=1`, `DROP90 +25.16m`) | `61/61` | `1` |
+| `#593` | `EARLY_RUG` | `—` (`failed_start=1`) | Pre-baseline `ROUTE_LOSS` (`05:11:05Z`) | `1/1` | `1` (`EARLY=1`) |
+| `#594` | `survivor` | `HELD` (`+0.00m`) -> `LOCK` `3f7GcQ` (`+0.53m`, `05:14:34Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#595` | `survivor` | `HELD` (`+0.00m`) -> `LP_FULLY_BURNED` (`+0.42m`, `05:36:31Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#596` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +11.67m`, `06:25:46Z`) | `+11.69m` (`06:25:47Z`, `CritB=1`, `DROP90 +12.21m`) | `61/61` | `1` |
+| `#597` | `post-horizon drain` | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +60.79m`, `07:37:55Z`) | `+60.81m` (`07:37:56Z`, `CritB=1`, `DROP90=NEG`) | `61/61` | `1` |
+| `#598` | `survivor` | `HELD` (`+0.00m`, `07:36:11Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#599` | `survivor` | `HELD` (`+0.00m`, `07:39:03Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+| `#600` | `drain в горизонте` (`CritB=1`) | `HELD` (`+0.00m`) -> `UNKNOWN` (`Withdraw +11.06m`, `08:09:08Z`) | `+11.08m` (`08:09:09Z`, `CritB=1`, `DROP90 +11.18m`) | `61/61` | `1` |
+| `#601` | `survivor` | `HELD` (`+0.00m`, `09:22:07Z`) | `—` (`DROP90=NEG`) | `61/61` | `1` |
+
+*(Abbrev.: `HELD = LP_HELD_BY_CREATOR`; `LOCK 3f7GcQ = LP_TRANSFERRED` via `TransferChecked / LockCpLiquidity` to PDA `3f7GcQFG397GAaEnv51zR6tsTVihYRydnydDD1cXekxH`; `PART_BURN = LP_PARTIALLY_BURNED`; `#575` & `#562` had `0` drains.)*
+
+### 42.3 Exploratory Stage 2 LP Breakdown & Landmark Slices `t = 3 min` / `t = 15 min` (No Pooling, No p-values)
+
+*Disclaimer: Strictly exploratory Stage 2 analysis; Cohort 16 is NOT pooled with K14 or K15, and no p-values are treated as proof.*
+
+1. **Full 60-Minute Protected LP Distribution**:
+   - Protected LP inside 60m horizon: **`3 / 16` (`18.75%`, CP 95% `[4.05%, 45.65%]`)** strictly in `lp_status_log` (`#594` Locker `+0.53m`, `#595` Burn `+0.42m`, `#562` Locker `+27.34m/+41.56m` + Burn `+42.84m`), or **`4 / 16` (`25.00%`, CP 95% `[7.27%, 52.38%]`)** including `#575` (on-chain LP in `3f7GcQ...` Locker observed during `+4.29m CollectCpFees`), vs. **`0 / 13` (`0.00%`, CP 95% `[0.00%, 24.71%]`)** among in-horizon `DROP_90 = POSITIVE` drains and **`0 / 4` (`0.00%`)** among genuine post-horizon `CritB = 1` drains (`0 / 17` combined).
+
+2. **Exploratory Landmark `t = 3 min` (`t <= 180.0 s`)**:
+   - Excluded: `EARLY_RUG` (`8`: `#561, #573, #577, #579, #581, #588, #590, #593`); drained `<= 3m` (`1`: `#563` at `+1.45m`). Alive & undrained: `n = 32`.
+
+| Group at `t = 3 min` | `n` | In-Horizon Drain (`DROP90=POS`) | CP 95% (In-Horizon) | Post-Horizon Drain (`>60m CritB=1`) | Total Drain (`DROP90+Post`) | CP 95% (Total) |
+| --- | ---: | ---: | :---: | ---: | ---: | :---: |
+| `LP_FULLY_BURNED` (`#595` `+0.42m`) | `1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` | `0 / 1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` |
+| `LP_TRANSFERRED` (Locker: `#594` `+0.53m`) | `1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` | `0 / 1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` |
+| *Protected LP at `t = 3 min` (`#594, #595`)* | **`2`** | **`0 / 2` (`0.00%`)** | **`[0.00%, 84.19%]`** | **`0 / 2`** | **`0 / 2` (`0.00%`)** | **`[0.00%, 84.19%]`** |
+| `LP_HELD_BY_CREATOR` (`30` pools) | **`30`** | **`12 / 30` (`40.00%`)** | **`[22.66%, 59.40%]`** | **`4 / 30`** (`#572, #586, #591, #597`) | **`16 / 30` (`53.33%`)** | **`[34.33%, 71.66%]`** |
+| *Subset `CritB=1` only (`HELD`, `n=30`)* | `30` | `9 / 30` (`30.00%`) | `[14.73%, 49.40%]` | `4 / 30` | `13 / 30` (`43.33%`) | `[25.46%, 62.57%]` |
+| All alive & undrained at `t = 3 min` | `32` | `12 / 32` (`37.50%`) | `[21.10%, 56.31%]` | `4 / 32` | `16 / 32` (`50.00%`) | `[31.89%, 68.11%]` |
+
+3. **Exploratory Landmark `t = 15 min` (`t <= 900.0 s`)**:
+   - Excluded: `EARLY_RUG` (`8`); drained `<= 15m` (`9`: `#563 +1.45m`, `#564 +7.63m`, `#568 +9.27m [swap-dump]`, `#574 +6.06m`, `#578 +7.01m`, `#587 +6.56m`, `#589 +5.55m`, `#596 +11.69m`, `#600 +11.08m`; note `#575` at `+4.29m` was `LockrWmn CollectCpFees` `-13,488` lamports with `DROP90=NEGATIVE`, NOT a drain). Alive & undrained: `n = 24`.
+
+| Group at `t = 15 min` | `n` | In-Horizon Drain (`DROP90=POS`) | CP 95% (In-Horizon) | Post-Horizon Drain (`>60m CritB=1`) | Total Drain (`DROP90+Post`) | CP 95% (Total) |
+| --- | ---: | ---: | :---: | ---: | ---: | :---: |
+| `LP_FULLY_BURNED` (`#595`) | `1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` | `0 / 1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` |
+| `LP_TRANSFERRED` (Locker: `#594`) | `1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` | `0 / 1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` |
+| *Protected LP in `lp_status_log` at `t = 15m`* | **`2`** | **`0 / 2` (`0.00%`)** | **`[0.00%, 84.19%]`** | **`0 / 2`** | **`0 / 2` (`0.00%`)** | **`[0.00%, 84.19%]`** |
+| `UNKNOWN` (`#575`: `CollectCpFees` `+4.27m`, LP in `3f7GcQ`) | `1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` | `0 / 1` | `0 / 1` (`0.00%`) | `[0.00%, 97.50%]` |
+| `LP_HELD_BY_CREATOR` (`21` pools; `#562` locked later at `+27.34m`) | **`21`** | **`4 / 21` (`19.05%`)** | **`[5.45%, 41.91%]`** | **`4 / 21`** (`#572, #586, #591, #597`) | **`8 / 21` (`38.10%`)** | **`[18.11%, 61.56%]`** |
+| *Subset `CritB=1` only (`HELD`, `n=21`)* | `21` | `3 / 21` (`14.29%`) | `[3.05%, 36.34%]` | `4 / 21` | `7 / 21` (`33.33%`) | `[14.59%, 56.97%]` |
+| *Unprotected raw `lp_status_log` (`HELD + #575`, `n=22`)* | `22` | `4 / 22` (`18.18%`) | `[5.19%, 40.28%]` | `4 / 22` | `8 / 22` (`36.36%`) | `[17.20%, 59.34%]` |
+| All alive & undrained at `t = 15 min` | `24` | `4 / 24` (`16.67%`) | `[4.74%, 37.38%]` | `4 / 24` | `8 / 24` (`33.33%`) | `[15.63%, 55.32%]` |
+
+### 42.4 Descriptive Comparison of $\hat{p}_4$ Across `K12–K16` (Strictly Non-Pooled)
+
+| Cohort | $N$ | $k_{\text{early}}$ | $k_{\text{post}}$ | $k_{\text{withdraw}}$ (`non_B`) | $k_{\text{swap}}$ | $k_{\text{unver}}$ (`Gate 2`) | $k_B$ | `conformity` | Official $\hat{p}_4 = k_B / N$ | CP 95% CI | Official Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | :---: | --- |
+| **K12** (§29) | `45` | `7` | `22` | `21` (`0`) | `0` | `1` (`4.55%`) | `21` | `21/21` (`100.0%`) | **`21/45` (`46.67%`)** | `[31.66%, 62.13%]` | `REPLICATED_WITHIN_BOUNDS` |
+| **K13** (§31) | `45` | `4` | `26` | `26` (`0`) | `0` | `0` (`0.00%`) | `26` | `26/26` (`100.0%`) | **`26/45` (`57.78%`)** | `[42.15%, 72.34%]` | `REPLICATED_WITHIN_BOUNDS` |
+| **K14** (§37) | `47` | `12` | `19` | `17` (`0`) | `0` | `2` (`10.53%` ❌) | `17` | *expl.* `17/17` (`100.0%`) | *expl.* `17/47` (`36.17%`) | `[22.67%, 51.48%]` | `MEASUREMENT_INCOMPLETE` |
+| **K15** (§40) | `18` | `1` | `6` | `6` (`1`: `#560`) | `0` | `0` (`0.00%`) | `5` | *expl.* `5/6` (`83.33%`) | *expl.* `5/18` (`27.78%`) | `[9.69%, 53.48%]` | `INSUFFICIENT_SAMPLE` |
+| **K16** (§42) | `41` | `8` | `13` | `12` (`2`: `#564,#570`) | `1` | `0` (`0.00%`) | `10` | **`10/13` (`76.92%`)** | **`10/41` (`24.39%`)** | **`[12.36%, 40.30%]`** | **`REPLICATION_REFUTED`** (`RATE_DRIFT`) |
+
+Descriptively (without pooling), $\hat{p}_4$ declined from `K12` (`46.67%`) and `K13` (`57.78%`) through the non-primary `K14` (`36.17%`) and `K15` (`27.78%`) sessions to **`24.39%`** in valid cohort **`K16`** (`[12.36%, 40.30%]` entirely below the `[45.0%, 85.0%]` corridor), while `conformity_ratio` fell to **`76.92%`** due to both the first valid-session `k_swap_dump = 1` (`#568`) and `k_withdraw_non_B = 2` staged partial withdraws (`#564, #570`). Past verdicts (`K8`, `K10–K15`), thresholds, Criterion B, `[45.0%, 85.0%]`, Option 4B, and Gate 2 remain unchanged; **K17 is not started**.
+
+---
+
 ## PRE_REGISTRATION_STATUS
 
-- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED), 21 (Cohort 15 Completed: `INSUFFICIENT_SAMPLE`) & 22 (**`READY`**, Cohort 16) — Option 4B.
+- Protocol frozen with Amendments 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 (IMPLEMENTED), 21 (Cohort 15 Completed: `INSUFFICIENT_SAMPLE`) & 22 (Cohort 16 Completed: **`REPLICATION_REFUTED`** / `RATE_DRIFT`) — Option 4B.
+- Cohort 16 session completed (`2026-11-17T19:31:20.922852Z` .. `2026-11-18T10:22:51.582176Z`, authorized `2026-11-17T19:28:00Z..2026-11-18T09:30:00Z` [`14h 02m`], $N_{16} = 41 \ge 30$, `k_post_baseline = 13`, `k_early_rug = 8`, `k_drained = 21`, `k_withdraw = 12` [`k_B = 10`, `k_withdraw_non_B = 2` on `#564, #570`], `k_swap_dump = 1` [`#568`], `k_unverified = 0`, `unverified_ratio = 0.0%` Gate 2 pass, `rpc_backfill_events_count = 0`, `withdraw_fetched = 3436/3436`, `lp_withdraw_auditor_consistent = true`, `reconnect_count = 10`, `total_downtime_seconds = 29.35s`, `estimated_missed_events = 0`): Primary verdict **`REPLICATION_REFUTED`** (`conformity_ratio = 10/13 = 76.92% < 90.0%`, `withdraw_only = 10/12 = 83.33%`; secondary `RATE_DRIFT` with **`p4 = k_B / N = 10/41 = 24.39%`**, CP 95% **`[12.36%, 40.30%]`**, descriptive `k_withdraw / N = 12/41 = 29.27%`); Amendment 20 live `v0`/ALT caught `#562` tx `3E3yKCbM...`; `#562` & `#575` noted as `survivor` (`DROP90 = NEGATIVE`, `CollectCpFees` `CritB = 0`); `incomplete_snapshots = 8` (all 8 `EARLY_RUG` `fs=1 cov_ok=1`; `3` active pools `#570, #571, #572` had `cov_ok = 0` from `21:37:42..21:39:15Z` Jupiter gap); exploratory Stage 2 LP protected `3/16` (`#594, #595, #562`) [`4/16` incl. `#575` Locker] vs `0/13` in-horizon / `0/4` post-horizon drains (`t=3m` `0/2` vs `12/30` in-hor / `16/30` total; `t=15m` `0/2` vs `4/21` in-hor / `8/21` total); strictly non-pooled with K8 & K10–K15; verdicts unchanged; K17 not started (see §41–§42).
 - Amendment 22 Canonical Definition (§41.1, non-retroactive): pools whose `Withdraw` rows all have `Criterion B = 0` (`k_withdraw_non_B`, e.g., K11 `#398` and K15 `#560`) belong to `k_withdraw` and `k_verified` (Gate 2 `unverified_ratio` unchanged), whereas **officially `p4 = k_B / N`** uses strictly `k_B` (`Criterion B = 1` in-horizon post-baseline pools) as numerator (`k_withdraw / N` reported solely as descriptive sensitivity when `k_withdraw_non_B > 0`); all past verdicts unchanged.
-- Amendment 22 / Cohort 16 Authorized Window (§41.2, `docs/amendment22_draft.md`): **`READY`** — **`2026-11-17T19:28:00Z` .. `2026-11-18T09:30:00Z`** (`2026-11-18T00:28:00+05:00` .. `2026-11-18T14:30:00+05:00`, `14h 02m` intake, start without `--wait-for-window`, `+5m` tolerance to `19:33:00Z`, `target_batch = 50`, `N_min = 30`; prior unlaunched `18:30:00Z` reference `0` runs); Amendment 20 active; frozen `[45%, 85%]` corridor, thresholds, Option 4B, and Gate 2 unchanged; secondary exploratory Stage 2 LP check; strictly non-pooled with `K8/K10–K15`; mandatory operational conditions **`caffeinate`** + **lid kept open until `COMPLETED`**.
+- Amendment 22 / Cohort 16 Authorized Window (§41.2, `docs/amendment22_draft.md`): **`COMPLETED`** — **`2026-11-17T19:28:00Z` .. `2026-11-18T09:30:00Z`** (`2026-11-18T00:28:00+05:00` .. `2026-11-18T14:30:00+05:00`, `14h 02m` intake, start without `--wait-for-window`, `+5m` tolerance to `19:33:00Z`, `target_batch = 50`, `N_min = 30`; prior unlaunched `18:30:00Z` reference `0` runs); Amendment 20 active; frozen `[45%, 85%]` corridor, thresholds, Option 4B, and Gate 2 unchanged; secondary exploratory Stage 2 LP check; strictly non-pooled with `K8/K10–K15`; mandatory operational conditions **`caffeinate`** + **lid kept open until `COMPLETED`**.
 - Retrospective On-Chain `lp_mint` Audit & Sensitivity Analysis (`§38`, read-only): `104` non-CDV pools audited across `K8, K10 (ref), K11–K13` (`0` missing `lp_mint`, `0` `truncated_50`, full `v0` `meta.loadedAddresses` handling); **`0` hidden in-horizon `Withdraw`s among `TRUE_SURVIVOR`**; `#415` (`K12`) classified strictly as **WS Gap #1** (`510.70s` outage, NOT `v0`/ALT); `#283` (`K8`) uncovered as uncommitted `cohort_label = NULL` visibility race (`BmtLkJ3v...` arrived in Stream A at `+4.95s`, `10.60s` prior to `conn.commit()`, exploratory note without changing §21 verdict); `#331/#348` (`K10`) confirmed `0-Withdraw` physical `Swap`-dumps; `3` live-session `v0`/ALT post-horizon misses (`#333, #426, #449`) + `18` post-session `Withdraw`s recorded; `K14` `~19:06 UTC` gap confirmed `3.13s` with `20/20` LP resubscription ACKs and `0` missed LP events. All prior cohort verdicts strictly unchanged.
 - Amendment 20 (`docs/amendment20_draft.md`, draft `266c670`, status: **IMPLEMENTED**, commit `77e1bb7`, tests: **`60/60 collector`** [`tests/test_cohort4_collector.py`] + **`5/5 lp_tracker`** [`tests/test_lp_tracker.py`], verified live in K15): implemented (a) full `v0` static `accountKeys` + `meta.loadedAddresses` (`writable`/`readonly`) matching via `_extract_all_account_keys`, (b) bounded short-TTL in-memory re-matching buffer (`30.0s`, max `500`) for `#517`/`#283` pre-commit races (preserving `rpc_backfill_events_count == 0`, single-use `getTransaction` permit, Option 4B filter, post-window-close boundary, and no duplicate write on immediate match), (c) read-only `session_summary` consistency check between `LPTracker` and `WithdrawAuditor` (`lp_tracker_only_withdraw_count`, `withdraw_auditor_only_count`, `post_baseline_unexplained_by_either_count`, `lp_withdraw_auditor_consistent`), and (d) `#534`/`#517`/`#283`/reconciliation regression tests; all frozen thresholds, `[45.0%, 85.0%]` corridor, Criterion B, Option 4B, and historical K8–K14 verdicts remain untouched.
 - Cohort 15 Prior Unused Windows (`2026-11-16T19:34:00Z` & `19:40:00Z`): `MISSED_BY_OPERATOR` (`0` runs, `0` observations created).
