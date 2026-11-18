@@ -57,6 +57,12 @@ from risk_monitor.clients.jupiter import JupiterClient
 from risk_monitor.clients.solana_rpc import SolanaRpc
 from risk_monitor.collector import run_observation_step, watch_pools
 from risk_monitor.lp_tracker import LPTracker
+from risk_monitor.tx_parser import (
+    LOCKER_COLLECT_FEES_CLASSIFICATION,
+    classify_staged_creator_withdraw,
+    is_locker_collect_cp_fees,
+    parse_drain_transaction,
+)
 from scripts.discovery_probe import (
     BoundedSignatureLRU,
     DiscoveryProbe,
@@ -277,6 +283,8 @@ class Cohort4Collector:
         self.withdraw_buffer_enqueued: int = 0
         self.withdraw_buffer_matched: int = 0
         self.withdraw_buffer_expired: int = 0
+        self.withdraw_locker_collect_fees_excluded: int = 0
+        self.excluded_locker_collect_fees_signatures: set[str] = set()
 
         # Load configs
         self.config_dir = ROOT_DIR / "config"
@@ -915,8 +923,12 @@ class Cohort4Collector:
         k_post_baseline_count = 0
         k_early_rug_count = 0
         k_withdraw_count = 0
+        k_b_count = 0
+        k_staged_count = 0
+        staged_creator_withdraw_obs_ids: list[int] = []
         k_swap_dump_count = 0
         has_label_table = "label_results" in tables
+        has_lp_status_table = "lp_status_log" in tables
 
         for obs in cohort4_obs:
             oid = int(obs["id"])
@@ -955,6 +967,69 @@ class Cohort4Collector:
 
                 if dv_total >= 1:
                     k_withdraw_count += 1
+                    if dv_crit_b >= 1:
+                        k_b_count += 1
+                    elif dv_total >= 2:
+                        dv_detail_rows = cur.execute(
+                            "SELECT signature, instruction_name, signer, signer_is_creator, "
+                            "creator_lp_pre, creator_lp_post, lp_mint, lp_supply_pre, "
+                            "creator_lp_share_pre, lp_burned, wsol_delta, target_delta, "
+                            "both_vault_deltas_negative, criterion_b_passed, recorded_at, evidence_json_path "
+                            "FROM cohort4_drain_verifications WHERE observation_id = ? "
+                            "ORDER BY recorded_at, id",
+                            (oid,),
+                        ).fetchall()
+                        lp_by_sig: dict[str, tuple[int, int, int]] = {}
+                        if has_lp_status_table:
+                            for lpr in cur.execute(
+                                "SELECT signature, creator_lp_balance_before, creator_lp_balance_after, lp_supply_before "
+                                "FROM lp_status_log WHERE observation_id = ?",
+                                (oid,),
+                            ).fetchall():
+                                lp_by_sig[str(lpr[0])] = (
+                                    int(lpr[1] or 0),
+                                    int(lpr[2] or 0),
+                                    int(lpr[3] or 0),
+                                )
+                        step_dicts: list[dict[str, Any]] = []
+                        obs_creator = str(obs["pool_creator"] or "").strip()
+                        for dvr in dv_detail_rows:
+                            d_item = dict(dvr)
+                            ev_path_str = str(d_item.get("evidence_json_path") or "").strip()
+                            if ev_path_str:
+                                ev_p = Path(ev_path_str)
+                                if not ev_p.is_absolute():
+                                    ev_p = ROOT_DIR / ev_p
+                                if ev_p.exists():
+                                    try:
+                                        raw_tx = json.loads(ev_p.read_text(encoding="utf-8"))
+                                        parsed_ev = parse_drain_transaction(
+                                            raw_tx,
+                                            pool_creator=obs_creator,
+                                            pool=obs["pool"],
+                                        )
+                                        if parsed_ev is not None:
+                                            d_item.update(parsed_ev)
+                                    except Exception:
+                                        pass
+                            if int(d_item.get("creator_lp_pre") or 0) == 0 and str(d_item.get("signature")) in lp_by_sig:
+                                l_pre, l_post, l_sup = lp_by_sig[str(d_item["signature"])]
+                                if l_pre > l_post >= 0:
+                                    d_item["creator_lp_pre"] = l_pre
+                                    d_item["creator_lp_post"] = l_post
+                                    if int(d_item.get("lp_supply_pre") or 0) <= 0 and l_sup > 0:
+                                        d_item["lp_supply_pre"] = l_sup
+                            step_dicts.append(d_item)
+                        staged_eval = classify_staged_creator_withdraw(
+                            step_dicts,
+                            pool_creator=obs_creator,
+                            baseline_wsol_raw=obs["baseline_raw"],
+                            pool_reserve_drop_90_positive=True,
+                            already_criterion_b=False,
+                        )
+                        if staged_eval.get("is_staged_creator_withdraw"):
+                            k_staged_count += 1
+                            staged_creator_withdraw_obs_ids.append(oid)
                 elif (
                     obs_labels.get("LIQUIDITY_REMOVED_90") == "NEGATIVE"
                     and obs_labels.get("LIQUIDITY_REMOVED_75") == "NEGATIVE"
@@ -964,6 +1039,7 @@ class Cohort4Collector:
                 else:
                     post_baseline_unexplained_by_cdv_ids.add(oid)
 
+        k_withdraw_other_count = max(0, k_withdraw_count - k_b_count - k_staged_count)
         k_unverified_count = k_post_baseline_count - k_withdraw_count - k_swap_dump_count
         unverified_ratio_val = (
             (k_unverified_count / k_post_baseline_count) if k_post_baseline_count > 0 else 0.0
@@ -977,11 +1053,12 @@ class Cohort4Collector:
         )
 
         # Read-only reconciliation between lp_status_log (Withdraw) and cohort4_drain_verifications
-        has_lp_status_table = "lp_status_log" in tables
         lp_status_total_rows = 0
         lp_withdraw_events_count = 0
         lp_pairs: set[tuple[int, str]] = set()
         cdv_pairs: set[tuple[int, str]] = set()
+        with self._withdraw_counter_lock:
+            excluded_cf_sigs = set(self.excluded_locker_collect_fees_signatures)
 
         if has_lp_status_table and cohort4_obs_ids:
             lp_rows = cur.execute(
@@ -989,11 +1066,18 @@ class Cohort4Collector:
             ).fetchall()
             for r in lp_rows:
                 row_oid = int(r[0])
+                row_sig = str(r[1])
+                row_ix = str(r[2] or "").lower()
                 if row_oid in cohort4_obs_ids:
                     lp_status_total_rows += 1
-                if row_oid in non_early_obs_ids and "withdraw" in str(r[2] or "").lower():
+                if (
+                    row_oid in non_early_obs_ids
+                    and "withdraw" in row_ix
+                    and "collectcpfees" not in row_ix
+                    and row_sig not in excluded_cf_sigs
+                ):
                     lp_withdraw_events_count += 1
-                    lp_pairs.add((row_oid, str(r[1])))
+                    lp_pairs.add((row_oid, row_sig))
 
         if has_drain_table and non_early_obs_ids:
             cdv_rows = cur.execute(
@@ -1001,8 +1085,9 @@ class Cohort4Collector:
             ).fetchall()
             for r in cdv_rows:
                 row_oid = int(r[0])
-                if row_oid in non_early_obs_ids:
-                    cdv_pairs.add((row_oid, str(r[1])))
+                row_sig = str(r[1])
+                if row_oid in non_early_obs_ids and row_sig not in excluded_cf_sigs:
+                    cdv_pairs.add((row_oid, row_sig))
 
         lp_only_pairs = lp_pairs - cdv_pairs
         cdv_only_pairs = cdv_pairs - lp_pairs
@@ -1079,6 +1164,7 @@ class Cohort4Collector:
             w_buf_enqueued = self.withdraw_buffer_enqueued
             w_buf_matched = self.withdraw_buffer_matched
             w_buf_expired = self.withdraw_buffer_expired
+            w_locker_excluded = self.withdraw_locker_collect_fees_excluded
         with self._pending_withdraw_lock:
             w_buf_size = len(self._pending_withdraw_buffer)
 
@@ -1107,6 +1193,7 @@ class Cohort4Collector:
             "withdraw_buffer_matched": w_buf_matched,
             "withdraw_buffer_expired": w_buf_expired,
             "withdraw_buffer_size": w_buf_size,
+            "locker_collect_fees_excluded_count": w_locker_excluded,
         }
 
         summary_data = {
@@ -1129,6 +1216,11 @@ class Cohort4Collector:
             "k_post_baseline_count": k_post_baseline_count,
             "k_early_rug_count": k_early_rug_count,
             "k_withdraw_count": k_withdraw_count,
+            "k_b_count": k_b_count,
+            "k_staged_count": k_staged_count,
+            "k_withdraw_other_count": k_withdraw_other_count,
+            "staged_creator_withdraw_obs_ids": staged_creator_withdraw_obs_ids,
+            "locker_collect_fees_excluded_count": w_locker_excluded,
             "k_swap_dump_count": k_swap_dump_count,
             "k_unverified_count": k_unverified_count,
             "unverified_ratio": unverified_ratio,
@@ -1323,7 +1415,25 @@ class Cohort4Collector:
         self, oid: int, pool: str, creator: str | None, sig: str, tx_resp: dict
     ) -> dict | None:
         """Parse live transaction artifact, extract LP balances for Criterion B, and record to DB & CSV."""
-        from risk_monitor.tx_parser import parse_drain_transaction
+        from risk_monitor.tx_parser import (
+            LOCKER_COLLECT_FEES_CLASSIFICATION,
+            is_locker_collect_cp_fees,
+            parse_drain_transaction,
+        )
+
+        if is_locker_collect_cp_fees(tx_resp):
+            with self._withdraw_counter_lock:
+                self.withdraw_locker_collect_fees_excluded += 1
+                self.excluded_locker_collect_fees_signatures.add(sig)
+                self.last_withdraw_outcome = {
+                    "status": "EXCLUDED_NON_DRAIN",
+                    "classification": LOCKER_COLLECT_FEES_CLASSIFICATION,
+                    "reason": LOCKER_COLLECT_FEES_CLASSIFICATION,
+                    "observation_id": oid,
+                    "pool": pool,
+                    "signature": sig,
+                }
+            return None
 
         clean_creator = str(creator).strip() if creator is not None else ""
         if not clean_creator:
@@ -1786,8 +1896,10 @@ class Cohort4Collector:
 
     @staticmethod
     def _is_cpmm_withdraw_tx(res: dict[str, Any], account_keys: list[str]) -> bool:
-        """Return True if parsed tx result is an unfailed Raydium CPMM Withdraw candidate."""
+        """Return True if parsed tx result is an unfailed Raydium CPMM Withdraw candidate (excluding Locker CollectCpFees)."""
         if not isinstance(res, dict):
+            return False
+        if is_locker_collect_cp_fees(res):
             return False
         meta = res.get("meta")
         if not isinstance(meta, dict) or meta.get("err") is not None:
@@ -2054,6 +2166,22 @@ class Cohort4Collector:
         with self._withdraw_counter_lock:
             self.withdraw_fetched += 1
 
+        if is_locker_collect_cp_fees(tx_resp):
+            with self._withdraw_counter_lock:
+                self.withdraw_locker_collect_fees_excluded += 1
+                self.excluded_locker_collect_fees_signatures.add(signature)
+                self.withdraw_unmatched += 1
+                self.withdraw_unmatched_reasons[LOCKER_COLLECT_FEES_CLASSIFICATION] = (
+                    self.withdraw_unmatched_reasons.get(LOCKER_COLLECT_FEES_CLASSIFICATION, 0) + 1
+                )
+                self.last_withdraw_outcome = {
+                    "status": "EXCLUDED_NON_DRAIN",
+                    "classification": LOCKER_COLLECT_FEES_CLASSIFICATION,
+                    "reason": LOCKER_COLLECT_FEES_CLASSIFICATION,
+                    "signature": signature,
+                }
+            return None
+
         # Step 4: Match to admitted post-baseline observation and resolve pool_creator via COALESCE(o.pool_creator, d.pool_creator)
         if oid is None or pool is None or creator is None or not str(creator).strip():
             conn = db.connect(self.db_path)
@@ -2202,7 +2330,7 @@ class Cohort4Collector:
                 if not res:
                     continue
                 logs = res.get("meta", {}).get("logMessages", [])
-                if any("Instruction: Withdraw" in l for l in logs):
+                if any("Instruction: Withdraw" in l for l in logs) and not is_locker_collect_cp_fees(tx_resp):
                     self.record_drain_artifact(oid, pool, creator, sig, tx_resp)
                     break
         except Exception as e:

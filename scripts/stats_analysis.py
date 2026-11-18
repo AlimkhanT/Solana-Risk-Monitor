@@ -576,7 +576,7 @@ def load_cohort_data(
             for line in f:
                 d = json.loads(line)
                 p = json.loads(d["payload"])
-                rpc = json.loads(p.get("raw_rpc", "{}"))
+                rpc = json.loads(p.get("raw_rpc") or "{}")
                 val = rpc.get("result", {}).get("value")
                 addrs = p["addresses"] if isinstance(p["addresses"], list) else [p["addresses"]]
                 if isinstance(val, dict):

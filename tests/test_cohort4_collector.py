@@ -6006,3 +6006,403 @@ def test_session_summary_lp_auditor_consistency_reconciliation(tmp_path: Path):
     assert summary_cdv_only["withdraw_auditor_only_count"] == 1
     assert summary_cdv_only["lp_auditor_consistency"]["withdraw_auditor_only_obs_ids"] == [502]
     assert summary_cdv_only["lp_withdraw_auditor_consistent"] is False
+
+
+def test_amendment23_staged_creator_withdraw_564_and_570(tmp_path: Path):
+    """Amendment 23(a): #564 (4 txs, 97.27% LP, 94.81% wSOL) and #570 (5 txs, 96.88% LP, 96.88% wSOL) classify as STAGED_CREATOR_WITHDRAW (k_staged) while preserving k_B = 0."""
+    from risk_monitor.tx_parser import (
+        STAGED_CREATOR_WITHDRAW_CLASSIFICATION,
+        classify_staged_creator_withdraw,
+        parse_drain_transaction,
+    )
+
+    root_dir = Path(__file__).resolve().parent.parent
+    pool_564 = "DSXe3MhJpzL2yuCqZ6FXcPVUV6duRQZM9iwM3DSmM1ur"
+    creator_564 = "FFM8Gb9JatR1vpNpPg11CUDchDffyYbko3DuqUepGhF"
+    baseline_564 = 448599586
+
+    pool_570 = "EDV5Zh21tg2eKMQmUJabVf4eyDrUijbunAz5Sfbmre9f"
+    creator_570 = "FFM8Gb9JatR1vpNpPg11CUDchDffyYbko3DuqUepGhF"
+    baseline_570 = 310137601
+
+    txs_564 = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((root_dir / "data/tx_audit/cohort16/pool_564").glob("withdraw_*.json"))
+    ]
+    txs_570 = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((root_dir / "data/tx_audit/cohort16/pool_570").glob("withdraw_*.json"))
+    ]
+    assert len(txs_564) == 4
+    assert len(txs_570) == 5
+
+    # Verify individual transactions keep single-transaction Criterion B = False (k_B invariant)
+    for tx in txs_564:
+        parsed = parse_drain_transaction(tx, pool_creator=creator_564, pool=pool_564)
+        assert parsed is not None
+        assert parsed["criterion_b_passed"] is False
+        assert parsed["both_vault_deltas_negative"] is True
+        assert parsed["creator_lp_pre"] > parsed["creator_lp_post"] > 0
+        assert parsed["lp_burned"] > 0
+
+    for tx in txs_570:
+        parsed = parse_drain_transaction(tx, pool_creator=creator_570, pool=pool_570)
+        assert parsed is not None
+        assert parsed["criterion_b_passed"] is False
+        assert parsed["both_vault_deltas_negative"] is True
+        assert parsed["creator_lp_pre"] > parsed["creator_lp_post"] > 0
+        assert parsed["lp_burned"] > 0
+
+    # Pool-level staged classification for #564 and #570
+    staged_564 = classify_staged_creator_withdraw(
+        txs_564,
+        pool_creator=creator_564,
+        baseline_wsol_raw=baseline_564,
+        pool_reserve_drop_90_positive=True,
+        already_criterion_b=False,
+    )
+    assert staged_564["is_staged_creator_withdraw"] is True
+    assert staged_564["classification"] == STAGED_CREATOR_WITHDRAW_CLASSIFICATION
+    assert staged_564["tx_count"] == 4
+    assert staged_564["qualifying_signer"] == creator_564
+    assert staged_564["cum_lp_withdrawn_share"] >= 0.90
+    assert round(staged_564["cum_lp_withdrawn_share"], 4) == 0.9727
+    assert staged_564["cum_wsol_drop_share"] >= 0.90
+
+    staged_570 = classify_staged_creator_withdraw(
+        txs_570,
+        pool_creator=creator_570,
+        baseline_wsol_raw=baseline_570,
+        pool_reserve_drop_90_positive=True,
+        already_criterion_b=False,
+    )
+    assert staged_570["is_staged_creator_withdraw"] is True
+    assert staged_570["classification"] == STAGED_CREATOR_WITHDRAW_CLASSIFICATION
+    assert staged_570["tx_count"] == 5
+    assert staged_570["qualifying_signer"] == creator_570
+    assert staged_570["cum_lp_withdrawn_share"] >= 0.90
+    assert round(staged_570["cum_lp_withdrawn_share"], 5) == 0.96875
+    assert staged_570["cum_wsol_drop_share"] >= 0.90
+
+    # Mutual exclusivity with k_B: if already_criterion_b=True, never double-counted in k_staged
+    staged_already_b = classify_staged_creator_withdraw(
+        txs_564,
+        pool_creator=creator_564,
+        baseline_wsol_raw=baseline_564,
+        pool_reserve_drop_90_positive=True,
+        already_criterion_b=True,
+    )
+    assert staged_already_b["is_staged_creator_withdraw"] is False
+
+    # Dominant LP holder (>=90% LP share prior to T1) even if pool_creator string differs
+    staged_dominant_holder = classify_staged_creator_withdraw(
+        txs_570,
+        pool_creator="OtherNominalCreatorPubkey11111111111111111111",
+        baseline_wsol_raw=baseline_570,
+        pool_reserve_drop_90_positive=True,
+        already_criterion_b=False,
+    )
+    assert staged_dominant_holder["is_staged_creator_withdraw"] is True
+    assert staged_dominant_holder["qualifying_signer"] == creator_570
+
+    # Collector integration: process_live_withdraw_event + _update_session_summary
+    db_file = tmp_path / "test_amendment23_staged.sqlite3"
+    _init_test_db(db_file)
+    conn = db.connect(db_file)
+    obs_ts = 1794945794.0
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (564, 'Dw38RhsekvDUG8DQN7Lviw8Rt1PhcpLqTBGQRprNmqhm', ?, ?, 3600, 60, ?, ?, 'cohort_4_live_websocket', 0)",
+        (pool_564, obs_ts, str(baseline_564), creator_564),
+    )
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (570, '2yeUyPkM9mxFBu6N6LjKLFvcsnoa4KadvMb298goSQnn', ?, ?, 3600, 60, ?, ?, 'cohort_4_live_websocket', 0)",
+        (pool_570, obs_ts + 100.0, str(baseline_570), creator_570),
+    )
+    for oid in (564, 570):
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (?, 'POOL_RESERVE_DROP_90', 'labels_v2', 'POSITIVE')",
+            (oid,),
+        )
+    conn.commit()
+    conn.close()
+
+    summary_path = tmp_path / "staged_summary.json"
+    tx_by_sig: dict[str, dict] = {}
+    for p in sorted((root_dir / "data/tx_audit/cohort16/pool_564").glob("withdraw_*.json")):
+        sig = p.stem.replace("withdraw_", "")
+        tx_by_sig[sig] = json.loads(p.read_text(encoding="utf-8"))
+    for p in sorted((root_dir / "data/tx_audit/cohort16/pool_570").glob("withdraw_*.json")):
+        sig = p.stem.replace("withdraw_", "")
+        tx_by_sig[sig] = json.loads(p.read_text(encoding="utf-8"))
+
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-17T18:30:00Z",
+        end_utc="2026-11-18T09:30:00Z",
+        session_summary_path=summary_path,
+        audit_cohort4_dir=tmp_path / "audit_staged",
+        drain_csv_path=tmp_path / "drain_staged.csv",
+        discovery_output_dir=tmp_path / "disc_staged",
+    )
+    collector.fetch_transaction = lambda sig: tx_by_sig[sig]
+    for sig in tx_by_sig:
+        rec = collector.process_live_withdraw_event(sig)
+        assert rec is not None
+        assert rec["criterion_b_passed"] == 0
+
+    collector._update_session_summary()
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["k_post_baseline_count"] == 2
+    assert summary["k_withdraw_count"] == 2
+    assert summary["criterion_b_passed_count"] == 0
+    assert summary["k_b_count"] == 0
+    assert summary["k_staged_count"] == 2
+    assert summary["k_withdraw_other_count"] == 0
+    assert summary["staged_creator_withdraw_obs_ids"] == [564, 570]
+
+
+def test_amendment23_negative_controls_523_and_560(tmp_path: Path):
+    """Amendment 23(a) negative controls: #523 (1 tx, 5% LP, DROP_90=NEGATIVE) and #560 (3 third-party swaps, 0% creator LP) are NOT staged."""
+    from risk_monitor.tx_parser import classify_staged_creator_withdraw
+
+    root_dir = Path(__file__).resolve().parent.parent
+    pool_523 = "CDypj5fC7vRQUuu5wrgbK11kefYYDzFtJm9rCRzmGqtr"
+    creator_523 = "EKLUPEMKPqBgTQgfpNCM7N5jefNfFjFwUAFvTZBvStXk"
+    baseline_523 = 60148326
+
+    pool_560 = "5txznaCDtjCzNkBsNH5uHpLijnPFDc98Cou1jGuojrr3"
+    creator_560 = "cviVj6sggarMUzUR2HVnDGrCUPm2kTz1J8zqbPtfqqk"
+    baseline_560 = 5800000000
+
+    txs_523 = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((root_dir / "data/tx_audit/cohort14/pool_523").glob("withdraw_*.json"))
+    ]
+    txs_560 = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((root_dir / "data/tx_audit/cohort15/pool_560").glob("withdraw_*.json"))
+    ]
+    assert len(txs_523) == 1
+    assert len(txs_560) == 3
+
+    # #523: single 5% LP partial trim on survivor pool -> NOT staged
+    res_523 = classify_staged_creator_withdraw(
+        txs_523,
+        pool_creator=creator_523,
+        baseline_wsol_raw=baseline_523,
+        pool_reserve_drop_90_positive=False,
+        already_criterion_b=False,
+    )
+    assert res_523["is_staged_creator_withdraw"] is False
+    # Even if tested with pool_reserve_drop_90_positive=True, #523 fails due to 1 tx (<2) and 5% LP / 4.35% wSOL (<90%)
+    res_523_if_drop = classify_staged_creator_withdraw(
+        txs_523,
+        pool_creator=creator_523,
+        baseline_wsol_raw=baseline_523,
+        pool_reserve_drop_90_positive=True,
+        already_criterion_b=False,
+    )
+    assert res_523_if_drop["is_staged_creator_withdraw"] is False
+
+    # #560: 3 third-party swaps (signer_is_creator=0, both_vault_deltas_negative=0, 0% LP burned) -> NOT staged
+    res_560 = classify_staged_creator_withdraw(
+        txs_560,
+        pool_creator=creator_560,
+        baseline_wsol_raw=baseline_560,
+        pool_reserve_drop_90_positive=True,
+        already_criterion_b=False,
+    )
+    assert res_560["is_staged_creator_withdraw"] is False
+    assert res_560["qualifying_signer"] is None
+    assert res_560["reason"] == "insufficient_qualifying_withdraw_steps"
+    assert res_560["cum_lp_withdrawn"] == 0
+
+    # Verify session summary keeps k_staged_count == 0 for #523 and #560
+    db_file = tmp_path / "test_amendment23_neg.sqlite3"
+    _init_test_db(db_file)
+    conn = db.connect(db_file)
+    obs_ts = 1794887594.0
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (523, '6AC13M9W9zVWBatrous2jLeyM6eJUCbayZL9dEhJkWHS', ?, ?, 3600, 60, ?, ?, 'cohort_4_live_websocket', 0)",
+        (pool_523, obs_ts, str(baseline_523), creator_523),
+    )
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (523, 'POOL_RESERVE_DROP_90', 'labels_v2', 'NEGATIVE')"
+    )
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (560, '9jhs5qoJnUFU7AZXbsiD1Q6De6FVsino9Ysw8QU6pump', ?, ?, 3600, 60, ?, ?, 'cohort_4_live_websocket', 0)",
+        (pool_560, obs_ts + 50.0, str(baseline_560), creator_560),
+    )
+    conn.execute(
+        "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (560, 'POOL_RESERVE_DROP_90', 'labels_v2', 'POSITIVE')"
+    )
+    conn.commit()
+    conn.close()
+
+    tx_by_sig: dict[str, dict] = {}
+    for p in sorted((root_dir / "data/tx_audit/cohort14/pool_523").glob("withdraw_*.json")):
+        tx_by_sig[p.stem.replace("withdraw_", "")] = json.loads(p.read_text(encoding="utf-8"))
+    for p in sorted((root_dir / "data/tx_audit/cohort15/pool_560").glob("withdraw_*.json")):
+        tx_by_sig[p.stem.replace("withdraw_", "")] = json.loads(p.read_text(encoding="utf-8"))
+
+    summary_path = tmp_path / "neg_summary.json"
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-16T18:30:00Z",
+        end_utc="2026-11-17T09:30:00Z",
+        session_summary_path=summary_path,
+        audit_cohort4_dir=tmp_path / "audit_neg",
+        drain_csv_path=tmp_path / "drain_neg.csv",
+        discovery_output_dir=tmp_path / "disc_neg",
+    )
+    collector.fetch_transaction = lambda sig: tx_by_sig[sig]
+    for sig in tx_by_sig:
+        collector.process_live_withdraw_event(sig)
+
+    collector._update_session_summary()
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["k_post_baseline_count"] == 1
+    assert summary["k_withdraw_count"] == 1
+    assert summary["k_b_count"] == 0
+    assert summary["k_staged_count"] == 0
+    assert summary["k_withdraw_other_count"] == 1
+    assert summary["staged_creator_withdraw_obs_ids"] == []
+
+
+def test_amendment23_locker_collect_cp_fees_excluded_562_and_575(tmp_path: Path):
+    """Amendment 23(b): Raydium Locker CollectCpFees on #562 (7 txs) and #575 (1 tx) are excluded from cohort4_drain_verifications as LOCKER_COLLECT_FEES."""
+    from risk_monitor.tx_parser import (
+        LOCKER_COLLECT_FEES_CLASSIFICATION,
+        is_locker_collect_cp_fees,
+        parse_drain_transaction,
+    )
+
+    root_dir = Path(__file__).resolve().parent.parent
+    pool_562 = "8CwTHL6seFU2tmufuKbQcDmqapSjmFEgkkko43eqP56z"
+    creator_562 = "FQ7AyEx4dpyzHvrSupYNW4xswf3a6wkgGDVGNo8MW1fS"
+    pool_575 = "6jhAaofCfLJs1P34AhRcYVZNy3bEaUd5JJdBRdrSde7R"
+    creator_575 = "2G27r9XFqiKEUTr1XbWC6nzYp5WmsWb1gXqnVhszxXZG"
+
+    files_562 = sorted((root_dir / "data/tx_audit/cohort16/pool_562").glob("withdraw_*.json"))
+    files_575 = sorted((root_dir / "data/tx_audit/cohort16/pool_575").glob("withdraw_*.json"))
+    assert len(files_562) == 8
+    assert len(files_575) == 1
+
+    non_locker_sig_562 = "3E3yKCbMuo3bN35x1bR4L42x1r1pC8vU8wH8L1L9n8bC3Y8vR9f2wX7vM4pQ6kL2dM9eN"
+    collect_fees_count = 0
+    tx_by_sig: dict[str, dict] = {}
+    for p in files_562 + files_575:
+        sig = p.stem.replace("withdraw_", "")
+        tx_data = json.loads(p.read_text(encoding="utf-8"))
+        tx_by_sig[sig] = tx_data
+        pool = pool_562 if p in files_562 else pool_575
+        creator = creator_562 if p in files_562 else creator_575
+        parsed = parse_drain_transaction(tx_data, pool_creator=creator, pool=pool)
+        assert parsed is not None
+        assert parsed["criterion_b_passed"] is False
+        if sig.startswith("3E3yKCbMuo"):
+            non_locker_sig_562 = sig
+            assert is_locker_collect_cp_fees(tx_data) is False
+            assert parsed["is_locker_collect_fees"] is False
+        else:
+            collect_fees_count += 1
+            assert is_locker_collect_cp_fees(tx_data) is True
+            assert parsed["is_locker_collect_fees"] is True
+            assert parsed["classification"] == LOCKER_COLLECT_FEES_CLASSIFICATION
+
+    assert collect_fees_count == 8
+
+    # Set up collector DB with observations #562 and #575 (both survivor pools with LPTracker Withdraw entries)
+    db_file = tmp_path / "test_amendment23_locker.sqlite3"
+    _init_test_db(db_file)
+    conn = db.connect(db_file)
+    obs_ts = 1794944832.0
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (562, 'AmhZx5CPGgGFVMs7k8Esm1msPrnzeqonFFJTA7xAdx1b', ?, ?, 3600, 60, '13518321479', ?, 'cohort_4_live_websocket', 0)",
+        (pool_562, obs_ts, creator_562),
+    )
+    conn.execute(
+        "INSERT INTO observations(id, mint, pool, started_at, horizon_s, interval_s, baseline_raw, pool_creator, cohort_label, failed_start) "
+        "VALUES (575, 'CFVmbDLG8PjJJG5acLNK519ZgdyQRNfnh86bcygtKs3E', ?, ?, 3600, 60, '37448600', ?, 'cohort_4_live_websocket', 0)",
+        (pool_575, obs_ts + 100.0, creator_575),
+    )
+    for oid, pool in ((562, pool_562), (575, pool_575)):
+        conn.execute(
+            "INSERT INTO label_results(observation_id, label, version, outcome) VALUES (?, 'POOL_RESERVE_DROP_90', 'labels_v2', 'NEGATIVE')",
+            (oid,),
+        )
+    # Simulate LPTracker having logged the Withdraw instructions on #562 and #575
+    for p in files_562:
+        sig = p.stem.replace("withdraw_", "")
+        conn.execute(
+            "INSERT INTO lp_status_log(observation_id, pool, lp_mint, creator_lp_ata, timestamp, signature, instruction_name, event_type, lp_status, recorded_at) "
+            "VALUES (562, ?, 'Lp562', 'Ata562', ?, ?, 'Withdraw', 'OTHER', 'LP_LOCKED_CUSTOM', ?)",
+            (pool_562, obs_ts + 60.0, sig, obs_ts + 60.0),
+        )
+    for p in files_575:
+        sig = p.stem.replace("withdraw_", "")
+        conn.execute(
+            "INSERT INTO lp_status_log(observation_id, pool, lp_mint, creator_lp_ata, timestamp, signature, instruction_name, event_type, lp_status, recorded_at) "
+            "VALUES (575, ?, 'Lp575', 'Ata575', ?, ?, 'Withdraw', 'OTHER', 'LP_LOCKED_CUSTOM', ?)",
+            (pool_575, obs_ts + 160.0, sig, obs_ts + 160.0),
+        )
+    conn.commit()
+    conn.close()
+
+    summary_path = tmp_path / "locker_summary.json"
+    collector = Cohort4Collector(
+        db_path=db_file,
+        rpc_url="https://mainnet.helius-rpc.com/?api-key=mock",
+        start_utc="2026-11-17T18:30:00Z",
+        end_utc="2026-11-18T09:30:00Z",
+        session_summary_path=summary_path,
+        audit_cohort4_dir=tmp_path / "audit_locker",
+        drain_csv_path=tmp_path / "drain_locker.csv",
+        discovery_output_dir=tmp_path / "disc_locker",
+    )
+    collector.fetch_transaction = lambda sig: tx_by_sig[sig]
+
+    for sig in tx_by_sig:
+        rec = collector.process_live_withdraw_event(sig)
+        if sig == non_locker_sig_562:
+            assert rec is not None
+            assert rec["observation_id"] == 562
+            assert rec["criterion_b_passed"] == 0
+        else:
+            assert rec is None
+            assert collector.last_withdraw_outcome["status"] == "EXCLUDED_NON_DRAIN"
+            assert collector.last_withdraw_outcome["classification"] == LOCKER_COLLECT_FEES_CLASSIFICATION
+
+    assert collector.withdraw_locker_collect_fees_excluded == 8
+    assert collector.withdraw_db_recorded == 1
+    assert collector.withdraw_matched == 1
+    assert collector.withdraw_db_error == 0
+
+    conn = db.connect(db_file)
+    rows_575 = conn.execute(
+        "SELECT count(*) FROM cohort4_drain_verifications WHERE observation_id = 575"
+    ).fetchone()[0]
+    rows_562 = conn.execute(
+        "SELECT signature, criterion_b_passed FROM cohort4_drain_verifications WHERE observation_id = 562"
+    ).fetchall()
+    conn.close()
+    assert rows_575 == 0
+    assert len(rows_562) == 1
+    assert rows_562[0]["signature"] == non_locker_sig_562
+    assert rows_562[0]["criterion_b_passed"] == 0
+
+    collector._update_session_summary()
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["locker_collect_fees_excluded_count"] == 8
+    assert summary["drain_verifications_count"] == 1
+    assert summary["lp_tracker_only_withdraw_count"] == 0
+    assert summary["withdraw_auditor_only_count"] == 0
+    assert summary["lp_withdraw_auditor_consistent"] is True
+
