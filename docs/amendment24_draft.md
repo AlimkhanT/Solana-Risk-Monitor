@@ -7,10 +7,10 @@
 ### 1. Stage 2 Cohort 17 (`cohort_17`) Authorized Execution Window
 
 1. **Authorized Intake Window (`15h 00m`)**:
-   - **`start_utc`**: **`2026-11-18T17:31:00Z`** (`2026-11-18T22:31:00+05:00`)
-   - **`end_utc`**: **`2026-11-19T08:31:00Z`** (`2026-11-19T13:31:00+05:00`)
-   - **Intake Duration**: **`15 hours 00 minutes`** ($\in [15\text{h}, 16\text{h}]$, exceeding the $\ge 13.81\text{ h}$ §40.4 threshold for $N \ge 30$; `+65 min` post-window tail allowed until `2026-11-19T09:36:00Z` / `14:36:00+05:00` solely to close 60-minute monitoring horizons of admitted pools).
-   - **Launch Mode & Start Tolerance**: Immediate launch **without `--wait-for-window`** (`+5 minutes` dynamic start tolerance strictly through `2026-11-18T17:36:00Z` / `2026-11-18T22:36:00+05:00`).
+   - **`start_utc`**: **`2026-11-18T17:36:00Z`** (`2026-11-18T22:36:00+05:00`)
+   - **`end_utc`**: **`2026-11-19T08:36:00Z`** (`2026-11-19T13:36:00+05:00`)
+   - **Intake Duration**: **`15 hours 00 minutes`** ($\in [15\text{h}, 16\text{h}]$, exceeding the $\ge 13.81\text{ h}$ §40.4 threshold for $N \ge 30$; `+65 min` post-window tail allowed until `2026-11-19T09:41:00Z` / `14:41:00+05:00` solely to close 60-minute monitoring horizons of admitted pools).
+   - **Launch Mode & Start Tolerance**: Immediate launch **without `--wait-for-window`** (`+5 minutes` dynamic start tolerance strictly through `2026-11-18T17:41:00Z` / `2026-11-18T22:41:00+05:00`).
    - **Sample Size Gates**: `target_batch = 50`, `N_min = 30` ($N_{17} < 30 \implies$ `INSUFFICIENT_SAMPLE`).
 
 ---
@@ -53,8 +53,8 @@ sqlite3 data/monitor_backup_pre_cohort17.sqlite3 "PRAGMA integrity_check;"
 
 ./.venv/bin/python scripts/run_cohort4_collector.py \
   --cohort cohort_17 \
-  --start-utc 2026-11-18T17:31:00Z \
-  --end-utc 2026-11-19T08:31:00Z \
+  --start-utc 2026-11-18T17:36:00Z \
+  --end-utc 2026-11-19T08:36:00Z \
   --target-batch 50 \
   --summary-path data/cohort17_session_summary.json \
   --drain-csv data/cohort17_drain_verification.csv \
@@ -63,8 +63,8 @@ sqlite3 data/monitor_backup_pre_cohort17.sqlite3 "PRAGMA integrity_check;"
 
 ./.venv/bin/python scripts/run_cohort4_collector.py \
   --cohort cohort_17 \
-  --start-utc 2026-11-18T17:31:00Z \
-  --end-utc 2026-11-19T08:31:00Z \
+  --start-utc 2026-11-18T17:36:00Z \
+  --end-utc 2026-11-19T08:36:00Z \
   --target-batch 50 \
   --summary-path data/cohort17_session_summary.json \
   --drain-csv data/cohort17_drain_verification.csv \
