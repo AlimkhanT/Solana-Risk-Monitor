@@ -1,6 +1,6 @@
-# Amendment 23 (Draft): Separate Classification of Staged Creator LP Drains (`STAGED_CREATOR_WITHDRAW`: $\ge 90\%$ wSOL Reserve Drop & $\ge 90\%$ Cumulative Creator LP Withdrawn), Exclusion of Raydium Locker `CollectCpFees` from `cohort4_drain_verifications`, and `K14–K16` Descriptive Sensitivity
+# Amendment 23: Separate Classification of Staged Creator LP Drains (`STAGED_CREATOR_WITHDRAW`: $\ge 90\%$ wSOL Reserve Drop & $\ge 90\%$ Cumulative Creator LP Withdrawn), Exclusion of Raydium Locker `CollectCpFees` from `cohort4_drain_verifications`, and `K14–K16` Descriptive Sensitivity
 
-> **Status**: DRAFT (Awaiting Operator Approval — Not Yet Approved, Implemented, or Executed)  
+> **Status**: IMPLEMENTED (commit `70ad804`, tests `63/63 collector` in `tests/test_cohort4_collector.py`)  
 > **Scope**: Prospective only for future documentation/analysis or future sessions (`Cohort 17+` if ever approved). **Cohort 17 is NOT launched.**  
 > **Strict Non-Retroactivity & Invariance (`§(c)`)**: All historical cohort verdicts from **`K8` through `K16` remain permanently frozen and unchanged** (`K8 = PARTIAL_SUPPORT / RATE_DRIFT`, `K9 = INSUFFICIENT_SAMPLE`, `K10 = MEASUREMENT_INCOMPLETE`, `K11 = PARTIAL_SUPPORT / RATE_DRIFT`, `K12 = REPLICATED_WITHIN_BOUNDS`, `K13 = REPLICATED_WITHIN_BOUNDS`, `K14 = MEASUREMENT_INCOMPLETE`, `K15 = INSUFFICIENT_SAMPLE`, and `K16 = REPLICATION_REFUTED / RATE_DRIFT`). Literal single-transaction Criterion B ($k_B$), the primary endpoint $\hat{p}_4 = k_B / N$, the `[45.0%, 85.0%]` replication corridor, Gate 2 (`unverified_ratio <= 10.0%`), Gate 3 (`>= 90.0%`), Option 4B, `N_min = 30`, 60-minute horizon, and strict non-pooling across cohorts remain **100% unchanged**.
 
