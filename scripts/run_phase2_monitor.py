@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Standalone CLI entrypoint for the Phase 2 Real-Time Monitor (STRICTLY READ-ONLY / ALERT-ONLY).
+
+- Completely isolated from scripts/run_cohort4_collector.py and data/monitor.sqlite3.
+- Uses dedicated data/phase2_state.sqlite3 and data/phase2_alerts.jsonl.
+- Zero wallets, zero private keys, zero signing, zero sendTransaction, zero trade execution.
+- Outputs monitoring alerts only (CANDIDATE_*, INFO_*, WARN_*); never emits 'SAFE' or buy/sell signals.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import signal
+import ssl
+import sys
+
+import certifi
+import httpx
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+if str(ROOT_DIR / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR / "src"))
+
+from risk_monitor.cli import _load_env_file
+from risk_monitor.clients.solana_rpc import SolanaRpc
+from risk_monitor.phase2.alerts import AlertDispatcher
+from risk_monitor.phase2.config import Phase2Config, load_phase2_config
+from risk_monitor.phase2.monitor import Phase2Monitor
+from risk_monitor.phase2.rpc_adapter import Phase2RpcClient
+from risk_monitor.phase2.state_db import Phase2StateDB
+from risk_monitor.security import sanitize_url
+
+
+def _resolve_rpc_url(cli_rpc_url: str | None = None) -> str:
+    _load_env_file()
+    url = (
+        (cli_rpc_url or "").strip()
+        or os.environ.get("HELIUS_RPC_URL", "").strip()
+        or os.environ.get("SOLANA_RPC_URL", "").strip()
+    )
+    if not url:
+        raise RuntimeError(
+            "Missing RPC URL: set HELIUS_RPC_URL or SOLANA_RPC_URL in environment (never hardcode keys)."
+        )
+    return url
+
+
+def _http_to_ws_url(http_url: str) -> str:
+    if http_url.startswith("https://"):
+        return "wss://" + http_url[len("https://") :]
+    if http_url.startswith("http://"):
+        return "ws://" + http_url[len("http://") :]
+    return http_url
+
+
+async def run_preflight(rpc_url: str, ws_url: str, cfg: Phase2Config) -> bool:
+    """Verify SSL, HTTP RPC, and WebSocket connectivity without creating DB records or printing secrets."""
+    import websockets
+
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+    print(f"[PHASE2 PREFLIGHT] Config validated:   read_only={cfg.read_only}, allow_trade_execution={cfg.allow_trade_execution}")
+    print(f"[PHASE2 PREFLIGHT] HTTP RPC URL:       {sanitize_url(rpc_url)}")
+    print(f"[PHASE2 PREFLIGHT] WebSocket URL:      {sanitize_url(ws_url)}")
+    print(f"[PHASE2 PREFLIGHT] State DB (isolated): {cfg.state_db_path}")
+    print(f"[PHASE2 PREFLIGHT] Alerts JSONL:        {cfg.alerts_jsonl_path}")
+    print(f"[PHASE2 PREFLIGHT] Fee Account:         {cfg.websocket.raydium_fee_account}")
+
+    try:
+        with httpx.Client(verify=certifi.where(), timeout=cfg.rpc.timeout_seconds) as http_client:
+            solana_rpc = SolanaRpc(rpc_url, http_client)
+            res, _raw, err = solana_rpc.get_account(cfg.websocket.raydium_fee_account)
+            if err or not isinstance(res, dict):
+                print(f"[PHASE2 PREFLIGHT] HTTP RPC check failed ({err}) -> PREFLIGHT: FAIL")
+                return False
+            ctx_slot = (res.get("context") or {}).get("slot")
+            print(f"[PHASE2 PREFLIGHT] HTTP RPC check:     OK (slot={ctx_slot})")
+    except Exception as exc:
+        print(f"[PHASE2 PREFLIGHT] HTTP RPC error ({type(exc).__name__}) -> PREFLIGHT: FAIL")
+        return False
+
+    try:
+        async with websockets.connect(ws_url, ssl=ssl_ctx, open_timeout=15) as ws:
+            req = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "logsSubscribe",
+                "params": [
+                    {"mentions": [cfg.websocket.raydium_fee_account]},
+                    {"commitment": cfg.rpc.commitment},
+                ],
+            }
+            await ws.send(json.dumps(req))
+            raw = await asyncio.wait_for(ws.recv(), timeout=15)
+            msg = json.loads(raw)
+            if isinstance(msg, dict) and isinstance(msg.get("result"), int):
+                print(f"[PHASE2 PREFLIGHT] WebSocket ACK id={msg['result']} -> PREFLIGHT: OK")
+                return True
+            print("[PHASE2 PREFLIGHT] Unexpected WebSocket ACK payload -> PREFLIGHT: FAIL")
+            return False
+    except Exception as exc:
+        print(f"[PHASE2 PREFLIGHT] WebSocket error ({type(exc).__name__}) -> PREFLIGHT: FAIL")
+        return False
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="Phase 2 Real-Time Raydium CPMM Monitor (STRICTLY READ-ONLY / ALERT-ONLY)"
+    )
+    p.add_argument(
+        "--config",
+        default="config/phase2_monitor.yaml",
+        help="Path to Phase 2 YAML config (default: config/phase2_monitor.yaml)",
+    )
+    p.add_argument(
+        "--rpc-url",
+        default=None,
+        help="Optional RPC URL override (prefer HELIUS_RPC_URL / SOLANA_RPC_URL env var)",
+    )
+    p.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Verify config + RPC + WebSocket subscription only (no state DB writes, no alerts)",
+    )
+    p.add_argument(
+        "--max-seconds",
+        type=float,
+        default=None,
+        help="Optional bounded duration in seconds (recommended for shadow calibration runs)",
+    )
+    p.add_argument(
+        "--no-telegram",
+        action="store_true",
+        help="Disable Telegram delivery even if TELEGRAM_BOT_TOKEN/CHAT_ID are set",
+    )
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    cfg = load_phase2_config(args.config)
+    rpc_url = _resolve_rpc_url(args.rpc_url)
+    ws_url = _http_to_ws_url(rpc_url)
+
+    if args.preflight:
+        ok = asyncio.run(run_preflight(rpc_url, ws_url, cfg))
+        return 0 if ok else 1
+
+    alerts_cfg = cfg.alerts
+    if args.no_telegram:
+        from dataclasses import replace
+        alerts_cfg = replace(cfg.alerts, telegram_enabled=False)
+
+    print("=" * 70)
+    print("PHASE 2 REAL-TIME MONITOR (READ-ONLY / ALERT-ONLY — NO TRADING)")
+    print("=" * 70)
+    print(f"Config:      {args.config}")
+    print(f"RPC URL:     {sanitize_url(rpc_url)}")
+    print(f"State DB:    {cfg.state_db_path} (isolated from data/monitor.sqlite3)")
+    print(f"Alerts Log:  {cfg.alerts_jsonl_path}")
+    print(f"Max Seconds: {args.max_seconds}")
+    print("=" * 70)
+
+    state_db = Phase2StateDB(cfg.state_db_path)
+    try:
+        with httpx.Client(verify=certifi.where(), timeout=cfg.rpc.timeout_seconds) as http_client:
+            solana_rpc = SolanaRpc(rpc_url, http_client)
+            rpc_adapter = Phase2RpcClient(solana_rpc, cfg.rpc)
+            dispatcher = AlertDispatcher(
+                alerts_jsonl_path=cfg.alerts_jsonl_path,
+                alerts_cfg=alerts_cfg,
+                state_db=state_db,
+                http_client=http_client,
+            )
+            monitor = Phase2Monitor(
+                cfg=cfg,
+                rpc_client=rpc_adapter,
+                state_db=state_db,
+                alerts=dispatcher,
+            )
+
+            def _handle_signal(_signum, _frame):
+                monitor._stop_requested = True
+
+            signal.signal(signal.SIGINT, _handle_signal)
+            signal.signal(signal.SIGTERM, _handle_signal)
+
+            telemetry = asyncio.run(
+                monitor.run_websocket_loop(ws_url, max_seconds=args.max_seconds)
+            )
+            print("[PHASE2 MONITOR STOPPED] Telemetry:", json.dumps(telemetry, sort_keys=True))
+    finally:
+        state_db.close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

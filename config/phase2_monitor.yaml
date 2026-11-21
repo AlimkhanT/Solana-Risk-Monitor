@@ -1,0 +1,99 @@
+# Phase 2 Real-Time Monitor Configuration (STRICTLY READ-ONLY / ALERT-ONLY)
+# No wallets, no private keys, no signing, no sendTransaction, no trades.
+# All thresholds below are initial shadow-session defaults and MUST be
+# calibrated in a prospective shadow session before live alerting.
+
+mode:
+  read_only: true
+  advisory_only: true
+  allow_trade_execution: false
+
+paths:
+  # Dedicated Phase 2 state database (NEVER data/monitor.sqlite3)
+  state_db_path: "data/phase2_state.sqlite3"
+  alerts_jsonl_path: "data/phase2_alerts.jsonl"
+
+rpc:
+  # RPC URL is loaded from env (HELIUS_RPC_URL or SOLANA_RPC_URL); never put API keys here.
+  timeout_seconds: 15.0
+  requests_per_second: 8.0
+  max_retries: 3
+  backoff_base_seconds: 0.75
+  backoff_max_seconds: 8.0
+  commitment: "confirmed"
+
+websocket:
+  raydium_cpmm_program_id: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
+  raydium_fee_account: "DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8"
+  reconnect_backoff_base_seconds: 2.0
+  reconnect_backoff_max_seconds: 30.0
+  max_pool_watch_seconds: 3600.0
+  degraded_gap_threshold_seconds: 30.0
+  replay_signature_limit: 50
+
+lp_protection:
+  # Early protection window from pool Initialize block_time (seconds)
+  max_t_protect_seconds: 900.0
+  min_burn_share: 0.99
+  min_lock_share: 0.90
+  # Verified public burn & locker program / authority addresses (Solana mainnet)
+  incinerator_addresses:
+    - "1nc1nerator11111111111111111111111111111111"
+    - "11111111111111111111111111111111"
+  verified_locker_programs:
+    - "LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE"  # Raydium Burn & Earn Locker
+    - "strmRqUCoQUgGUan5YhzUZa6KqdzwX5L6FpUxfmKg5m"  # Streamflow Token Lock
+  verified_locker_authorities:
+    - "3f7GcQFG397GAaEnv51zR6tsTVihYRydnydDD1cXekxH"  # Raydium Locker CPMM Authority PDA
+  exclude_locker_collect_cp_fees: true  # Amendment 23
+
+slot0_bundle_filter:
+  enabled: true
+  # Inspect transactions in [slot_0, slot_0 + slot_window]
+  slot_window: 1
+  signature_fetch_limit: 25
+  use_get_block_fallback: true
+  # Trigger WARN_BUNDLE_BUY if any of these thresholds are exceeded
+  max_slot0_buy_txs: 2
+  max_slot0_wsol_inflow_ratio: 0.50
+  max_slot0_target_absorbed_share: 0.25
+  warn_on_jito_tip_with_buy: true
+  # Official Jito Labs mainnet tip accounts per getTipAccounts JSON-RPC docs
+  # (https://mainnet.block-engine.jito.wtf/api/v1/getTipAccounts).
+  # Re-verify against live getTipAccounts before starting a shadow session.
+  jito_tip_accounts:
+    - "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5"
+    - "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe"
+    - "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY"
+    - "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49"
+    - "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh"
+    - "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt"
+    - "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL"
+    - "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT"
+
+holder_concentration:
+  enabled: true
+  # Shares computed over total mint supply AFTER subtracting target_vault
+  # (and verified incinerator addresses).
+  top1_max_share: 0.15
+  top5_max_share: 0.35
+  top10_max_share: 0.50
+  recheck_at_seconds: [180, 300]
+
+momentum:
+  # Primary 5-minute window (+300s from Initialize/baseline)
+  window_5m_seconds: 300.0
+  window_5m_tolerance_seconds: 45.0
+  delta_5m_min_pct: 20.0
+  # Rolling growth windows in seconds (computed from sub-minute wsol_vault stream)
+  rolling_windows_seconds: [60, 120, 180]
+  # Optional minimum rolling momentum for info logging (does not override delta_5m)
+  rolling_info_min_pct: 10.0
+
+alerts:
+  console_enabled: true
+  telegram_enabled: true
+  telegram_timeout_seconds: 10.0
+  # Env var names only (NEVER put secrets in config files)
+  telegram_bot_token_env: "TELEGRAM_BOT_TOKEN"
+  telegram_chat_id_env: "TELEGRAM_CHAT_ID"
