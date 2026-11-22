@@ -325,6 +325,8 @@ def parse_lp_protection_tx(
             "burn_amount": 0,
             "transfer_amount": 0,
             "transfer_to": None,
+            "creator_lp_pre": None,
+            "creator_lp_post": None,
             "parsed_drain": None,
         }
 
@@ -365,6 +367,8 @@ def parse_lp_protection_tx(
             "burn_amount": int(parsed_drain.get("lp_burned") or 0) if parsed_drain else 0,
             "transfer_amount": 0,
             "transfer_to": None,
+            "creator_lp_pre": parsed_drain.get("creator_lp_pre") if parsed_drain else None,
+            "creator_lp_post": parsed_drain.get("creator_lp_post") if parsed_drain else None,
             "parsed_drain": parsed_drain,
         }
 
@@ -444,6 +448,8 @@ def parse_lp_protection_tx(
             "burn_amount": burn_amt,
             "transfer_amount": 0,
             "transfer_to": transfer_to,
+            "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
+            "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
             "parsed_drain": None,
         }
 
@@ -482,6 +488,8 @@ def parse_lp_protection_tx(
             "burn_amount": 0,
             "transfer_amount": locked_amt,
             "transfer_to": transfer_to,
+            "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
+            "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
             "parsed_drain": None,
         }
 
@@ -503,6 +511,8 @@ def parse_lp_protection_tx(
             "burn_amount": 0,
             "transfer_amount": delta,
             "transfer_to": transfer_to,
+            "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
+            "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
             "parsed_drain": None,
         }
 
@@ -522,5 +532,7 @@ def parse_lp_protection_tx(
         "burn_amount": 0,
         "transfer_amount": 0,
         "transfer_to": transfer_to,
+        "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
+        "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
         "parsed_drain": None,
     }

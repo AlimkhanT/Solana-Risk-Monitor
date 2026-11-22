@@ -1,9 +1,10 @@
 """Phase 2 Real-Time Monitor orchestrator (strictly read-only / alert-only).
 
 Handles live WebSocket intake, immediate lp_mint/creator_lp_ata/wsol_vault subscriptions,
-1-shot getMultipleAccounts enrichment, slot-0 bundle filtering, holder concentration checks,
-sub-minute wSOL momentum tracking, Amendment 23 CollectCpFees exclusion & staged drain alerts,
-and WebSocket reconnect signature replay with DEGRADED signaling.
+1-shot getMultipleAccounts enrichment, slot-0 bundle filtering, deferred/confirmed holder
+concentration checks, sub-minute wSOL momentum tracking, Amendment 23 CollectCpFees exclusion
+& staged drain alerts, observational LATE_LP_PROTECTED capture, landmark snapshots
+(t = 3, 15, 30, 60 min), and TRANSIENT_GAP vs PERMANENT_DEGRADED reconnect recovery.
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ from .parsers import (
 from .rpc_adapter import Phase2RpcClient
 from .state_db import Phase2StateDB
 
+MIN_POOL_WATCH_SECONDS = 7200.0  # Minimum 120 minutes tracking from Initialize
+LANDMARK_MINUTES: tuple[int, ...] = (3, 15, 30, 60)
+
 
 @dataclass
 class TrackedPool:
@@ -54,20 +58,33 @@ class TrackedPool:
     last_creator_lp_balance: int | None = None
     cumulative_lp_burned: int = 0
     lp_status: str = "LP_HELD_BY_CREATOR"
-    lp_protection_type: str | None = None  # "BURN" | "LOCK" | None
+    lp_protection_type: str | None = None  # Early protection only: "BURN" | "LOCK" | None
     t_protect_sec: float | None = None
+    late_protection_flag: bool = False
+    late_protection_type: str | None = None  # Observational post-window protection: "BURN" | "LOCK" | None
+    t_protect_sec_late: float | None = None
     lp_protected_alert_emitted: bool = False
+    late_lp_protected_alert_emitted: bool = False
     momentum_5m_alert_emitted: bool = False
     candidate_emitted: bool = False
     bundle_status: str = "PENDING"  # "CLEAN" | "WARN_BUNDLE_BUY" | "DEGRADED"
     bundle_result: BundleCheckResult | None = None
     holder_status: str = "PENDING"  # "OK" | "WARN_HOLDER_CONCENTRATION" | "DEGRADED"
+    holder_confirmed: bool = False
+    holder_provisional: dict[str, Any] | None = None
+    holder_check_count: int = 0
+    holder_consecutive_warn_count: int = 0
+    holder_warn_emitted: bool = False
     holder_result: HolderConcentrationResult | None = None
     holder_rechecks_done: set[int] = field(default_factory=set)
     drain_detected: bool = False
+    first_drain_t_sec: float | None = None
+    staged_drain: bool = False
     drain_txs: list[dict[str, Any]] = field(default_factory=list)
     degraded: bool = False
     degraded_reason: str | None = None
+    gap_affected: bool = False
+    landmarks_captured: set[int] = field(default_factory=set)
     seen_lp_sigs: set[str] = field(default_factory=set)
     last_lp_sig: str | None = None
     last_lp_slot: int | None = None
@@ -77,6 +94,7 @@ class TrackedPool:
 
     @property
     def is_lp_protected(self) -> bool:
+        """Early-window verified LP protection only (LATE_LP_PROTECTED never activates this)."""
         return self.lp_protection_type in ("BURN", "LOCK") and not self.drain_detected
 
 
@@ -111,9 +129,20 @@ class Phase2Monitor:
         self.total_downtime_seconds = 0.0
         self.unobserved_gaps_count = 0
         self.estimated_missed_events = 0
+        self.recovered_events_count = 0
+        self.last_gap_start: float | None = None
+        self.last_gap_end: float | None = None
+        self.last_gap_seconds: float | None = None
+        self.last_replay_ok: bool = True
+        self.last_gap_state: str | None = None
         self.degraded = False
         self.locker_collect_fees_excluded_count = 0
         self._stop_requested = False
+
+    @property
+    def effective_pool_watch_seconds(self) -> float:
+        """Guarantee minimum 120 minutes (7200s) pool watch duration from Initialize."""
+        return max(float(self.cfg.websocket.max_pool_watch_seconds), MIN_POOL_WATCH_SECONDS)
 
     def _persist_pool(self, tp: TrackedPool) -> None:
         self.state_db.upsert_pool(
@@ -143,11 +172,18 @@ class Phase2Monitor:
                 "lp_status": tp.lp_status,
                 "lp_protection_type": tp.lp_protection_type,
                 "t_protect_sec": tp.t_protect_sec,
+                "late_protection_flag": 1 if tp.late_protection_flag else 0,
+                "t_protect_sec_late": tp.t_protect_sec_late,
                 "bundle_status": tp.bundle_status,
                 "holder_status": tp.holder_status,
+                "holder_confirmed": 1 if tp.holder_confirmed else 0,
+                "holder_provisional": tp.holder_provisional,
                 "drain_detected": 1 if tp.drain_detected else 0,
+                "t_drain_sec": tp.first_drain_t_sec,
+                "staged_drain": 1 if tp.staged_drain else 0,
                 "degraded": 1 if tp.degraded else 0,
                 "degraded_reason": tp.degraded_reason,
+                "gap_affected": 1 if tp.gap_affected else 0,
                 "candidate_emitted": 1 if tp.candidate_emitted else 0,
                 "last_lp_sig": tp.last_lp_sig,
                 "last_lp_slot": tp.last_lp_slot,
@@ -170,6 +206,80 @@ class Phase2Monitor:
             ("accountSubscribe", tp.init.wsol_vault, tp.init.pool)
         )
 
+    def _capture_due_landmarks(self, tp: TrackedPool, *, as_of_ts: float) -> list[int]:
+        """Record state snapshots into state_db at landmarks t = 3, 15, 30, 60 min (data capture only)."""
+        elapsed = float(as_of_ts) - tp.init.block_time
+        captured_now: list[int] = []
+        for lm_min in LANDMARK_MINUTES:
+            lm_sec = float(lm_min * 60)
+            if elapsed < lm_sec or lm_min in tp.landmarks_captured:
+                continue
+            tp.landmarks_captured.add(lm_min)
+            alive = (tp.first_drain_t_sec is None) or (tp.first_drain_t_sec > lm_sec)
+            prot_t = tp.t_protect_sec if tp.t_protect_sec is not None else tp.t_protect_sec_late
+            prot_type = tp.lp_protection_type or tp.late_protection_type
+            lp_protected_at_t = bool(
+                prot_t is not None
+                and prot_t <= lm_sec
+                and (tp.first_drain_t_sec is None or prot_t < tp.first_drain_t_sec)
+            )
+            sample_at_t = tp.momentum._value_at_or_before(tp.init.block_time + lm_sec)
+            r_over_r0 = (
+                round(sample_at_t.ratio_to_r0, 6)
+                if sample_at_t is not None
+                else tp.momentum.snapshot().latest_ratio_to_r0
+            )
+            t_drain_for_row = None if alive else tp.first_drain_t_sec
+            self.state_db.record_landmark(
+                pool=tp.init.pool,
+                landmark_min=lm_min,
+                captured_at=float(as_of_ts),
+                elapsed_sec=round(elapsed, 3),
+                alive=alive,
+                lp_protected_at_t=lp_protected_at_t,
+                lp_protection_type=prot_type if lp_protected_at_t else None,
+                lp_status=tp.lp_status,
+                r_over_r0=r_over_r0,
+                holder_status=tp.holder_status,
+                holder_confirmed=tp.holder_confirmed,
+                bundle_status=tp.bundle_status,
+                t_drain_sec=t_drain_for_row,
+                staged=bool(tp.staged_drain and not alive),
+            )
+            captured_now.append(lm_min)
+        return captured_now
+
+    def _run_due_holder_rechecks(self, tp: TrackedPool, *, as_of_ts: float) -> bool:
+        """Execute any due scheduled holder rechecks (e.g. 180s, 300s) for a tracked pool."""
+        if not self.cfg.holder_concentration.enabled:
+            return False
+        elapsed_s = float(as_of_ts) - tp.init.block_time
+        ran_any = False
+        for check_sec in self.cfg.holder_concentration.recheck_at_seconds:
+            if elapsed_s >= float(check_sec) and check_sec not in tp.holder_rechecks_done:
+                tp.holder_rechecks_done.add(check_sec)
+                self._run_holder_concentration_check(
+                    tp, is_provisional=False, is_scheduled_recheck=True, now_ts=as_of_ts
+                )
+                ran_any = True
+        return ran_any
+
+    def tick(self, *, now_ts: float | None = None) -> None:
+        """Periodic timer hook for scheduled holder rechecks and landmark captures (t=3/15/30/60m)."""
+        cur_ts = float(now_ts if now_ts is not None else self._now())
+        watch_limit = self.effective_pool_watch_seconds
+        for tp in list(self.pools.values()):
+            if (cur_ts - tp.init.block_time) > watch_limit and all(
+                m in tp.landmarks_captured for m in LANDMARK_MINUTES
+            ):
+                continue
+            rechecked = self._run_due_holder_rechecks(tp, as_of_ts=cur_ts)
+            captured = self._capture_due_landmarks(tp, as_of_ts=cur_ts)
+            if rechecked or captured:
+                self._persist_pool(tp)
+            if rechecked:
+                self._maybe_emit_candidate(tp)
+
     def on_initialize_signature(
         self, init_sig: str, *, received_at: float | None = None
     ) -> TrackedPool | None:
@@ -188,11 +298,8 @@ class Phase2Monitor:
         if init_pool.pool in self.pools:
             return self.pools[init_pool.pool]
 
-        t0_ts = (
-            init_pool.block_time
-            if init_pool.block_time > 0
-            else float(received_at if received_at is not None else self._now())
-        )
+        cur_ts = float(received_at if received_at is not None else self._now())
+        t0_ts = init_pool.block_time if init_pool.block_time > 0 else cur_ts
         momentum = ReserveMomentumTracker(
             r0_raw=init_pool.initial_wsol_raw,
             t0_timestamp=t0_ts,
@@ -207,7 +314,7 @@ class Phase2Monitor:
             last_lp_slot=init_pool.slot_0,
             last_pool_sig=init_sig,
             last_pool_slot=init_pool.slot_0,
-            created_at=float(received_at if received_at is not None else self._now()),
+            created_at=cur_ts,
         )
         tp.seen_lp_sigs.add(init_sig)
 
@@ -239,11 +346,14 @@ class Phase2Monitor:
         else:
             tp.bundle_status = "CLEAN"
 
-        # Step 5: Immediate Holder Concentration check
+        # Step 5: Provisional t=0 Holder Concentration check (never emits WARN_HOLDER_CONCENTRATION at t=0)
         if self.cfg.holder_concentration.enabled:
-            self._run_holder_concentration_check(tp)
+            self._run_holder_concentration_check(
+                tp, is_provisional=True, is_scheduled_recheck=False, now_ts=cur_ts
+            )
         else:
             tp.holder_status = "OK"
+            tp.holder_confirmed = True
 
         self._persist_pool(tp)
         self._maybe_emit_candidate(tp)
@@ -365,6 +475,7 @@ class Phase2Monitor:
                 pool=tp.init.pool,
                 target_mint=tp.init.target_mint,
                 degraded=tp.degraded or result.degraded,
+                holder_provisional=tp.holder_provisional,
                 details={
                     "slot_0": result.slot_0,
                     "slot0_buy_tx_count": result.slot0_buy_tx_count,
@@ -382,11 +493,20 @@ class Phase2Monitor:
         else:
             tp.bundle_status = "CLEAN"
 
-    def _run_holder_concentration_check(self, tp: TrackedPool) -> None:
+    def _run_holder_concentration_check(
+        self,
+        tp: TrackedPool,
+        *,
+        is_provisional: bool = False,
+        is_scheduled_recheck: bool = False,
+        now_ts: float | None = None,
+    ) -> None:
         cfg = self.cfg.holder_concentration
+        check_ts = float(now_ts if now_ts is not None else self._now())
         res, err = self.rpc.get_token_largest_accounts(tp.init.target_mint)
         if err or not res:
             tp.holder_status = "DEGRADED"
+            tp.holder_confirmed = False
             self._mark_pool_degraded(tp, f"holder_check_failed:{err}")
             return
 
@@ -400,29 +520,62 @@ class Phase2Monitor:
         tp.holder_result = hc
         if hc.degraded:
             tp.holder_status = "DEGRADED"
+            tp.holder_confirmed = False
             self._mark_pool_degraded(tp, f"holder_check_degraded:{','.join(hc.reasons)}")
             return
 
+        tp.holder_check_count += 1
+        status_now = "WARN_HOLDER_CONCENTRATION" if hc.warn_holder_concentration else "OK"
+
+        # Step 2: t=0 measurement is strictly provisional; store in state_db & JSONL field, never emit WARN at t=0.
+        if is_provisional:
+            tp.holder_status = status_now
+            tp.holder_confirmed = False
+            tp.holder_consecutive_warn_count = 1 if hc.warn_holder_concentration else 0
+            tp.holder_provisional = {
+                "provisional": True,
+                "status": status_now,
+                "top1_share": hc.top1_share,
+                "top5_share": hc.top5_share,
+                "top10_share": hc.top10_share,
+                "vault_share": hc.vault_share,
+                "non_vault_accounts_count": hc.non_vault_accounts_count,
+                "reasons": list(hc.reasons),
+                "measured_at": check_ts,
+            }
+            return
+
+        # Subsequent measurement (scheduled 180s/300s recheck or explicit confirmation check)
         if hc.warn_holder_concentration:
-            was_warn = tp.holder_status == "WARN_HOLDER_CONCENTRATION"
+            tp.holder_consecutive_warn_count += 1
             tp.holder_status = "WARN_HOLDER_CONCENTRATION"
-            if not was_warn:
-                self.alerts.emit(
-                    "WARN_HOLDER_CONCENTRATION",
-                    pool=tp.init.pool,
-                    target_mint=tp.init.target_mint,
-                    degraded=tp.degraded,
-                    details={
-                        "top1_share": hc.top1_share,
-                        "top5_share": hc.top5_share,
-                        "top10_share": hc.top10_share,
-                        "vault_share": hc.vault_share,
-                        "non_vault_accounts_count": hc.non_vault_accounts_count,
-                        "reasons": list(hc.reasons),
-                    },
-                )
+            confirmed_warn = bool(is_scheduled_recheck or tp.holder_consecutive_warn_count >= 2)
+            if confirmed_warn:
+                tp.holder_confirmed = True
+                if not tp.holder_warn_emitted:
+                    tp.holder_warn_emitted = True
+                    self.alerts.emit(
+                        "WARN_HOLDER_CONCENTRATION",
+                        pool=tp.init.pool,
+                        target_mint=tp.init.target_mint,
+                        degraded=tp.degraded,
+                        holder_provisional=tp.holder_provisional,
+                        details={
+                            "top1_share": hc.top1_share,
+                            "top5_share": hc.top5_share,
+                            "top10_share": hc.top10_share,
+                            "vault_share": hc.vault_share,
+                            "non_vault_accounts_count": hc.non_vault_accounts_count,
+                            "reasons": list(hc.reasons),
+                            "provisional": False,
+                            "confirmed": True,
+                            "consecutive_warn_count": tp.holder_consecutive_warn_count,
+                        },
+                    )
         else:
+            tp.holder_consecutive_warn_count = 0
             tp.holder_status = "OK"
+            tp.holder_confirmed = True
 
     def on_lp_log_signature(
         self,
@@ -463,6 +616,120 @@ class Phase2Monitor:
         if parsed.get("slot") is not None:
             tp.last_lp_slot = max(int(parsed["slot"]), int(tp.last_lp_slot or 0))
 
+        cur_ts = float(received_at if received_at is not None else self._now())
+        event_ts = (
+            float(parsed["block_time"])
+            if parsed.get("block_time") is not None
+            else cur_ts
+        )
+
+        # Amendment 23: Raydium Locker CollectCpFees is strictly excluded as non-drain
+        if parsed.get("is_locker_collect_fees"):
+            self.state_db.record_lp_event(
+                {
+                    "pool": tp.init.pool,
+                    "signature": signature,
+                    "slot": parsed.get("slot"),
+                    "block_time": parsed.get("block_time"),
+                    "event_type": parsed["event_type"],
+                    "instruction_name": parsed.get("instruction_name"),
+                    "lp_status": parsed["lp_status"],
+                    "burn_amount": parsed.get("burn_amount"),
+                    "transfer_to": parsed.get("transfer_to"),
+                    "is_locker_collect_fees": True,
+                    "t_from_init_sec": parsed.get("t_from_init_sec"),
+                    "staged_classification": None,
+                    "is_staged_drain": False,
+                    "recorded_at": cur_ts,
+                }
+            )
+            self.locker_collect_fees_excluded_count += 1
+            self._capture_due_landmarks(tp, as_of_ts=max(cur_ts, event_ts))
+            self._persist_pool(tp)
+            return parsed
+
+        # Creator Withdraw / Drain detection (including staged creator withdraw)
+        if parsed.get("is_drain"):
+            t_drain = parsed.get("t_from_init_sec")
+            if t_drain is None:
+                t_drain = round(event_ts - tp.init.block_time, 3)
+            t_drain_f = float(t_drain)
+
+            # Capture any due landmarks strictly BEFORE this Withdraw so alive=1 is preserved accurately
+            if t_drain_f > 0:
+                self._capture_due_landmarks(
+                    tp, as_of_ts=tp.init.block_time + max(0.0, t_drain_f - 0.001)
+                )
+
+            if parsed.get("parsed_drain"):
+                tp.drain_txs.append(tx_data)
+            staged = classify_staged_creator_withdraw(
+                tp.drain_txs,
+                pool_creator=tp.init.pool_creator,
+                baseline_wsol_raw=tp.init.initial_wsol_raw,
+                already_criterion_b=bool(
+                    (parsed.get("parsed_drain") or {}).get("criterion_b_passed")
+                ),
+            )
+            staged_cls = staged.get("classification")
+            is_staged = bool(staged_cls == "STAGED_CREATOR_WITHDRAW")
+
+            tp.drain_detected = True
+            tp.lp_status = "CREATOR_DRAIN_DETECTED"
+            if tp.first_drain_t_sec is None or t_drain_f < tp.first_drain_t_sec:
+                tp.first_drain_t_sec = t_drain_f
+            if is_staged:
+                tp.staged_drain = True
+
+            self.state_db.record_lp_event(
+                {
+                    "pool": tp.init.pool,
+                    "signature": signature,
+                    "slot": parsed.get("slot"),
+                    "block_time": parsed.get("block_time"),
+                    "event_type": parsed["event_type"],
+                    "instruction_name": parsed.get("instruction_name"),
+                    "lp_status": tp.lp_status,
+                    "burn_amount": parsed.get("burn_amount"),
+                    "transfer_to": parsed.get("transfer_to"),
+                    "is_locker_collect_fees": False,
+                    "t_from_init_sec": t_drain_f,
+                    "staged_classification": staged_cls,
+                    "is_staged_drain": is_staged,
+                    "recorded_at": cur_ts,
+                }
+            )
+            # Annotate already-captured landmarks (< t_drain_sec) with post-landmark drain metadata
+            self.state_db.record_post_landmark_drain(
+                pool=tp.init.pool,
+                t_drain_sec=tp.first_drain_t_sec,
+                staged=tp.staged_drain,
+            )
+            # Capture any landmarks at or after t_drain_sec (these record alive=0)
+            self._capture_due_landmarks(tp, as_of_ts=max(cur_ts, event_ts))
+
+            self.alerts.emit(
+                "WARN_CREATOR_DRAIN",
+                pool=tp.init.pool,
+                target_mint=tp.init.target_mint,
+                degraded=tp.degraded,
+                holder_provisional=tp.holder_provisional,
+                details={
+                    "signature": signature,
+                    "t_from_init_sec": t_drain_f,
+                    "t_drain_sec": tp.first_drain_t_sec,
+                    "criterion_b_passed": bool(
+                        (parsed.get("parsed_drain") or {}).get("criterion_b_passed")
+                    ),
+                    "staged_classification": staged_cls,
+                    "staged": tp.staged_drain,
+                    "wsol_delta": (parsed.get("parsed_drain") or {}).get("wsol_delta"),
+                },
+            )
+            self._persist_pool(tp)
+            return parsed
+
+        # Non-drain LP event (BURN / LOCK / TRANSFER / OTHER)
         self.state_db.record_lp_event(
             {
                 "pool": tp.init.pool,
@@ -474,65 +741,42 @@ class Phase2Monitor:
                 "lp_status": parsed["lp_status"],
                 "burn_amount": parsed.get("burn_amount"),
                 "transfer_to": parsed.get("transfer_to"),
-                "is_locker_collect_fees": parsed.get("is_locker_collect_fees", False),
+                "is_locker_collect_fees": False,
                 "t_from_init_sec": parsed.get("t_from_init_sec"),
-                "recorded_at": float(received_at if received_at is not None else self._now()),
+                "staged_classification": None,
+                "is_staged_drain": False,
+                "recorded_at": cur_ts,
             }
         )
-
-        # Amendment 23: Raydium Locker CollectCpFees is strictly excluded as non-drain
-        if parsed.get("is_locker_collect_fees"):
-            self.locker_collect_fees_excluded_count += 1
-            self._persist_pool(tp)
-            return parsed
-
-        # Creator Withdraw / Drain detection (including staged creator withdraw)
-        if parsed.get("is_drain"):
-            tp.drain_detected = True
-            tp.lp_status = "CREATOR_DRAIN_DETECTED"
-            if parsed.get("parsed_drain"):
-                tp.drain_txs.append(tx_data)
-            staged = classify_staged_creator_withdraw(
-                tp.drain_txs,
-                pool_creator=tp.init.pool_creator,
-                baseline_wsol_raw=tp.init.initial_wsol_raw,
-                already_criterion_b=bool(
-                    parsed.get("parsed_drain", {}).get("criterion_b_passed")
-                ),
-            )
-            self.alerts.emit(
-                "WARN_CREATOR_DRAIN",
-                pool=tp.init.pool,
-                target_mint=tp.init.target_mint,
-                degraded=tp.degraded,
-                details={
-                    "signature": signature,
-                    "t_from_init_sec": parsed.get("t_from_init_sec"),
-                    "criterion_b_passed": bool(
-                        (parsed.get("parsed_drain") or {}).get("criterion_b_passed")
-                    ),
-                    "staged_classification": staged.get("classification"),
-                    "wsol_delta": (parsed.get("parsed_drain") or {}).get("wsol_delta"),
-                },
-            )
-            self._persist_pool(tp)
-            return parsed
 
         if parsed["event_type"] == "BURN":
             tp.cumulative_lp_burned += int(parsed.get("burn_amount") or 0)
 
+        # Capture any due landmarks strictly before this LP event timestamp to preserve pre-event lp_status
+        ev_elapsed = (
+            float(parsed["t_from_init_sec"])
+            if parsed.get("t_from_init_sec") is not None
+            else max(0.0, event_ts - tp.init.block_time)
+        )
+        if ev_elapsed > 0:
+            self._capture_due_landmarks(
+                tp, as_of_ts=tp.init.block_time + max(0.0, ev_elapsed - 0.001)
+            )
+
         tp.lp_status = parsed["lp_status"]
+        early_protection_applied = False
         if parsed.get("is_protection"):
             t_prot = parsed.get("t_from_init_sec")
-            if t_prot is None and received_at is not None:
-                t_prot = round(float(received_at) - tp.init.block_time, 3)
+            if t_prot is None:
+                t_prot = round(event_ts - tp.init.block_time, 3)
             within_window = (
                 t_prot is None or float(t_prot) <= self.cfg.lp_protection.max_t_protect_seconds
             )
             if within_window:
+                early_protection_applied = True
                 tp.lp_protection_type = parsed["protection_type"]
                 if tp.t_protect_sec is None:
-                    tp.t_protect_sec = t_prot
+                    tp.t_protect_sec = float(t_prot) if t_prot is not None else None
                 if not tp.lp_protected_alert_emitted:
                     tp.lp_protected_alert_emitted = True
                     self.alerts.emit(
@@ -540,6 +784,7 @@ class Phase2Monitor:
                         pool=tp.init.pool,
                         target_mint=tp.init.target_mint,
                         degraded=tp.degraded,
+                        holder_provisional=tp.holder_provisional,
                         details={
                             "lp_status": tp.lp_status,
                             "lp_protection_type": tp.lp_protection_type,
@@ -549,9 +794,53 @@ class Phase2Monitor:
                             "transfer_to": parsed.get("transfer_to"),
                         },
                     )
+            elif not tp.lp_protected_alert_emitted:
+                # Step 3: Observational LATE_LP_PROTECTED (after max_t_protect_seconds).
+                # MUST NOT emit CANDIDATE_LP_PROTECTED_MOMENTUM or modify early protection/candidate state.
+                t_prot_f = float(t_prot)
+                tp.late_protection_flag = True
+                tp.late_protection_type = parsed["protection_type"]
+                if tp.t_protect_sec_late is None:
+                    tp.t_protect_sec_late = t_prot_f
+                if not tp.late_lp_protected_alert_emitted:
+                    tp.late_lp_protected_alert_emitted = True
+                    snap = tp.momentum.snapshot()
+                    creator_lp_pre = parsed.get("creator_lp_pre")
+                    if creator_lp_pre is None:
+                        creator_lp_pre = tp.last_creator_lp_balance
+                    creator_lp_post = parsed.get("creator_lp_post")
+                    self.alerts.emit(
+                        "INFO_LATE_LP_PROTECTED",
+                        pool=tp.init.pool,
+                        target_mint=tp.init.target_mint,
+                        degraded=tp.degraded,
+                        holder_provisional=tp.holder_provisional,
+                        details={
+                            "pool": tp.init.pool,
+                            "protection_type": parsed["protection_type"],
+                            "t_protect_sec": t_prot_f,
+                            "delta_5m": snap.delta_5m_pct,
+                            "R_current/R0": snap.latest_ratio_to_r0,
+                            "R_max/R0": snap.r_max_over_r0,
+                            "bundle_status": tp.bundle_status,
+                            "holder_status": tp.holder_status,
+                            "drain_detected": tp.drain_detected,
+                            "creator_lp_pre": creator_lp_pre,
+                            "creator_lp_post": creator_lp_post,
+                            "lp_status": tp.lp_status,
+                            "instruction_name": parsed.get("instruction_name"),
+                            "signature": signature,
+                            "transfer_to": parsed.get("transfer_to"),
+                        },
+                    )
 
+        if parsed.get("creator_lp_post") is not None:
+            tp.last_creator_lp_balance = int(parsed["creator_lp_post"])
+
+        self._capture_due_landmarks(tp, as_of_ts=max(cur_ts, event_ts))
         self._persist_pool(tp)
-        self._maybe_emit_candidate(tp)
+        if early_protection_applied:
+            self._maybe_emit_candidate(tp)
         return parsed
 
     def on_creator_lp_ata_account_update(
@@ -616,12 +905,10 @@ class Phase2Monitor:
         )
 
         # Trigger scheduled holder concentration rechecks (e.g. at 180s, 300s)
-        elapsed_s = ts - tp.init.block_time
-        if self.cfg.holder_concentration.enabled:
-            for check_sec in self.cfg.holder_concentration.recheck_at_seconds:
-                if elapsed_s >= float(check_sec) and check_sec not in tp.holder_rechecks_done:
-                    tp.holder_rechecks_done.add(check_sec)
-                    self._run_holder_concentration_check(tp)
+        self._run_due_holder_rechecks(tp, as_of_ts=ts)
+
+        # Capture any due landmark snapshots (t = 3, 15, 30, 60 min)
+        self._capture_due_landmarks(tp, as_of_ts=ts)
 
         snap = tp.momentum.snapshot(as_of=ts)
         if (
@@ -635,6 +922,7 @@ class Phase2Monitor:
                 pool=tp.init.pool,
                 target_mint=tp.init.target_mint,
                 degraded=tp.degraded,
+                holder_provisional=tp.holder_provisional,
                 details={
                     "delta_5m_pct": snap.delta_5m_pct,
                     "rolling_pct": snap.rolling_pct,
@@ -652,10 +940,10 @@ class Phase2Monitor:
         }
 
     def _maybe_emit_candidate(self, tp: TrackedPool) -> bool:
-        """Emit CANDIDATE_LP_PROTECTED_MOMENTUM iff ALL 4 criteria pass and monitor/pool is not DEGRADED."""
+        """Emit CANDIDATE_LP_PROTECTED_MOMENTUM iff ALL 4 criteria pass (with confirmed holder status) and not DEGRADED/GAP_AFFECTED."""
         if tp.candidate_emitted:
             return False
-        if self.degraded or tp.degraded:
+        if self.degraded or tp.degraded or tp.gap_affected:
             return False
         if not tp.is_lp_protected:
             return False
@@ -663,7 +951,8 @@ class Phase2Monitor:
             return False
         if tp.bundle_status != "CLEAN":
             return False
-        if tp.holder_status != "OK":
+        # Step 2.4: require confirmed holder status (never emit candidate on unconfirmed provisional t=0 status)
+        if tp.holder_status != "OK" or not tp.holder_confirmed:
             return False
 
         snap = tp.momentum.snapshot()
@@ -677,6 +966,7 @@ class Phase2Monitor:
             pool=tp.init.pool,
             target_mint=tp.init.target_mint,
             degraded=False,
+            holder_provisional=tp.holder_provisional,
             details={
                 "lp_status": tp.lp_status,
                 "lp_protection_type": tp.lp_protection_type,
@@ -686,6 +976,7 @@ class Phase2Monitor:
                 "r_max_over_r0": snap.r_max_over_r0,
                 "bundle_status": tp.bundle_status,
                 "holder_status": tp.holder_status,
+                "holder_confirmed": tp.holder_confirmed,
                 "top1_share": tp.holder_result.top1_share if tp.holder_result else None,
                 "top5_share": tp.holder_result.top5_share if tp.holder_result else None,
                 "top10_share": tp.holder_result.top10_share if tp.holder_result else None,
@@ -693,24 +984,28 @@ class Phase2Monitor:
         )
         return True
 
-    def replay_pool_lp_signatures(
+    def _replay_pool_lp_signatures_detailed(
         self, pool: str, *, received_at: float | None = None
-    ) -> tuple[int, bool]:
+    ) -> tuple[int, bool, bool]:
         """Replay lp_mint signatures via getSignaturesForAddress(until=last_lp_sig).
 
-        Returns (processed_count, had_error).
+        Returns (processed_count, had_error, completeness_proven).
+        completeness_proven is True iff RPC succeeded, last_lp_sig was known, signature page
+        did not hit replay_signature_limit (so the gap to last_lp_sig was fully bridged), and no tx failed.
         """
         tp = self.pools.get(pool)
         if tp is None:
-            return 0, False
+            return 0, False, True
+        limit = int(self.cfg.websocket.replay_signature_limit)
         sigs, err = self.rpc.get_signatures_for_address(
             tp.init.lp_mint,
-            limit=self.cfg.websocket.replay_signature_limit,
+            limit=limit,
             until=tp.last_lp_sig,
         )
         if err:
-            return 0, True
+            return 0, True, False
 
+        page_saturated = len(sigs) >= limit
         # Process oldest -> newest so cumulative burns/locks apply chronologically
         ordered = list(reversed(sigs))
         processed = 0
@@ -727,6 +1022,19 @@ class Phase2Monitor:
                 had_err = True
             else:
                 processed += 1
+        completeness_proven = (not had_err) and (not page_saturated) and (tp.last_lp_sig is not None)
+        return processed, had_err, completeness_proven
+
+    def replay_pool_lp_signatures(
+        self, pool: str, *, received_at: float | None = None
+    ) -> tuple[int, bool]:
+        """Replay lp_mint signatures via getSignaturesForAddress(until=last_lp_sig).
+
+        Returns (processed_count, had_error).
+        """
+        processed, had_err, _complete = self._replay_pool_lp_signatures_detailed(
+            pool, received_at=received_at
+        )
         return processed, had_err
 
     def handle_ws_reconnect(
@@ -737,38 +1045,46 @@ class Phase2Monitor:
     ) -> dict[str, Any]:
         """Recover missed Burn/Lock/Withdraw events via getSignaturesForAddress replay on WS reconnect.
 
-        Logs reconnect_count, downtime, unobserved_gaps, estimated_missed_events.
-        If any replay fails or events may have been missed, sets DEGRADED (never 'SAFE').
+        Distinguishes:
+        - TRANSIENT_GAP: replay completed without RPC errors across all active pools ->
+          clears degraded flag for session & recovered pools, emits INFO_MONITOR_GAP_RECOVERED,
+          counts replayed items as recovered_events (not missed).
+          If downtime > gap_critical_seconds and replay could not prove completeness for a pool,
+          marks ONLY that pool GAP_AFFECTED (not global degraded).
+        - PERMANENT_DEGRADED: replay failed with RPC errors after retries ->
+          sets degraded=True, increments estimated_missed_events, emits WARN_MONITOR_DEGRADED.
         """
         cur_ts = float(now_ts if now_ts is not None else self._now())
+        gap_seconds = round(max(0.0, float(downtime_seconds)), 4)
+        gap_end = cur_ts
+        gap_start = round(cur_ts - gap_seconds, 4)
+
         self.reconnect_count += 1
-        self.total_downtime_seconds = round(self.total_downtime_seconds + max(0.0, float(downtime_seconds)), 4)
+        self.total_downtime_seconds = round(self.total_downtime_seconds + gap_seconds, 4)
         self.unobserved_gaps_count += 1
 
-        replayed_lp_events = 0
+        critical_sec = float(self.cfg.websocket.gap_critical_seconds)
+        watch_limit = self.effective_pool_watch_seconds
+
+        recovered_events = 0
         replay_errors = 0
+        gap_affected_pools: list[str] = []
 
         for pool_addr, tp in list(self.pools.items()):
-            # Re-queue subscriptions for active pools after reconnect
-            if (cur_ts - tp.created_at) <= self.cfg.websocket.max_pool_watch_seconds:
+            # Guarantee re-subscription for at least 120 minutes from Initialize
+            if (cur_ts - tp.init.block_time) <= watch_limit:
                 self._queue_pool_subscriptions(tp)
 
-            cnt, lp_err = self.replay_pool_lp_signatures(pool_addr, received_at=cur_ts)
-            replayed_lp_events += cnt
-            if lp_err:
-                replay_errors += 1
-                self.estimated_missed_events += 1
-                self._mark_pool_degraded(tp, "ws_reconnect_lp_replay_failed")
+            cnt, lp_err, lp_complete = self._replay_pool_lp_signatures_detailed(
+                pool_addr, received_at=cur_ts
+            )
+            recovered_events += cnt
 
-            # Also refresh wsol_vault & creator_lp_ata balances after reconnect
+            # Refresh wsol_vault & creator_lp_ata balances after reconnect
             acct_map, ctx_slot, gma_err = self.rpc.get_multiple_accounts(
                 [tp.init.wsol_vault, tp.init.creator_lp_ata]
             )
-            if gma_err:
-                replay_errors += 1
-                self.estimated_missed_events += 1
-                self._mark_pool_degraded(tp, f"ws_reconnect_gma_failed:{gma_err}")
-            else:
+            if not gma_err:
                 snap = parse_initial_accounts_snapshot(
                     acct_map,
                     target_mint=tp.init.target_mint,
@@ -787,24 +1103,92 @@ class Phase2Monitor:
                         source="RECONNECT_REFRESH",
                     )
 
-        gap_exceeded = float(downtime_seconds) > self.cfg.websocket.degraded_gap_threshold_seconds
-        if replay_errors > 0 or gap_exceeded:
-            if gap_exceeded and replay_errors == 0:
-                # Discovery stream (new Initialize events) may have missed pools during long gap
+            if lp_err or gma_err:
+                replay_errors += 1
                 self.estimated_missed_events += 1
+                reason = (
+                    "ws_reconnect_lp_replay_failed"
+                    if lp_err
+                    else f"ws_reconnect_gma_failed:{gma_err}"
+                )
+                if gap_seconds > critical_sec:
+                    tp.gap_affected = True
+                self._mark_pool_degraded(tp, reason)
+            elif gap_seconds > critical_sec and not lp_complete:
+                # Gap exceeded gap_critical_seconds and replay did not prove completeness:
+                # mark ONLY this pool GAP_AFFECTED, NOT global degraded.
+                tp.gap_affected = True
+                tp.degraded = False
+                tp.degraded_reason = None
+                gap_affected_pools.append(pool_addr)
+                self._persist_pool(tp)
+            else:
+                # Clean replay succeeded for this pool: clear pool degraded flag
+                tp.degraded = False
+                tp.degraded_reason = None
+                self._persist_pool(tp)
+
+        self.recovered_events_count += recovered_events
+
+        if replay_errors > 0:
+            gap_state = "PERMANENT_DEGRADED"
+            replay_ok = False
             self.degraded = True
+            self.last_gap_start = gap_start
+            self.last_gap_end = gap_end
+            self.last_gap_seconds = gap_seconds
+            self.last_replay_ok = replay_ok
+            self.last_gap_state = gap_state
             self.alerts.emit(
                 "WARN_MONITOR_DEGRADED",
                 pool=None,
                 target_mint=None,
                 degraded=True,
                 details={
+                    "gap_state": gap_state,
+                    "gap_start": gap_start,
+                    "gap_end": gap_end,
+                    "gap_seconds": gap_seconds,
+                    "replay_ok": replay_ok,
+                    "recovered_events": recovered_events,
                     "reconnect_count": self.reconnect_count,
                     "total_downtime_seconds": self.total_downtime_seconds,
                     "unobserved_gaps_count": self.unobserved_gaps_count,
                     "estimated_missed_events": self.estimated_missed_events,
                     "replay_errors": replay_errors,
-                    "downtime_seconds": round(float(downtime_seconds), 3),
+                    "gap_affected_pools": gap_affected_pools,
+                    "downtime_seconds": round(gap_seconds, 3),
+                },
+            )
+        else:
+            gap_state = "TRANSIENT_GAP"
+            replay_ok = len(gap_affected_pools) == 0
+            # Clear global degraded flag on clean replay recovery
+            self.degraded = False
+            self.last_gap_start = gap_start
+            self.last_gap_end = gap_end
+            self.last_gap_seconds = gap_seconds
+            self.last_replay_ok = replay_ok
+            self.last_gap_state = gap_state
+            self.alerts.emit(
+                "INFO_MONITOR_GAP_RECOVERED",
+                pool=None,
+                target_mint=None,
+                degraded=False,
+                details={
+                    "gap_state": gap_state,
+                    "gap_start": gap_start,
+                    "gap_end": gap_end,
+                    "gap_seconds": gap_seconds,
+                    "replay_ok": replay_ok,
+                    "recovered_events": recovered_events,
+                    "reconnect_count": self.reconnect_count,
+                    "total_downtime_seconds": self.total_downtime_seconds,
+                    "unobserved_gaps_count": self.unobserved_gaps_count,
+                    "estimated_missed_events": self.estimated_missed_events,
+                    "replay_errors": 0,
+                    "gap_affected_pools": gap_affected_pools,
+                    "downtime_seconds": round(gap_seconds, 3),
                 },
             )
 
@@ -815,13 +1199,26 @@ class Phase2Monitor:
             estimated_missed_events=self.estimated_missed_events,
             degraded=self.degraded,
             recorded_at=cur_ts,
+            gap_start=gap_start,
+            gap_end=gap_end,
+            gap_seconds=gap_seconds,
+            replay_ok=replay_ok,
+            gap_state=gap_state,
+            recovered_events=recovered_events,
         )
         return {
+            "gap_state": gap_state,
+            "gap_start": gap_start,
+            "gap_end": gap_end,
+            "gap_seconds": gap_seconds,
+            "replay_ok": replay_ok,
+            "recovered_events": recovered_events,
+            "gap_affected_pools": gap_affected_pools,
             "reconnect_count": self.reconnect_count,
             "total_downtime_seconds": self.total_downtime_seconds,
             "unobserved_gaps_count": self.unobserved_gaps_count,
             "estimated_missed_events": self.estimated_missed_events,
-            "replayed_lp_events": replayed_lp_events,
+            "replayed_lp_events": recovered_events,
             "replay_errors": replay_errors,
             "degraded": self.degraded,
         }
@@ -832,6 +1229,12 @@ class Phase2Monitor:
             "total_downtime_seconds": self.total_downtime_seconds,
             "unobserved_gaps_count": self.unobserved_gaps_count,
             "estimated_missed_events": self.estimated_missed_events,
+            "recovered_events_count": self.recovered_events_count,
+            "gap_start": self.last_gap_start,
+            "gap_end": self.last_gap_end,
+            "gap_seconds": self.last_gap_seconds,
+            "replay_ok": self.last_replay_ok,
+            "gap_state": self.last_gap_state,
             "degraded": self.degraded,
             "tracked_pools_count": len(self.pools),
             "locker_collect_fees_excluded_count": self.locker_collect_fees_excluded_count,
@@ -925,6 +1328,7 @@ class Phase2Monitor:
                         try:
                             raw_msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:
+                            self.tick()
                             await _flush_pending_subs()
                             continue
 

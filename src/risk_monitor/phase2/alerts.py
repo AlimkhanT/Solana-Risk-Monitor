@@ -21,7 +21,9 @@ from .state_db import Phase2StateDB
 ALLOWED_ALERT_TYPES = frozenset({
     "CANDIDATE_LP_PROTECTED_MOMENTUM",
     "INFO_LP_PROTECTED",
+    "INFO_LATE_LP_PROTECTED",
     "INFO_MOMENTUM_5M",
+    "INFO_MONITOR_GAP_RECOVERED",
     "WARN_CREATOR_DRAIN",
     "WARN_BUNDLE_BUY",
     "WARN_HOLDER_CONCENTRATION",
@@ -31,7 +33,9 @@ ALLOWED_ALERT_TYPES = frozenset({
 ALERT_SEVERITY = {
     "CANDIDATE_LP_PROTECTED_MOMENTUM": "CANDIDATE",
     "INFO_LP_PROTECTED": "INFO",
+    "INFO_LATE_LP_PROTECTED": "INFO",
     "INFO_MOMENTUM_5M": "INFO",
+    "INFO_MONITOR_GAP_RECOVERED": "INFO",
     "WARN_CREATOR_DRAIN": "WARN",
     "WARN_BUNDLE_BUY": "WARN",
     "WARN_HOLDER_CONCENTRATION": "WARN",
@@ -84,8 +88,12 @@ class AlertDispatcher:
         for k in (
             "lp_status",
             "lp_protection_type",
+            "protection_type",
             "t_protect_sec",
             "delta_5m_pct",
+            "delta_5m",
+            "R_current/R0",
+            "R_max/R0",
             "rolling_pct",
             "top1_share",
             "top5_share",
@@ -93,6 +101,10 @@ class AlertDispatcher:
             "slot0_buy_tx_count",
             "jito_tip_tx_count",
             "reasons",
+            "gap_state",
+            "gap_seconds",
+            "replay_ok",
+            "recovered_events",
             "reconnect_count",
             "total_downtime_seconds",
             "estimated_missed_events",
@@ -136,6 +148,7 @@ class AlertDispatcher:
         target_mint: str | None = None,
         details: dict[str, Any] | None = None,
         degraded: bool = False,
+        holder_provisional: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Emit a validated read-only alert record to JSONL, SQLite, console, and optional Telegram."""
         if alert_type not in ALLOWED_ALERT_TYPES:
@@ -156,6 +169,8 @@ class AlertDispatcher:
             "advisory": "OBSERVATION_CANDIDATE_ONLY_NOT_TRADING_SIGNAL",
             "details": dict(details or {}),
         }
+        if holder_provisional is not None:
+            record["holder_provisional"] = dict(holder_provisional)
 
         with self.alerts_jsonl_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, sort_keys=True) + "\n")
