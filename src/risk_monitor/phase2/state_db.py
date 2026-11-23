@@ -1,7 +1,9 @@
 """Dedicated SQLite state database for Phase 2 monitor (`data/phase2_state.sqlite3`).
 
 Strictly isolated from `data/monitor.sqlite3` (enforced via explicit guard).
-Includes idempotent backward-compatible schema migration (`Phase2StateDB.migrate`).
+Includes idempotent backward-compatible schema migration (`Phase2StateDB.migrate`),
+cumulative session tracking (`phase2_sessions`), noise-transfer deduplication summaries,
+and landmark snapshot storage (`phase2_landmarks`).
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ CREATE TABLE IF NOT EXISTS phase2_pools (
     lp_status TEXT NOT NULL DEFAULT 'LP_HELD_BY_CREATOR',
     lp_protection_type TEXT,
     t_protect_sec REAL,
+    protected_lp_fraction REAL,
     late_protection_flag INTEGER NOT NULL DEFAULT 0,
     t_protect_sec_late REAL,
     bundle_status TEXT NOT NULL DEFAULT 'PENDING',
@@ -55,6 +58,7 @@ CREATE TABLE IF NOT EXISTS phase2_pools (
     last_lp_slot INTEGER,
     last_pool_sig TEXT,
     last_pool_slot INTEGER,
+    session_label TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -86,6 +90,9 @@ CREATE TABLE IF NOT EXISTS phase2_lp_events (
     t_from_init_sec REAL,
     staged_classification TEXT,
     is_staged_drain INTEGER NOT NULL DEFAULT 0,
+    protected_lp_fraction REAL,
+    noise_transfer INTEGER NOT NULL DEFAULT 0,
+    sender_wallet TEXT,
     recorded_at REAL NOT NULL,
     UNIQUE(pool, signature)
 );
@@ -116,7 +123,8 @@ CREATE TABLE IF NOT EXISTS phase2_telemetry (
     gap_seconds REAL,
     replay_ok INTEGER NOT NULL DEFAULT 1,
     gap_state TEXT,
-    recovered_events INTEGER NOT NULL DEFAULT 0
+    recovered_events INTEGER NOT NULL DEFAULT 0,
+    session_label TEXT
 );
 
 CREATE TABLE IF NOT EXISTS phase2_landmarks (
@@ -139,11 +147,30 @@ CREATE TABLE IF NOT EXISTS phase2_landmarks (
     UNIQUE(pool, landmark_min)
 );
 CREATE INDEX IF NOT EXISTS idx_p2_landmarks_pool ON phase2_landmarks(pool, landmark_min);
+
+CREATE TABLE IF NOT EXISTS phase2_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_label TEXT NOT NULL UNIQUE,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    git_head TEXT,
+    config_sha256 TEXT NOT NULL,
+    max_seconds REAL,
+    exit_reason TEXT,
+    config_warning TEXT,
+    reconnect_count INTEGER NOT NULL DEFAULT 0,
+    transient_gap_count INTEGER NOT NULL DEFAULT 0,
+    permanent_degraded_count INTEGER NOT NULL DEFAULT 0,
+    rpc_requests INTEGER NOT NULL DEFAULT 0,
+    rpc_retries INTEGER NOT NULL DEFAULT 0,
+    rpc_errors INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # Backward-compatible incremental column additions for older phase2_state.sqlite3 files
 MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "phase2_pools": [
+        ("protected_lp_fraction", "REAL"),
         ("late_protection_flag", "INTEGER NOT NULL DEFAULT 0"),
         ("t_protect_sec_late", "REAL"),
         ("holder_confirmed", "INTEGER NOT NULL DEFAULT 0"),
@@ -151,10 +178,14 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("t_drain_sec", "REAL"),
         ("staged_drain", "INTEGER NOT NULL DEFAULT 0"),
         ("gap_affected", "INTEGER NOT NULL DEFAULT 0"),
+        ("session_label", "TEXT"),
     ],
     "phase2_lp_events": [
         ("staged_classification", "TEXT"),
         ("is_staged_drain", "INTEGER NOT NULL DEFAULT 0"),
+        ("protected_lp_fraction", "REAL"),
+        ("noise_transfer", "INTEGER NOT NULL DEFAULT 0"),
+        ("sender_wallet", "TEXT"),
     ],
     "phase2_telemetry": [
         ("gap_start", "REAL"),
@@ -163,6 +194,16 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("replay_ok", "INTEGER NOT NULL DEFAULT 1"),
         ("gap_state", "TEXT"),
         ("recovered_events", "INTEGER NOT NULL DEFAULT 0"),
+        ("session_label", "TEXT"),
+    ],
+    "phase2_sessions": [
+        ("config_warning", "TEXT"),
+        ("reconnect_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("transient_gap_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("permanent_degraded_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("rpc_requests", "INTEGER NOT NULL DEFAULT 0"),
+        ("rpc_retries", "INTEGER NOT NULL DEFAULT 0"),
+        ("rpc_errors", "INTEGER NOT NULL DEFAULT 0"),
     ],
 }
 
@@ -201,6 +242,101 @@ class Phase2StateDB:
     def close(self) -> None:
         self._conn.close()
 
+    def start_session(
+        self,
+        *,
+        session_label: str,
+        started_at: float,
+        git_head: str | None,
+        config_sha256: str,
+        max_seconds: float | None,
+    ) -> dict[str, Any]:
+        """Record the start of a Phase 2 monitoring session and detect config drift vs first session."""
+        first_row = self._conn.execute(
+            "SELECT session_label, config_sha256 FROM phase2_sessions ORDER BY id ASC LIMIT 1"
+        ).fetchone()
+        baseline_sha = first_row["config_sha256"] if first_row else config_sha256
+        config_warning: str | None = None
+        if first_row is not None and str(first_row["config_sha256"]) != str(config_sha256):
+            config_warning = "WARN_CONFIG_CHANGED"
+
+        self._conn.execute(
+            """
+            INSERT INTO phase2_sessions (
+                session_label, started_at, git_head, config_sha256, max_seconds, config_warning
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_label) DO UPDATE SET
+                started_at = excluded.started_at,
+                git_head = COALESCE(excluded.git_head, phase2_sessions.git_head),
+                config_sha256 = excluded.config_sha256,
+                max_seconds = excluded.max_seconds,
+                config_warning = COALESCE(excluded.config_warning, phase2_sessions.config_warning)
+            """,
+            (
+                session_label,
+                float(started_at),
+                git_head,
+                str(config_sha256),
+                float(max_seconds) if max_seconds is not None else None,
+                config_warning,
+            ),
+        )
+        self._conn.commit()
+        return {
+            "session_label": session_label,
+            "config_sha256": config_sha256,
+            "baseline_config_sha256": baseline_sha,
+            "config_warning": config_warning,
+        }
+
+    def finish_session(
+        self,
+        *,
+        session_label: str,
+        ended_at: float,
+        exit_reason: str,
+        telemetry: dict[str, Any] | None = None,
+    ) -> None:
+        """Finalize a Phase 2 session row with end time, exit reason, and telemetry counters."""
+        tel = telemetry or {}
+        self._conn.execute(
+            """
+            UPDATE phase2_sessions
+            SET ended_at = ?,
+                exit_reason = ?,
+                reconnect_count = ?,
+                transient_gap_count = ?,
+                permanent_degraded_count = ?,
+                rpc_requests = ?,
+                rpc_retries = ?,
+                rpc_errors = ?
+            WHERE session_label = ?
+            """,
+            (
+                float(ended_at),
+                str(exit_reason),
+                int(tel.get("reconnect_count", 0)),
+                int(tel.get("transient_gap_count", 0)),
+                int(tel.get("permanent_degraded_count", 0)),
+                int(tel.get("rpc_requests", 0)),
+                int(tel.get("rpc_retries", 0)),
+                int(tel.get("rpc_errors", 0)),
+                session_label,
+            ),
+        )
+        self._conn.commit()
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT * FROM phase2_sessions ORDER BY id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def list_existing_pool_keys(self) -> tuple[set[str], set[str]]:
+        """Return (existing_pool_addresses, existing_init_signatures) for --keep-state deduplication."""
+        rows = self._conn.execute("SELECT pool, init_sig FROM phase2_pools").fetchall()
+        pools = {str(r["pool"]) for r in rows if r["pool"]}
+        sigs = {str(r["init_sig"]) for r in rows if r["init_sig"]}
+        return pools, sigs
+
     def upsert_pool(self, data: dict[str, Any]) -> None:
         now = time.time()
         payload = {
@@ -213,6 +349,7 @@ class Phase2StateDB:
             "lp_status": "LP_HELD_BY_CREATOR",
             "lp_protection_type": None,
             "t_protect_sec": None,
+            "protected_lp_fraction": None,
             "late_protection_flag": 0,
             "t_protect_sec_late": None,
             "bundle_status": "PENDING",
@@ -230,6 +367,7 @@ class Phase2StateDB:
             "last_lp_slot": None,
             "last_pool_sig": None,
             "last_pool_slot": None,
+            "session_label": None,
             "created_at": now,
             "updated_at": now,
             **data,
@@ -245,26 +383,26 @@ class Phase2StateDB:
                 initial_wsol_raw, initial_target_raw, initial_lp_supply,
                 mint_authority, freeze_authority, permanent_delegate,
                 transfer_fee_bps, mint_supply_raw,
-                lp_status, lp_protection_type, t_protect_sec,
+                lp_status, lp_protection_type, t_protect_sec, protected_lp_fraction,
                 late_protection_flag, t_protect_sec_late,
                 bundle_status, holder_status, holder_confirmed, holder_provisional,
                 drain_detected, t_drain_sec, staged_drain,
                 degraded, degraded_reason, gap_affected, candidate_emitted,
                 last_lp_sig, last_lp_slot, last_pool_sig, last_pool_slot,
-                created_at, updated_at
+                session_label, created_at, updated_at
             ) VALUES (
                 :pool, :target_mint, :lp_mint, :wsol_vault, :target_vault,
                 :pool_creator, :creator_lp_ata, :init_sig, :slot_0, :block_time,
                 :initial_wsol_raw, :initial_target_raw, :initial_lp_supply,
                 :mint_authority, :freeze_authority, :permanent_delegate,
                 :transfer_fee_bps, :mint_supply_raw,
-                :lp_status, :lp_protection_type, :t_protect_sec,
+                :lp_status, :lp_protection_type, :t_protect_sec, :protected_lp_fraction,
                 :late_protection_flag, :t_protect_sec_late,
                 :bundle_status, :holder_status, :holder_confirmed, :holder_provisional,
                 :drain_detected, :t_drain_sec, :staged_drain,
                 :degraded, :degraded_reason, :gap_affected, :candidate_emitted,
                 :last_lp_sig, :last_lp_slot, :last_pool_sig, :last_pool_slot,
-                :created_at, :updated_at
+                :session_label, :created_at, :updated_at
             )
             ON CONFLICT(pool) DO UPDATE SET
                 initial_lp_supply = COALESCE(excluded.initial_lp_supply, phase2_pools.initial_lp_supply),
@@ -274,9 +412,14 @@ class Phase2StateDB:
                 transfer_fee_bps = COALESCE(excluded.transfer_fee_bps, phase2_pools.transfer_fee_bps),
                 mint_supply_raw = COALESCE(excluded.mint_supply_raw, phase2_pools.mint_supply_raw),
                 lp_status = excluded.lp_status,
-                lp_protection_type = excluded.lp_protection_type,
-                t_protect_sec = excluded.t_protect_sec,
-                late_protection_flag = excluded.late_protection_flag,
+                lp_protection_type = COALESCE(excluded.lp_protection_type, phase2_pools.lp_protection_type),
+                t_protect_sec = COALESCE(excluded.t_protect_sec, phase2_pools.t_protect_sec),
+                protected_lp_fraction = CASE
+                    WHEN phase2_pools.protected_lp_fraction IS NULL THEN excluded.protected_lp_fraction
+                    WHEN excluded.protected_lp_fraction IS NULL THEN phase2_pools.protected_lp_fraction
+                    ELSE MAX(phase2_pools.protected_lp_fraction, excluded.protected_lp_fraction)
+                END,
+                late_protection_flag = MAX(phase2_pools.late_protection_flag, excluded.late_protection_flag),
                 t_protect_sec_late = COALESCE(excluded.t_protect_sec_late, phase2_pools.t_protect_sec_late),
                 bundle_status = excluded.bundle_status,
                 holder_status = excluded.holder_status,
@@ -293,6 +436,7 @@ class Phase2StateDB:
                 last_lp_slot = COALESCE(excluded.last_lp_slot, phase2_pools.last_lp_slot),
                 last_pool_sig = COALESCE(excluded.last_pool_sig, phase2_pools.last_pool_sig),
                 last_pool_slot = COALESCE(excluded.last_pool_slot, phase2_pools.last_pool_slot),
+                session_label = COALESCE(phase2_pools.session_label, excluded.session_label),
                 updated_at = excluded.updated_at
             """,
             payload,
@@ -326,8 +470,9 @@ class Phase2StateDB:
             INSERT OR IGNORE INTO phase2_lp_events (
                 pool, signature, slot, block_time, event_type, instruction_name,
                 lp_status, burn_amount, transfer_to, is_locker_collect_fees,
-                t_from_init_sec, staged_classification, is_staged_drain, recorded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                t_from_init_sec, staged_classification, is_staged_drain,
+                protected_lp_fraction, noise_transfer, sender_wallet, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event["pool"],
@@ -343,11 +488,66 @@ class Phase2StateDB:
                 event.get("t_from_init_sec"),
                 event.get("staged_classification"),
                 1 if event.get("is_staged_drain") else 0,
+                (
+                    float(event["protected_lp_fraction"])
+                    if event.get("protected_lp_fraction") is not None
+                    else None
+                ),
+                1 if event.get("noise_transfer") else 0,
+                event.get("sender_wallet"),
                 float(event.get("recorded_at", time.time())),
             ),
         )
         self._conn.commit()
         return cur.rowcount > 0
+
+    def mark_pool_sender_transfers_noisy(self, *, pool: str, sender_wallet: str) -> int:
+        """Backfill noise_transfer=1 on earlier TRANSFER events from the same noisy sender on a pool."""
+        cur = self._conn.execute(
+            """
+            UPDATE phase2_lp_events
+            SET noise_transfer = 1
+            WHERE pool = ?
+              AND event_type = 'TRANSFER'
+              AND sender_wallet = ?
+              AND noise_transfer = 0
+            """,
+            (pool, sender_wallet),
+        )
+        self._conn.commit()
+        return cur.rowcount
+
+    def summarize_lp_events(self) -> dict[str, dict[str, int]]:
+        """Summarize LP events by type, counting noise_transfer events once per distinct pool."""
+        rows = self._conn.execute(
+            "SELECT pool, event_type, noise_transfer FROM phase2_lp_events"
+        ).fetchall()
+        raw_counts: dict[str, int] = {}
+        distinct_pools: dict[str, set[str]] = {}
+        non_noise_counts: dict[str, int] = {}
+        noise_pools: dict[str, set[str]] = {}
+        for r in rows:
+            et = str(r["event_type"])
+            pl = str(r["pool"])
+            raw_counts[et] = raw_counts.get(et, 0) + 1
+            distinct_pools.setdefault(et, set()).add(pl)
+            if int(r["noise_transfer"] or 0) == 1:
+                noise_pools.setdefault(et, set()).add(pl)
+            else:
+                non_noise_counts[et] = non_noise_counts.get(et, 0) + 1
+
+        summary: dict[str, dict[str, int]] = {}
+        for et in sorted(raw_counts.keys()):
+            n_noise_pools = len(noise_pools.get(et, set()))
+            # For noise_transfer events, count once per distinct pool rather than per transfer
+            dedup_count = non_noise_counts.get(et, 0) + n_noise_pools
+            summary[et] = {
+                "raw_events": raw_counts[et],
+                "dedup_events": dedup_count,
+                "distinct_pools": len(distinct_pools.get(et, set())),
+                "noise_transfer_pools": n_noise_pools,
+            }
+        return summary
 
     def record_alert(
         self,
@@ -392,14 +592,16 @@ class Phase2StateDB:
         replay_ok: bool = True,
         gap_state: str | None = None,
         recovered_events: int = 0,
+        session_label: str | None = None,
     ) -> None:
         self._conn.execute(
             """
             INSERT INTO phase2_telemetry (
                 recorded_at, reconnect_count, total_downtime_seconds,
                 unobserved_gaps_count, estimated_missed_events, degraded,
-                gap_start, gap_end, gap_seconds, replay_ok, gap_state, recovered_events
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                gap_start, gap_end, gap_seconds, replay_ok, gap_state,
+                recovered_events, session_label
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 float(recorded_at if recorded_at is not None else time.time()),
@@ -414,6 +616,7 @@ class Phase2StateDB:
                 1 if replay_ok else 0,
                 gap_state,
                 int(recovered_events),
+                session_label,
             ),
         )
         self._conn.commit()
@@ -487,7 +690,6 @@ class Phase2StateDB:
             """,
             (float(t_drain_sec), 1 if staged else 0, pool, float(t_drain_sec)),
         )
-        # Also propagate staged=1 to any landmark row where drain was already recorded
         if staged:
             self._conn.execute(
                 "UPDATE phase2_landmarks SET staged = 1 WHERE pool = ? AND t_drain_sec IS NOT NULL",
@@ -499,6 +701,19 @@ class Phase2StateDB:
     def get_pool(self, pool: str) -> dict[str, Any] | None:
         row = self._conn.execute("SELECT * FROM phase2_pools WHERE pool = ?", (pool,)).fetchone()
         return dict(row) if row else None
+
+    def list_pools(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT * FROM phase2_pools ORDER BY created_at ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def list_lp_events(self, pool: str | None = None) -> list[dict[str, Any]]:
+        if pool:
+            rows = self._conn.execute(
+                "SELECT * FROM phase2_lp_events WHERE pool = ? ORDER BY id", (pool,)
+            ).fetchall()
+        else:
+            rows = self._conn.execute("SELECT * FROM phase2_lp_events ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
 
     def list_alerts(self, pool: str | None = None) -> list[dict[str, Any]]:
         if pool:

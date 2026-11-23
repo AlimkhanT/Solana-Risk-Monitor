@@ -43,6 +43,34 @@ from .state_db import Phase2StateDB
 
 MIN_POOL_WATCH_SECONDS = 7200.0  # Minimum 120 minutes tracking from Initialize
 LANDMARK_MINUTES: tuple[int, ...] = (3, 15, 30, 60)
+PROTECTED_LP_STATUSES: frozenset[str] = frozenset({"LP_FULLY_BURNED", "LP_LOCKED"})
+
+
+def resolve_monotonic_lp_status(
+    current_status: str,
+    *,
+    event_type: str,
+    incoming_status: str,
+    is_drain: bool = False,
+) -> str:
+    """Enforce monotonicity of full LP protection statuses (LP_FULLY_BURNED, LP_LOCKED).
+
+    - Real creator Withdraw (`is_drain=True`) transitions status to `CREATOR_DRAIN_DETECTED`
+      while preserving historical `lp_protection_type` and `t_protect_sec` on the pool record.
+    - Full protection statuses (`LP_FULLY_BURNED`, `LP_LOCKED`) cannot be downgraded by
+      `OTHER`, `Deposit`, `Initialize`, unverified `TRANSFER`, or partial lock/burn events.
+    """
+    if is_drain:
+        return "CREATOR_DRAIN_DETECTED"
+    if current_status in PROTECTED_LP_STATUSES:
+        if incoming_status == "LP_FULLY_BURNED":
+            return "LP_FULLY_BURNED"
+        if incoming_status == "LP_LOCKED" and current_status == "LP_LOCKED":
+            return "LP_LOCKED"
+        return current_status
+    if event_type == "OTHER" and incoming_status == "UNKNOWN" and current_status not in ("", "UNKNOWN"):
+        return current_status
+    return incoming_status
 
 
 @dataclass
@@ -60,6 +88,7 @@ class TrackedPool:
     lp_status: str = "LP_HELD_BY_CREATOR"
     lp_protection_type: str | None = None  # Early protection only: "BURN" | "LOCK" | None
     t_protect_sec: float | None = None
+    protected_lp_fraction: float | None = None
     late_protection_flag: bool = False
     late_protection_type: str | None = None  # Observational post-window protection: "BURN" | "LOCK" | None
     t_protect_sec_late: float | None = None
@@ -85,16 +114,18 @@ class TrackedPool:
     degraded_reason: str | None = None
     gap_affected: bool = False
     landmarks_captured: set[int] = field(default_factory=set)
+    transfer_counts_by_sender: dict[str, int] = field(default_factory=dict)
     seen_lp_sigs: set[str] = field(default_factory=set)
     last_lp_sig: str | None = None
     last_lp_slot: int | None = None
     last_pool_sig: str | None = None
     last_pool_slot: int | None = None
+    session_label: str | None = None
     created_at: float = field(default_factory=time.time)
 
     @property
     def is_lp_protected(self) -> bool:
-        """Early-window verified LP protection only (LATE_LP_PROTECTED never activates this)."""
+        """Early-window verified full LP protection only (partial/late protection never activates this)."""
         return self.lp_protection_type in ("BURN", "LOCK") and not self.drain_detected
 
 
@@ -109,6 +140,8 @@ class Phase2Monitor:
         state_db: Phase2StateDB,
         alerts: AlertDispatcher,
         now_fn: Callable[[], float] = time.time,
+        session_label: str | None = None,
+        keep_state: bool = False,
     ):
         cfg.validate()
         self.cfg = cfg
@@ -116,9 +149,17 @@ class Phase2Monitor:
         self.state_db = state_db
         self.alerts = alerts
         self._now = now_fn
+        self.session_label = session_label
+        self.keep_state = bool(keep_state)
 
         self.pools: dict[str, TrackedPool] = {}
         self.seen_init_sigs: set[str] = set()
+        self.existing_db_pools: set[str] = set()
+        if self.keep_state:
+            existing_pools, existing_sigs = self.state_db.list_existing_pool_keys()
+            self.existing_db_pools.update(existing_pools)
+            self.seen_init_sigs.update(existing_sigs)
+
         self.lp_mint_to_pool: dict[str, str] = {}
         self.creator_lp_ata_to_pool: dict[str, str] = {}
         self.wsol_vault_to_pool: dict[str, str] = {}
@@ -126,6 +167,8 @@ class Phase2Monitor:
 
         # Telemetry & reconnect tracking
         self.reconnect_count = 0
+        self.transient_gap_count = 0
+        self.permanent_degraded_count = 0
         self.total_downtime_seconds = 0.0
         self.unobserved_gaps_count = 0
         self.estimated_missed_events = 0
@@ -172,6 +215,7 @@ class Phase2Monitor:
                 "lp_status": tp.lp_status,
                 "lp_protection_type": tp.lp_protection_type,
                 "t_protect_sec": tp.t_protect_sec,
+                "protected_lp_fraction": tp.protected_lp_fraction,
                 "late_protection_flag": 1 if tp.late_protection_flag else 0,
                 "t_protect_sec_late": tp.t_protect_sec_late,
                 "bundle_status": tp.bundle_status,
@@ -189,6 +233,7 @@ class Phase2Monitor:
                 "last_lp_slot": tp.last_lp_slot,
                 "last_pool_sig": tp.last_pool_sig,
                 "last_pool_slot": tp.last_pool_slot,
+                "session_label": tp.session_label or self.session_label,
             }
         )
 
@@ -297,6 +342,8 @@ class Phase2Monitor:
             return None
         if init_pool.pool in self.pools:
             return self.pools[init_pool.pool]
+        if self.keep_state and init_pool.pool in self.existing_db_pools:
+            return None
 
         cur_ts = float(received_at if received_at is not None else self._now())
         t0_ts = init_pool.block_time if init_pool.block_time > 0 else cur_ts
@@ -314,6 +361,7 @@ class Phase2Monitor:
             last_lp_slot=init_pool.slot_0,
             last_pool_sig=init_sig,
             last_pool_slot=init_pool.slot_0,
+            session_label=self.session_label,
             created_at=cur_ts,
         )
         tp.seen_lp_sigs.add(init_sig)
@@ -730,6 +778,15 @@ class Phase2Monitor:
             return parsed
 
         # Non-drain LP event (BURN / LOCK / TRANSFER / OTHER)
+        sender_wallet = parsed.get("signer") or tp.init.pool_creator
+        is_noise_transfer = False
+        if parsed["event_type"] == "TRANSFER":
+            cnt = tp.transfer_counts_by_sender.get(sender_wallet, 0) + 1
+            tp.transfer_counts_by_sender[sender_wallet] = cnt
+            if cnt >= int(self.cfg.lp_protection.transfer_noise_min_count):
+                is_noise_transfer = True
+
+        prot_frac = parsed.get("protected_lp_fraction")
         self.state_db.record_lp_event(
             {
                 "pool": tp.init.pool,
@@ -745,12 +802,24 @@ class Phase2Monitor:
                 "t_from_init_sec": parsed.get("t_from_init_sec"),
                 "staged_classification": None,
                 "is_staged_drain": False,
+                "protected_lp_fraction": prot_frac,
+                "noise_transfer": is_noise_transfer,
+                "sender_wallet": sender_wallet,
                 "recorded_at": cur_ts,
             }
         )
+        if is_noise_transfer:
+            self.state_db.mark_pool_sender_transfers_noisy(
+                pool=tp.init.pool, sender_wallet=sender_wallet
+            )
 
         if parsed["event_type"] == "BURN":
             tp.cumulative_lp_burned += int(parsed.get("burn_amount") or 0)
+
+        if prot_frac is not None:
+            frac_f = float(prot_frac)
+            if tp.protected_lp_fraction is None or frac_f > tp.protected_lp_fraction:
+                tp.protected_lp_fraction = frac_f
 
         # Capture any due landmarks strictly before this LP event timestamp to preserve pre-event lp_status
         ev_elapsed = (
@@ -763,7 +832,14 @@ class Phase2Monitor:
                 tp, as_of_ts=tp.init.block_time + max(0.0, ev_elapsed - 0.001)
             )
 
-        tp.lp_status = parsed["lp_status"]
+        # Enforce monotonicity of full LP protection statuses (LP_FULLY_BURNED, LP_LOCKED):
+        # OTHER / Deposit / Initialize / TRANSFER / partial lock NEVER downgrade full protection.
+        tp.lp_status = resolve_monotonic_lp_status(
+            tp.lp_status,
+            event_type=str(parsed["event_type"]),
+            incoming_status=str(parsed["lp_status"]),
+            is_drain=False,
+        )
         early_protection_applied = False
         if parsed.get("is_protection"):
             t_prot = parsed.get("t_from_init_sec")
@@ -1133,6 +1209,7 @@ class Phase2Monitor:
         if replay_errors > 0:
             gap_state = "PERMANENT_DEGRADED"
             replay_ok = False
+            self.permanent_degraded_count += 1
             self.degraded = True
             self.last_gap_start = gap_start
             self.last_gap_end = gap_end
@@ -1163,6 +1240,7 @@ class Phase2Monitor:
         else:
             gap_state = "TRANSIENT_GAP"
             replay_ok = len(gap_affected_pools) == 0
+            self.transient_gap_count += 1
             # Clear global degraded flag on clean replay recovery
             self.degraded = False
             self.last_gap_start = gap_start
@@ -1205,6 +1283,7 @@ class Phase2Monitor:
             replay_ok=replay_ok,
             gap_state=gap_state,
             recovered_events=recovered_events,
+            session_label=self.session_label,
         )
         return {
             "gap_state": gap_state,
@@ -1215,6 +1294,8 @@ class Phase2Monitor:
             "recovered_events": recovered_events,
             "gap_affected_pools": gap_affected_pools,
             "reconnect_count": self.reconnect_count,
+            "transient_gap_count": self.transient_gap_count,
+            "permanent_degraded_count": self.permanent_degraded_count,
             "total_downtime_seconds": self.total_downtime_seconds,
             "unobserved_gaps_count": self.unobserved_gaps_count,
             "estimated_missed_events": self.estimated_missed_events,
@@ -1225,7 +1306,10 @@ class Phase2Monitor:
 
     def get_telemetry(self) -> dict[str, Any]:
         return {
+            "session_label": self.session_label,
             "reconnect_count": self.reconnect_count,
+            "transient_gap_count": self.transient_gap_count,
+            "permanent_degraded_count": self.permanent_degraded_count,
             "total_downtime_seconds": self.total_downtime_seconds,
             "unobserved_gaps_count": self.unobserved_gaps_count,
             "estimated_missed_events": self.estimated_missed_events,
@@ -1240,6 +1324,7 @@ class Phase2Monitor:
             "locker_collect_fees_excluded_count": self.locker_collect_fees_excluded_count,
             "rpc_requests": self.rpc.request_count,
             "rpc_retries": self.rpc.retry_count,
+            "rpc_errors": self.rpc.error_count,
         }
 
     async def run_websocket_loop(

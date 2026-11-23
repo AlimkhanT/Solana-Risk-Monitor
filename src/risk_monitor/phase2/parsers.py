@@ -308,6 +308,9 @@ def parse_lp_protection_tx(
         else None
     )
 
+    account_keys = _extract_account_keys(res)
+    signer = account_keys[0] if account_keys else None
+
     # 1. Amendment 23: Exclude Raydium Locker CollectCpFees as non-drain & non-protection
     if cfg.exclude_locker_collect_cp_fees and is_locker_collect_cp_fees(tx_data):
         return {
@@ -325,13 +328,14 @@ def parse_lp_protection_tx(
             "burn_amount": 0,
             "transfer_amount": 0,
             "transfer_to": None,
+            "signer": signer,
+            "protected_lp_fraction": None,
             "creator_lp_pre": None,
             "creator_lp_post": None,
             "parsed_drain": None,
         }
 
     logs = [str(l) for l in (meta.get("logMessages") or [])]
-    account_keys = _extract_account_keys(res)
 
     # 2. Check Raydium CPMM Withdraw (real drain vs non-drain)
     has_cpmm_withdraw = any("Instruction: Withdraw" in l for l in logs) and (
@@ -367,6 +371,8 @@ def parse_lp_protection_tx(
             "burn_amount": int(parsed_drain.get("lp_burned") or 0) if parsed_drain else 0,
             "transfer_amount": 0,
             "transfer_to": None,
+            "signer": parsed_drain.get("signer") if parsed_drain else signer,
+            "protected_lp_fraction": None,
             "creator_lp_pre": parsed_drain.get("creator_lp_pre") if parsed_drain else None,
             "creator_lp_post": parsed_drain.get("creator_lp_post") if parsed_drain else None,
             "parsed_drain": parsed_drain,
@@ -429,10 +435,11 @@ def parse_lp_protection_tx(
     if (has_burn_ix and lp_parsed.get("event_type") == "BURN") or lp_incinerator_amount > 0:
         burn_amt = max(int(lp_parsed.get("burn_amount") or 0), lp_incinerator_amount)
         cum_burned = cumulative_burned_before + burn_amt
-        burn_share = (cum_burned / float(supply_ref)) if (supply_ref and supply_ref > 0) else 0.0
-        is_full_burn = burn_share >= cfg.min_burn_share or (
+        burn_share = (cum_burned / float(supply_ref)) if (supply_ref and supply_ref > 0) else None
+        is_full_burn = (burn_share is not None and burn_share >= cfg.min_burn_share) or (
             lp_parsed.get("creator_lp_balance_after") == 0 and burn_amt > 0
         )
+        prot_frac = round(min(1.0, burn_share), 6) if burn_share is not None else (1.0 if is_full_burn else None)
         return {
             "signature": sig,
             "slot": slot,
@@ -448,6 +455,8 @@ def parse_lp_protection_tx(
             "burn_amount": burn_amt,
             "transfer_amount": 0,
             "transfer_to": transfer_to,
+            "signer": signer,
+            "protected_lp_fraction": prot_frac,
             "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
             "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
             "parsed_drain": None,
@@ -467,8 +476,9 @@ def parse_lp_protection_tx(
     ):
         delta = max(0, -int(lp_parsed.get("creator_lp_delta") or 0))
         locked_amt = max(delta, lp_locked_dest_amount)
-        lock_share = (locked_amt / float(supply_ref)) if (supply_ref and supply_ref > 0) else 0.0
-        is_full_lock = lock_share >= cfg.min_lock_share
+        lock_share = (locked_amt / float(supply_ref)) if (supply_ref and supply_ref > 0) else None
+        is_full_lock = bool(lock_share is not None and lock_share >= cfg.min_lock_share)
+        prot_frac = round(min(1.0, lock_share), 6) if lock_share is not None else None
         return {
             "signature": sig,
             "slot": slot,
@@ -488,6 +498,8 @@ def parse_lp_protection_tx(
             "burn_amount": 0,
             "transfer_amount": locked_amt,
             "transfer_to": transfer_to,
+            "signer": signer,
+            "protected_lp_fraction": prot_frac,
             "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
             "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
             "parsed_drain": None,
@@ -511,6 +523,8 @@ def parse_lp_protection_tx(
             "burn_amount": 0,
             "transfer_amount": delta,
             "transfer_to": transfer_to,
+            "signer": signer,
+            "protected_lp_fraction": None,
             "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
             "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
             "parsed_drain": None,
@@ -532,6 +546,8 @@ def parse_lp_protection_tx(
         "burn_amount": 0,
         "transfer_amount": 0,
         "transfer_to": transfer_to,
+        "signer": signer,
+        "protected_lp_fraction": None,
         "creator_lp_pre": lp_parsed.get("creator_lp_balance_before"),
         "creator_lp_post": lp_parsed.get("creator_lp_balance_after"),
         "parsed_drain": None,

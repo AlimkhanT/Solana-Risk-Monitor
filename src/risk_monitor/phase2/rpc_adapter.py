@@ -59,6 +59,7 @@ class Phase2RpcClient:
         )
         self.request_count = 0
         self.retry_count = 0
+        self.error_count = 0
 
     @property
     def safe_url(self) -> str:
@@ -125,6 +126,7 @@ class Phase2RpcClient:
                 self._sleep(self._backoff(attempt))
                 continue
             break
+        self.error_count += 1
         return None, last_err
 
     def get_multiple_accounts(self, addresses: list[str]) -> tuple[dict[str, dict | None], int | None, str | None]:
@@ -153,6 +155,7 @@ class Phase2RpcClient:
                 self._sleep(self._backoff(attempt))
                 continue
             break
+        self.error_count += 1
         return {a: None for a in addresses}, None, last_err
 
     def get_token_largest_accounts(self, mint: str) -> tuple[dict | None, str | None]:
@@ -170,6 +173,7 @@ class Phase2RpcClient:
                 self._sleep(self._backoff(attempt))
                 continue
             break
+        self.error_count += 1
         return None, last_err
 
     def get_transaction(self, signature: str) -> tuple[dict | None, str | None]:

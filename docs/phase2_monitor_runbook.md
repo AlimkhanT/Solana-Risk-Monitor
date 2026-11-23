@@ -47,23 +47,41 @@ export TELEGRAM_CHAT_ID="-1001234567890"
   --preflight
 ```
 
-### 3.2 Проспективная shadow-сессия (калибровка порогов, например 2 часа, без Telegram)
+### 3.2 Накопительная shadow-сессия (`--keep-state` и `--session-label`, без Telegram)
+
+Для накопления предрегистрированной выборки ($\ge 30$ защищённых и $\ge 30$ незащищённых пулов) запускайте прогоны с флагами `--keep-state` и уникальной меткой `--session-label`:
 
 ```bash
-./.venv/bin/python scripts/run_phase2_monitor.py \
+caffeinate -dims ./.venv/bin/python scripts/run_phase2_monitor.py \
   --config config/phase2_monitor.yaml \
-  --max-seconds 7200 \
-  --no-telegram
+  --max-seconds 43200 \
+  --no-telegram \
+  --keep-state \
+  --session-label session_2026-11-24_s01
 ```
 
-### 3.3 Непрерывный shadow/alert режим (с `caffeinate` на macOS)
+- `--keep-state` сохраняет существующую `data/phase2_state.sqlite3` без пересоздания и дедуплицирует уже записанные пулы (исходные `session_label` и ландмарки не стираются).
+- `--session-label TEXT` записывает метку прогона в `phase2_sessions`, `phase2_pools.session_label` и `phase2_telemetry.session_label`.
+- При старте каждой сессии вычисляется `config_sha256` файла `config/phase2_monitor.yaml` и `git_head`. Если `config_sha256` отличается от первой сессии серии, в `phase2_sessions.config_warning` и в консоль выводится **`WARN_CONFIG_CHANGED`**.
+
+### 3.3 Архивация сессии и отчёт накопительной серии
+
+Неразрушающая архивация (копирует `phase2_state.sqlite3` и `phase2_alerts.jsonl` в `data/phase2_archive/<session_label>/` вместе с `sha256sums.txt`, ничего не удаляя):
 
 ```bash
-caffeinate -dimsu ./.venv/bin/python scripts/run_phase2_monitor.py \
-  --config config/phase2_monitor.yaml
+./.venv/bin/python scripts/archive_phase2_session.py \
+  --session-label session_2026-11-24_s01
 ```
 
-Остановка: `Ctrl+C` (`SIGINT` / `SIGTERM`) корректно закрывает WebSocket, фиксирует телеметрию (`reconnect_count`, `total_downtime_seconds`, `unobserved_gaps_count`, `estimated_missed_events`, `degraded`) и закрывает `data/phase2_state.sqlite3`.
+Формирование read-only отчёта накопительной серии (пишет в `docs/phase2_series_report.md` и выводит в консоль):
+
+```bash
+./.venv/bin/python scripts/phase2_series_report.py \
+  --state-db data/phase2_state.sqlite3 \
+  --out docs/phase2_series_report.md
+```
+
+Остановка монитора: `Ctrl+C` (`SIGINT` / `SIGTERM`) корректно закрывает WebSocket, фиксирует телеметрию и `exit_reason` в `phase2_sessions` и закрывает `data/phase2_state.sqlite3`.
 
 ---
 
@@ -77,7 +95,7 @@ caffeinate -dimsu ./.venv/bin/python scripts/run_phase2_monitor.py \
 | **`INFO_LATE_LP_PROTECTED`** | `INFO` | Наблюдательный класс: верифицированный `Burn` или `Lock` (`LockCpLiquidity` в верифицированный локер) произошёл **после** раннего окна `max_t_protect_seconds` (`> 900 с`). Включает `pool`, `protection_type`, `t_protect_sec`, `delta_5m`, `R_current/R0`, `R_max/R0`, `bundle_status`, `holder_status`, `drain_detected`, `creator_lp_pre/post` и пишет `late_protection_flag = 1`, `t_protect_sec_late` в `phase2_pools`. **Не** порождает `CANDIDATE_LP_PROTECTED_MOMENTUM`, не меняет статус кандидата и не заменяет `INFO_LP_PROTECTED`. Наблюдение пула ведётся минимум `120 минут` от `Initialize`. |
 | **`INFO_MOMENTUM_5M`** | `INFO` | По субминутному потоку `accountSubscribe(wsol_vault)` зафиксирован рост резерва $\Delta_{5\text{m}} = (R(5\text{m}) - R_0)/R_0$ выше порога `momentum.delta_5m_min_pct` (в деталях также выводятся rolling `60/120/180 с` и `R_max/R0`). |
 | **`INFO_MONITOR_GAP_RECOVERED`** | `INFO` | **`TRANSIENT_GAP`**: после разрыва WebSocket replay через `getSignaturesForAddress` по всем активным пулам завершился без RPC-ошибок (`replay_errors = 0`). Флаг `degraded` для сессии и восстановленных пулов снимается; в телеметрии фиксируются `gap_start`, `gap_end`, `gap_seconds`, `replay_ok`, `recovered_events`, `estimated_missed_events` (восстановленные события учитываются как `recovered_events`, а не `missed`). Если простой превысил `gap_critical_seconds` (`30 с`) и полнота replay не доказана для конкретного пула, этому пулу ставится флаг `GAP_AFFECTED` без глобального `degraded`. |
-| **`CANDIDATE_LP_PROTECTED_MOMENTUM`** | `CANDIDATE` | **Кандидат для наблюдения** (НЕ `"SAFE"` и НЕ торговый сигнал). Эмитится только при одновременном выполнении всех условий: (1) ранняя защита LP (`BURN` или верифицированный `LOCK` $\le 900\text{ с}$); (2) $\Delta_{5\text{m}} > \text{threshold}$; (3) `bundle_status == "CLEAN"`; (4) **подтверждённый** `holder_status == "OK"` (`holder_confirmed == 1`); (5) `drain_detected == False`; (6) `degraded == False` и `gap_affected == False`. |
+| **`CANDIDATE_LP_PROTECTED_MOMENTUM`** | `CANDIDATE` | **Кандидат для наблюдения** (НЕ `"SAFE"` и НЕ торговый сигнал). Эмитится только при одновременном выполнении всех условий: (1) ранняя полная защита LP (`BURN` или верифицированный `LOCK` $\le 900\text{ с}$); (2) $\Delta_{5\text{m}} > \text{threshold}$; (3) `bundle_status == "CLEAN"`; (4) **подтверждённый** `holder_status == "OK"` (`holder_confirmed == 1`); (5) `drain_detected == False`; (6) `degraded == False` и `gap_affected == False`. |
 | **`WARN_BUNDLE_BUY`** | `WARN` | В слотах `[slot_0, slot_0 + slot_window]` обнаружены признаки бандл-выкупа (превышены пороги числа покупок, доли притока wSOL, доли выкупленных токенов пула и/или зафиксирована покупка с переводом SOL на верифицированные Jito tip-аккаунты из конфига). Кандидат **отклонён**. |
 | **`WARN_HOLDER_CONCENTRATION`** | `WARN` | Подтверждённое превышение порогов концентрации топ-холдеров после вычета `target_vault` (`top1_max_share`, `top5_max_share`, `top10_max_share`). **Замер на `t = 0` считается предварительным (`holder_provisional`) и НЕ выпускает `WARN`** — алерт эмитится только после первого планового recheck (`180 с / 300 с`) либо при подтверждении двумя замерами подряд. Кандидат **отклонён**. |
 | **`WARN_CREATOR_DRAIN`** | `WARN` | Обнаружен реальный Raydium CPMM `Withdraw` создателя (одиночный `Criterion B` или ступенчатый `STAGED_CREATOR_WITHDRAW` по Amendment 23; транзакции `LOCKER_COLLECT_FEES` исключены). Кандидат **отклонён**. |
@@ -85,10 +103,14 @@ caffeinate -dimsu ./.venv/bin/python scripts/run_phase2_monitor.py \
 
 ---
 
-## 5. Предварительный замер холдеров (`holder_provisional`) и ландмарк-снимки (`phase2_landmarks`)
+## 5. Монотонность статусов LP, частичная защита, `noise_transfer` и ландмарки
 
-- **Предварительный `t = 0` замер холдеров (`holder_provisional`)**: записывается в колонку `phase2_pools.holder_provisional` и включается полем `holder_provisional` в JSONL-записи алертов пула, но не генерирует `WARN_HOLDER_CONCENTRATION` на `t = 0`. Пока `holder_confirmed == 0`, кандидат `CANDIDATE_LP_PROTECTED_MOMENTUM` не выпускается.
-- **Ландмарк-снимки (`phase2_landmarks`)**: для каждого отслеживаемого пула в `data/phase2_state.sqlite3` автоматически сохраняются снимки на отметках **`t = 3, 15, 30, 60 мин`**: `alive` (отсутствие реального `Withdraw` до `t`), `lp_protected_at_t` (верифицированный `Burn`/`Lock` к `t`), `r_over_r0` ($R(t)/R_0$), `holder_status`, `holder_confirmed`, `bundle_status`. При реальном `Withdraw` после ландмарка фиксируются `post_landmark_drain = 1`, `t_drain_sec` и признак `staged` (`STAGED_CREATOR_WITHDRAW`); события `LOCKER_COLLECT_FEES` исключаются по Amendment 23. Таблица служит исключительно для проспективного сбора данных.
+- **Монотонность защитных статусов (`LP_FULLY_BURNED`, `LP_LOCKED`)**: полные защитные статусы **не могут быть понижены** последующими событиями `OTHER`, `Deposit`, `Initialize`, сторонними `TRANSFER` или частичными блокировками/сжиганиями. События `OTHER` по-прежнему пишутся в `phase2_lp_events` с `event_type = 'OTHER'`, не меняя защитный `lp_status` пула.
+- **Переход в слив (`CREATOR_WITHDRAW`)**: реальный вывод ликвидности создателя переводит `lp_status` в `CREATOR_DRAIN_DETECTED` (защита перестаёт быть эффективной, `is_lp_protected = False`), но исторические поля `lp_protection_type`, `t_protect_sec` и `protected_lp_fraction` **не обнуляются** и сохраняются как исторический факт.
+- **Правило для частичной защиты (`LP_PARTIALLY_LOCKED`, `LP_PARTIALLY_BURNED`)**: частичная блокировка/сжигание LP (включая `LockCpLiquidity` после `Deposit` с долей `< min_lock_share = 0.90`) **НЕ считается полной защитой** — не активирует `CANDIDATE_LP_PROTECTED_MOMENTUM`, не выпускает `INFO_LP_PROTECTED` / `INFO_LATE_LP_PROTECTED` и **не** выставляет `lp_protected_at_t = 1` в `phase2_landmarks`. Вычисленная доля защищённого LP записывается в `protected_lp_fraction` (`phase2_pools` и `phase2_lp_events`).
+- **Шумовые переводы (`noise_transfer`)**: если один кошелёк совершает $\ge \text{transfer\_noise\_min\_count}$ (`5`) переводов LP на сторонние адреса в рамках одного пула, такие события помечаются `noise_transfer = 1` в `phase2_lp_events` (все сырые строки сохраняются), но в сводках по LP-событиям учитываются **один раз на пул (`distinct pool`)**, а не по каждому переводу.
+- **Предварительный `t = 0` замер холдеров (`holder_provisional`)**: записывается в `phase2_pools.holder_provisional` и полем `holder_provisional` в JSONL-записи алертов пула, но не генерирует `WARN_HOLDER_CONCENTRATION` на `t = 0`. Пока `holder_confirmed == 0`, кандидат `CANDIDATE_LP_PROTECTED_MOMENTUM` не выпускается.
+- **Ландмарк-снимки (`phase2_landmarks`)**: для каждого отслеживаемого пула в `data/phase2_state.sqlite3` автоматически сохраняются снимки на отметках **`t = 3, 15, 30, 60 мин`**: `alive` (отсутствие реального `Withdraw` до `t`), `lp_protected_at_t` (верифицированный полный `Burn`/`Lock` к `t`), `r_over_r0` ($R(t)/R_0$), `holder_status`, `holder_confirmed`, `bundle_status`. При реальном `Withdraw` после ландмарка фиксируются `post_landmark_drain = 1`, `t_drain_sec` и признак `staged` (`STAGED_CREATOR_WITHDRAW`); события `LOCKER_COLLECT_FEES` исключаются по Amendment 23. Таблица служит исключительно для проспективного сбора данных.
 
 ---
 

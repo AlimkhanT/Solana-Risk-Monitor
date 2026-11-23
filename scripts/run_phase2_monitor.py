@@ -3,6 +3,8 @@
 
 - Completely isolated from scripts/run_cohort4_collector.py and data/monitor.sqlite3.
 - Uses dedicated data/phase2_state.sqlite3 and data/phase2_alerts.jsonl.
+- Supports cumulative shadow series via --keep-state and --session-label, recording
+  config_sha256, git_head, and WARN_CONFIG_CHANGED if config drifts from the first session.
 - Zero wallets, zero private keys, zero signing, zero sendTransaction, zero trade execution.
 - Outputs monitoring alerts only (CANDIDATE_*, INFO_*, WARN_*); never emits 'SAFE' or buy/sell signals.
 """
@@ -11,12 +13,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import signal
 import ssl
+import subprocess
 import sys
+import time
 
 import certifi
 import httpx
@@ -35,6 +41,30 @@ from risk_monitor.phase2.monitor import Phase2Monitor
 from risk_monitor.phase2.rpc_adapter import Phase2RpcClient
 from risk_monitor.phase2.state_db import Phase2StateDB
 from risk_monitor.security import sanitize_url
+
+
+def compute_config_sha256(config_path: str | Path) -> str:
+    """Compute SHA-256 hex digest of the Phase 2 YAML config file."""
+    return hashlib.sha256(Path(config_path).read_bytes()).hexdigest()
+
+
+def resolve_git_head(repo_dir: Path = ROOT_DIR) -> str | None:
+    """Resolve current git HEAD commit hash (read-only), returning None if unavailable."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0:
+            head = res.stdout.strip()
+            return head or None
+    except Exception:
+        pass
+    return None
 
 
 def _resolve_rpc_url(cli_rpc_url: str | None = None) -> str:
@@ -57,6 +87,40 @@ def _http_to_ws_url(http_url: str) -> str:
     if http_url.startswith("http://"):
         return "ws://" + http_url[len("http://") :]
     return http_url
+
+
+def _default_session_label() -> str:
+    return datetime.now(timezone.utc).strftime("session_%Y%m%d_%H%M%SZ")
+
+
+def register_session_start(
+    *,
+    state_db: Phase2StateDB,
+    config_path: str | Path,
+    session_label: str,
+    max_seconds: float | None,
+    git_head: str | None = None,
+    started_at: float | None = None,
+    console_fn=print,
+) -> dict:
+    """Register session metadata in phase2_sessions and emit WARN_CONFIG_CHANGED if config_sha256 drifted."""
+    cfg_sha = compute_config_sha256(config_path)
+    head = git_head if git_head is not None else resolve_git_head()
+    ts = float(started_at if started_at is not None else time.time())
+    meta = state_db.start_session(
+        session_label=session_label,
+        started_at=ts,
+        git_head=head,
+        config_sha256=cfg_sha,
+        max_seconds=max_seconds,
+    )
+    if meta.get("config_warning") == "WARN_CONFIG_CHANGED":
+        console_fn(
+            f"[PHASE2 WARN_CONFIG_CHANGED] session={session_label} "
+            f"config_sha256={cfg_sha} differs from first series session "
+            f"baseline_config_sha256={meta.get('baseline_config_sha256')}"
+        )
+    return meta
 
 
 async def run_preflight(rpc_url: str, ws_url: str, cfg: Phase2Config) -> bool:
@@ -138,6 +202,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable Telegram delivery even if TELEGRAM_BOT_TOKEN/CHAT_ID are set",
     )
+    p.add_argument(
+        "--keep-state",
+        action="store_true",
+        help="Keep existing phase2_state.sqlite3 and deduplicate already-recorded pools across cumulative series runs",
+    )
+    p.add_argument(
+        "--session-label",
+        default=None,
+        help="Session label recorded in phase2_sessions, phase2_pools, and phase2_telemetry (default: UTC timestamp)",
+    )
     return p
 
 
@@ -154,12 +228,19 @@ def main(argv: list[str] | None = None) -> int:
     alerts_cfg = cfg.alerts
     if args.no_telegram:
         from dataclasses import replace
+
         alerts_cfg = replace(cfg.alerts, telegram_enabled=False)
+
+    session_label = (args.session_label or "").strip() or _default_session_label()
+    config_sha = compute_config_sha256(args.config)
+    git_head = resolve_git_head()
 
     print("=" * 70)
     print("PHASE 2 REAL-TIME MONITOR (READ-ONLY / ALERT-ONLY — NO TRADING)")
     print("=" * 70)
-    print(f"Config:      {args.config}")
+    print(f"Session:     {session_label} (keep_state={bool(args.keep_state)})")
+    print(f"Git HEAD:    {git_head or 'UNKNOWN'}")
+    print(f"Config:      {args.config} (sha256={config_sha[:16]}...)")
     print(f"RPC URL:     {sanitize_url(rpc_url)}")
     print(f"State DB:    {cfg.state_db_path} (isolated from data/monitor.sqlite3)")
     print(f"Alerts Log:  {cfg.alerts_jsonl_path}")
@@ -167,6 +248,17 @@ def main(argv: list[str] | None = None) -> int:
     print("=" * 70)
 
     state_db = Phase2StateDB(cfg.state_db_path)
+    register_session_start(
+        state_db=state_db,
+        config_path=args.config,
+        session_label=session_label,
+        max_seconds=args.max_seconds,
+        git_head=git_head,
+    )
+
+    exit_reason = "COMPLETED"
+    telemetry: dict = {}
+    interrupted = False
     try:
         with httpx.Client(verify=certifi.where(), timeout=cfg.rpc.timeout_seconds) as http_client:
             solana_rpc = SolanaRpc(rpc_url, http_client)
@@ -182,9 +274,13 @@ def main(argv: list[str] | None = None) -> int:
                 rpc_client=rpc_adapter,
                 state_db=state_db,
                 alerts=dispatcher,
+                session_label=session_label,
+                keep_state=bool(args.keep_state),
             )
 
             def _handle_signal(_signum, _frame):
+                nonlocal interrupted
+                interrupted = True
                 monitor._stop_requested = True
 
             signal.signal(signal.SIGINT, _handle_signal)
@@ -193,8 +289,21 @@ def main(argv: list[str] | None = None) -> int:
             telemetry = asyncio.run(
                 monitor.run_websocket_loop(ws_url, max_seconds=args.max_seconds)
             )
+            if interrupted:
+                exit_reason = "SIGNAL_INTERRUPT"
+            elif args.max_seconds is not None:
+                exit_reason = "MAX_SECONDS_REACHED"
             print("[PHASE2 MONITOR STOPPED] Telemetry:", json.dumps(telemetry, sort_keys=True))
+    except Exception as exc:
+        exit_reason = f"EXCEPTION:{type(exc).__name__}"
+        raise
     finally:
+        state_db.finish_session(
+            session_label=session_label,
+            ended_at=time.time(),
+            exit_reason=exit_reason,
+            telemetry=telemetry,
+        )
         state_db.close()
 
     return 0

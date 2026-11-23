@@ -53,6 +53,7 @@ class LpProtectionConfig:
         "3f7GcQFG397GAaEnv51zR6tsTVihYRydnydDD1cXekxH",
     )
     exclude_locker_collect_cp_fees: bool = True
+    transfer_noise_min_count: int = 5
 
 
 @dataclass(frozen=True)
@@ -224,6 +225,7 @@ def load_phase2_config(path: str | Path) -> Phase2Config:
             exclude_locker_collect_cp_fees=bool(
                 lp_raw.get("exclude_locker_collect_cp_fees", True)
             ),
+            transfer_noise_min_count=int(lp_raw.get("transfer_noise_min_count", 5)),
         ),
         slot0_bundle=Slot0BundleConfig(
             enabled=bool(bundle_raw.get("enabled", True)),

@@ -47,6 +47,7 @@ lp_protection:
   verified_locker_authorities:
     - "3f7GcQFG397GAaEnv51zR6tsTVihYRydnydDD1cXekxH"  # Raydium Locker CPMM Authority PDA
   exclude_locker_collect_cp_fees: true  # Amendment 23
+  transfer_noise_min_count: 5  # Neutral reporting threshold for repeated small transfers
 
 slot0_bundle_filter:
   enabled: true
