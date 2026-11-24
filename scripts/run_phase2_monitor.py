@@ -35,7 +35,7 @@ if str(ROOT_DIR / "src") not in sys.path:
 
 from risk_monitor.cli import _load_env_file
 from risk_monitor.clients.solana_rpc import SolanaRpc
-from risk_monitor.phase2.alerts import AlertDispatcher
+from risk_monitor.phase2.alerts import AlertDispatcher, SafeConsoleWriter
 from risk_monitor.phase2.config import Phase2Config, load_phase2_config
 from risk_monitor.phase2.monitor import Phase2Monitor
 from risk_monitor.phase2.rpc_adapter import Phase2RpcClient
@@ -101,9 +101,14 @@ def register_session_start(
     max_seconds: float | None,
     git_head: str | None = None,
     started_at: float | None = None,
-    console_fn=print,
+    console_fn=None,
 ) -> dict:
     """Register session metadata in phase2_sessions and emit WARN_CONFIG_CHANGED if config_sha256 drifted."""
+    safe_console = (
+        console_fn
+        if isinstance(console_fn, SafeConsoleWriter)
+        else SafeConsoleWriter(write_fn=console_fn or print)
+    )
     cfg_sha = compute_config_sha256(config_path)
     head = git_head if git_head is not None else resolve_git_head()
     ts = float(started_at if started_at is not None else time.time())
@@ -115,7 +120,7 @@ def register_session_start(
         max_seconds=max_seconds,
     )
     if meta.get("config_warning") == "WARN_CONFIG_CHANGED":
-        console_fn(
+        safe_console(
             f"[PHASE2 WARN_CONFIG_CHANGED] session={session_label} "
             f"config_sha256={cfg_sha} differs from first series session "
             f"baseline_config_sha256={meta.get('baseline_config_sha256')}"
@@ -123,29 +128,66 @@ def register_session_start(
     return meta
 
 
+def run_session_with_telemetry_guard(
+    *,
+    monitor: Phase2Monitor,
+    state_db: Phase2StateDB,
+    session_label: str,
+    run_fn,
+    max_seconds: float | None = None,
+    interrupted_fn=None,
+    console: SafeConsoleWriter | None = None,
+) -> dict:
+    """Execute a monitor run function and ALWAYS flush monitor.get_telemetry() into phase2_sessions."""
+    safe_console = console or SafeConsoleWriter(alerts_jsonl_path=monitor.alerts.alerts_jsonl_path)
+    exit_reason = "COMPLETED"
+    telemetry: dict = {}
+    try:
+        telemetry = run_fn() or monitor.get_telemetry()
+        if interrupted_fn is not None and interrupted_fn():
+            exit_reason = "SIGNAL_INTERRUPT"
+        elif max_seconds is not None:
+            exit_reason = "MAX_SECONDS_REACHED"
+        safe_console("[PHASE2 MONITOR STOPPED] Telemetry: " + json.dumps(telemetry, sort_keys=True))
+        return telemetry
+    except Exception as exc:
+        exit_reason = f"EXCEPTION:{type(exc).__name__}"
+        raise
+    finally:
+        ended_at = float(monitor._now())
+        final_telemetry = monitor.get_telemetry(ended_at=ended_at)
+        state_db.finish_session(
+            session_label=session_label,
+            ended_at=ended_at,
+            exit_reason=exit_reason,
+            telemetry=final_telemetry,
+        )
+
+
 async def run_preflight(rpc_url: str, ws_url: str, cfg: Phase2Config) -> bool:
     """Verify SSL, HTTP RPC, and WebSocket connectivity without creating DB records or printing secrets."""
     import websockets
 
+    console = SafeConsoleWriter(alerts_jsonl_path=cfg.alerts_jsonl_path)
     ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-    print(f"[PHASE2 PREFLIGHT] Config validated:   read_only={cfg.read_only}, allow_trade_execution={cfg.allow_trade_execution}")
-    print(f"[PHASE2 PREFLIGHT] HTTP RPC URL:       {sanitize_url(rpc_url)}")
-    print(f"[PHASE2 PREFLIGHT] WebSocket URL:      {sanitize_url(ws_url)}")
-    print(f"[PHASE2 PREFLIGHT] State DB (isolated): {cfg.state_db_path}")
-    print(f"[PHASE2 PREFLIGHT] Alerts JSONL:        {cfg.alerts_jsonl_path}")
-    print(f"[PHASE2 PREFLIGHT] Fee Account:         {cfg.websocket.raydium_fee_account}")
+    console(f"[PHASE2 PREFLIGHT] Config validated:   read_only={cfg.read_only}, allow_trade_execution={cfg.allow_trade_execution}")
+    console(f"[PHASE2 PREFLIGHT] HTTP RPC URL:       {sanitize_url(rpc_url)}")
+    console(f"[PHASE2 PREFLIGHT] WebSocket URL:      {sanitize_url(ws_url)}")
+    console(f"[PHASE2 PREFLIGHT] State DB (isolated): {cfg.state_db_path}")
+    console(f"[PHASE2 PREFLIGHT] Alerts JSONL:        {cfg.alerts_jsonl_path}")
+    console(f"[PHASE2 PREFLIGHT] Fee Account:         {cfg.websocket.raydium_fee_account}")
 
     try:
         with httpx.Client(verify=certifi.where(), timeout=cfg.rpc.timeout_seconds) as http_client:
             solana_rpc = SolanaRpc(rpc_url, http_client)
             res, _raw, err = solana_rpc.get_account(cfg.websocket.raydium_fee_account)
             if err or not isinstance(res, dict):
-                print(f"[PHASE2 PREFLIGHT] HTTP RPC check failed ({err}) -> PREFLIGHT: FAIL")
+                console(f"[PHASE2 PREFLIGHT] HTTP RPC check failed ({err}) -> PREFLIGHT: FAIL")
                 return False
             ctx_slot = (res.get("context") or {}).get("slot")
-            print(f"[PHASE2 PREFLIGHT] HTTP RPC check:     OK (slot={ctx_slot})")
+            console(f"[PHASE2 PREFLIGHT] HTTP RPC check:     OK (slot={ctx_slot})")
     except Exception as exc:
-        print(f"[PHASE2 PREFLIGHT] HTTP RPC error ({type(exc).__name__}) -> PREFLIGHT: FAIL")
+        console(f"[PHASE2 PREFLIGHT] HTTP RPC error ({type(exc).__name__}) -> PREFLIGHT: FAIL")
         return False
 
     try:
@@ -163,12 +205,12 @@ async def run_preflight(rpc_url: str, ws_url: str, cfg: Phase2Config) -> bool:
             raw = await asyncio.wait_for(ws.recv(), timeout=15)
             msg = json.loads(raw)
             if isinstance(msg, dict) and isinstance(msg.get("result"), int):
-                print(f"[PHASE2 PREFLIGHT] WebSocket ACK id={msg['result']} -> PREFLIGHT: OK")
+                console(f"[PHASE2 PREFLIGHT] WebSocket ACK id={msg['result']} -> PREFLIGHT: OK")
                 return True
-            print("[PHASE2 PREFLIGHT] Unexpected WebSocket ACK payload -> PREFLIGHT: FAIL")
+            console("[PHASE2 PREFLIGHT] Unexpected WebSocket ACK payload -> PREFLIGHT: FAIL")
             return False
     except Exception as exc:
-        print(f"[PHASE2 PREFLIGHT] WebSocket error ({type(exc).__name__}) -> PREFLIGHT: FAIL")
+        console(f"[PHASE2 PREFLIGHT] WebSocket error ({type(exc).__name__}) -> PREFLIGHT: FAIL")
         return False
 
 
@@ -234,18 +276,19 @@ def main(argv: list[str] | None = None) -> int:
     session_label = (args.session_label or "").strip() or _default_session_label()
     config_sha = compute_config_sha256(args.config)
     git_head = resolve_git_head()
+    console = SafeConsoleWriter(alerts_jsonl_path=cfg.alerts_jsonl_path)
 
-    print("=" * 70)
-    print("PHASE 2 REAL-TIME MONITOR (READ-ONLY / ALERT-ONLY — NO TRADING)")
-    print("=" * 70)
-    print(f"Session:     {session_label} (keep_state={bool(args.keep_state)})")
-    print(f"Git HEAD:    {git_head or 'UNKNOWN'}")
-    print(f"Config:      {args.config} (sha256={config_sha[:16]}...)")
-    print(f"RPC URL:     {sanitize_url(rpc_url)}")
-    print(f"State DB:    {cfg.state_db_path} (isolated from data/monitor.sqlite3)")
-    print(f"Alerts Log:  {cfg.alerts_jsonl_path}")
-    print(f"Max Seconds: {args.max_seconds}")
-    print("=" * 70)
+    console("=" * 70)
+    console("PHASE 2 REAL-TIME MONITOR (READ-ONLY / ALERT-ONLY — NO TRADING)")
+    console("=" * 70)
+    console(f"Session:     {session_label} (keep_state={bool(args.keep_state)})")
+    console(f"Git HEAD:    {git_head or 'UNKNOWN'}")
+    console(f"Config:      {args.config} (sha256={config_sha[:16]}...)")
+    console(f"RPC URL:     {sanitize_url(rpc_url)}")
+    console(f"State DB:    {cfg.state_db_path} (isolated from data/monitor.sqlite3)")
+    console(f"Alerts Log:  {cfg.alerts_jsonl_path}")
+    console(f"Max Seconds: {args.max_seconds}")
+    console("=" * 70)
 
     state_db = Phase2StateDB(cfg.state_db_path)
     register_session_start(
@@ -254,11 +297,12 @@ def main(argv: list[str] | None = None) -> int:
         session_label=session_label,
         max_seconds=args.max_seconds,
         git_head=git_head,
+        console_fn=console,
     )
 
-    exit_reason = "COMPLETED"
-    telemetry: dict = {}
     interrupted = False
+    monitor: Phase2Monitor | None = None
+    session_finished = False
     try:
         with httpx.Client(verify=certifi.where(), timeout=cfg.rpc.timeout_seconds) as http_client:
             solana_rpc = SolanaRpc(rpc_url, http_client)
@@ -268,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
                 alerts_cfg=alerts_cfg,
                 state_db=state_db,
                 http_client=http_client,
+                console_fn=console,
             )
             monitor = Phase2Monitor(
                 cfg=cfg,
@@ -286,24 +331,32 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(signal.SIGINT, _handle_signal)
             signal.signal(signal.SIGTERM, _handle_signal)
 
-            telemetry = asyncio.run(
-                monitor.run_websocket_loop(ws_url, max_seconds=args.max_seconds)
-            )
-            if interrupted:
-                exit_reason = "SIGNAL_INTERRUPT"
-            elif args.max_seconds is not None:
-                exit_reason = "MAX_SECONDS_REACHED"
-            print("[PHASE2 MONITOR STOPPED] Telemetry:", json.dumps(telemetry, sort_keys=True))
+            try:
+                run_session_with_telemetry_guard(
+                    monitor=monitor,
+                    state_db=state_db,
+                    session_label=session_label,
+                    run_fn=lambda: asyncio.run(
+                        monitor.run_websocket_loop(ws_url, max_seconds=args.max_seconds)
+                    ),
+                    max_seconds=args.max_seconds,
+                    interrupted_fn=lambda: interrupted,
+                    console=console,
+                )
+            finally:
+                session_finished = True
     except Exception as exc:
-        exit_reason = f"EXCEPTION:{type(exc).__name__}"
+        if not session_finished:
+            ended_at = time.time()
+            fallback_tel = monitor.get_telemetry(ended_at=ended_at) if monitor is not None else {}
+            state_db.finish_session(
+                session_label=session_label,
+                ended_at=ended_at,
+                exit_reason=f"EXCEPTION:{type(exc).__name__}",
+                telemetry=fallback_tel,
+            )
         raise
     finally:
-        state_db.finish_session(
-            session_label=session_label,
-            ended_at=time.time(),
-            exit_reason=exit_reason,
-            telemetry=telemetry,
-        )
         state_db.close()
 
     return 0

@@ -33,6 +33,7 @@ class WebSocketConfig:
     max_pool_watch_seconds: float = 3600.0
     degraded_gap_threshold_seconds: float = 30.0
     gap_critical_seconds: float = 30.0
+    sleep_gap_min_seconds: float = 60.0
     replay_signature_limit: int = 50
 
 
@@ -207,6 +208,7 @@ def load_phase2_config(path: str | Path) -> Phase2Config:
                     ws_raw.get("degraded_gap_threshold_seconds", 30.0),
                 )
             ),
+            sleep_gap_min_seconds=float(ws_raw.get("sleep_gap_min_seconds", 60.0)),
             replay_signature_limit=int(ws_raw.get("replay_signature_limit", 50)),
         ),
         lp_protection=LpProtectionConfig(

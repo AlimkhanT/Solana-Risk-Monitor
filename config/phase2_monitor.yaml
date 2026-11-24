@@ -30,6 +30,7 @@ websocket:
   max_pool_watch_seconds: 3600.0
   degraded_gap_threshold_seconds: 30.0
   gap_critical_seconds: 30.0
+  sleep_gap_min_seconds: 60.0
   replay_signature_limit: 50
 
 lp_protection:

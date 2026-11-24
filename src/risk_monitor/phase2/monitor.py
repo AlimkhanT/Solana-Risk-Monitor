@@ -113,6 +113,8 @@ class TrackedPool:
     degraded: bool = False
     degraded_reason: str | None = None
     gap_affected: bool = False
+    coverage: str = "FULL"  # "FULL" | "PARTIAL"
+    watch_expired: bool = False
     landmarks_captured: set[int] = field(default_factory=set)
     transfer_counts_by_sender: dict[str, int] = field(default_factory=dict)
     seen_lp_sigs: set[str] = field(default_factory=set)
@@ -129,6 +131,22 @@ class TrackedPool:
         return self.lp_protection_type in ("BURN", "LOCK") and not self.drain_detected
 
 
+def _merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if not intervals:
+        return []
+    pts = sorted((float(a), float(b)) for a, b in intervals if float(b) > float(a))
+    if not pts:
+        return []
+    merged: list[tuple[float, float]] = [pts[0]]
+    for a, b in pts[1:]:
+        la, lb = merged[-1]
+        if a <= lb + 1e-6:
+            merged[-1] = (la, max(lb, b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
 class Phase2Monitor:
     """Strictly read-only Phase 2 real-time pool monitor."""
 
@@ -140,6 +158,7 @@ class Phase2Monitor:
         state_db: Phase2StateDB,
         alerts: AlertDispatcher,
         now_fn: Callable[[], float] = time.time,
+        monotonic_fn: Callable[[], float] = time.monotonic,
         session_label: str | None = None,
         keep_state: bool = False,
     ):
@@ -149,6 +168,9 @@ class Phase2Monitor:
         self.state_db = state_db
         self.alerts = alerts
         self._now = now_fn
+        self._monotonic = monotonic_fn
+        self._custom_now_fn = now_fn is not time.time
+        self._custom_mono_fn = monotonic_fn is not time.monotonic
         self.session_label = session_label
         self.keep_state = bool(keep_state)
 
@@ -165,10 +187,20 @@ class Phase2Monitor:
         self.wsol_vault_to_pool: dict[str, str] = {}
         self.pending_ws_subscriptions: list[tuple[str, str, str]] = []  # (sub_type, address, pool)
 
+        # Wall-clock vs monotonic clock tracking for macOS sleep detection
+        self._session_started_wall: float = float(self._now())
+        self._last_wall_ts: float = self._session_started_wall
+        self._last_mono_ts: float = float(self._monotonic())
+        self.sleep_intervals: list[tuple[float, float]] = []
+        self.gap_intervals: list[tuple[float, float]] = []
+        self._pending_sleep_gap: dict[str, Any] | None = None
+
         # Telemetry & reconnect tracking
         self.reconnect_count = 0
         self.transient_gap_count = 0
         self.permanent_degraded_count = 0
+        self.sleep_gap_count = 0
+        self.sleep_downtime_seconds = 0.0
         self.total_downtime_seconds = 0.0
         self.unobserved_gaps_count = 0
         self.estimated_missed_events = 0
@@ -228,6 +260,8 @@ class Phase2Monitor:
                 "degraded": 1 if tp.degraded else 0,
                 "degraded_reason": tp.degraded_reason,
                 "gap_affected": 1 if tp.gap_affected else 0,
+                "coverage": tp.coverage,
+                "watch_expired": 1 if tp.watch_expired else 0,
                 "candidate_emitted": 1 if tp.candidate_emitted else 0,
                 "last_lp_sig": tp.last_lp_sig,
                 "last_lp_slot": tp.last_lp_slot,
@@ -251,10 +285,133 @@ class Phase2Monitor:
             ("accountSubscribe", tp.init.wsol_vault, tp.init.pool)
         )
 
+    def _mark_pools_intersecting_sleep(self, gap_start: float, gap_end: float) -> list[str]:
+        """Mark all pools whose observation window [block_time, block_time + watch_limit] intersects a sleep gap."""
+        watch_limit = self.effective_pool_watch_seconds
+        affected: list[str] = []
+        for pool_addr, tp in list(self.pools.items()):
+            w_start = tp.init.block_time
+            w_end = tp.init.block_time + watch_limit
+            if min(w_end, gap_end) > max(w_start, gap_start):
+                tp.gap_affected = True
+                tp.coverage = "PARTIAL"
+                self._persist_pool(tp)
+                affected.append(pool_addr)
+        return affected
+
+    def check_sleep_gap(
+        self,
+        *,
+        wall_ts: float | None = None,
+        mono_ts: float | None = None,
+        record_telemetry_now: bool = True,
+    ) -> dict[str, Any] | None:
+        """Detect OS sleep/suspend by comparing wall-clock delta against monotonic-clock delta.
+
+        If `|wall_clock_delta - monotonic_delta| > sleep_gap_min_seconds`, registers a `SLEEP_GAP`
+        (distinct from `TRANSIENT_GAP`), marks intersecting pools `gap_affected=1` and
+        `coverage='PARTIAL'`, and optionally persists a `SLEEP_GAP` telemetry row immediately.
+        """
+        cur_wall = float(wall_ts if wall_ts is not None else self._now())
+        cur_mono = float(mono_ts if mono_ts is not None else self._monotonic())
+
+        # Preserve compatibility with synthetic unit tests that override only wall-clock via tick(now_ts=...)
+        # without injecting a matching monotonic clock.
+        if self._custom_now_fn and not self._custom_mono_fn and mono_ts is None:
+            self._last_wall_ts = cur_wall
+            self._last_mono_ts = cur_mono
+            return None
+
+        wall_delta = cur_wall - self._last_wall_ts
+        mono_delta = cur_mono - self._last_mono_ts
+        drift = abs(wall_delta - mono_delta)
+        threshold = float(self.cfg.websocket.sleep_gap_min_seconds)
+
+        prev_wall = self._last_wall_ts
+        self._last_wall_ts = cur_wall
+        self._last_mono_ts = cur_mono
+
+        if drift <= threshold:
+            return None
+
+        gap_start = round(min(prev_wall, cur_wall), 4)
+        gap_end = round(max(prev_wall, cur_wall), 4)
+        gap_seconds = round(max(0.0, gap_end - gap_start), 4)
+
+        self.sleep_intervals.append((gap_start, gap_end))
+        self.gap_intervals.append((gap_start, gap_end))
+        affected_pools = self._mark_pools_intersecting_sleep(gap_start, gap_end)
+
+        info: dict[str, Any] = {
+            "gap_state": "SLEEP_GAP",
+            "gap_start": gap_start,
+            "gap_end": gap_end,
+            "gap_seconds": gap_seconds,
+            "wall_delta": round(wall_delta, 4),
+            "mono_delta": round(mono_delta, 4),
+            "drift_seconds": round(drift, 4),
+            "coverage": "PARTIAL",
+            "affected_pools": affected_pools,
+            "telemetry_recorded": False,
+        }
+
+        if record_telemetry_now:
+            self.sleep_gap_count += 1
+            self.sleep_downtime_seconds = round(self.sleep_downtime_seconds + gap_seconds, 4)
+            self.total_downtime_seconds = round(self.total_downtime_seconds + gap_seconds, 4)
+            self.unobserved_gaps_count += 1
+            self.last_gap_start = gap_start
+            self.last_gap_end = gap_end
+            self.last_gap_seconds = gap_seconds
+            self.last_replay_ok = False
+            self.last_gap_state = "SLEEP_GAP"
+            self.state_db.record_telemetry(
+                reconnect_count=self.reconnect_count,
+                total_downtime_seconds=self.total_downtime_seconds,
+                unobserved_gaps_count=self.unobserved_gaps_count,
+                estimated_missed_events=self.estimated_missed_events,
+                degraded=self.degraded,
+                recorded_at=float(self._now()),
+                gap_start=gap_start,
+                gap_end=gap_end,
+                gap_seconds=gap_seconds,
+                replay_ok=False,
+                gap_state="SLEEP_GAP",
+                recovered_events=0,
+                coverage="PARTIAL",
+                session_label=self.session_label,
+            )
+            self.alerts.emit(
+                "INFO_MONITOR_SLEEP_GAP",
+                pool=None,
+                target_mint=None,
+                degraded=self.degraded,
+                details={
+                    "gap_state": "SLEEP_GAP",
+                    "gap_start": gap_start,
+                    "gap_end": gap_end,
+                    "gap_seconds": gap_seconds,
+                    "coverage": "PARTIAL",
+                    "estimated_missed_events": self.estimated_missed_events,
+                    "affected_pools_count": len(affected_pools),
+                },
+            )
+            info["telemetry_recorded"] = True
+
+        self._pending_sleep_gap = info
+        return info
+
+    def _is_landmark_affected_by_sleep(self, tp: TrackedPool, *, as_of_ts: float) -> bool:
+        """True iff any recorded SLEEP_GAP falls within [tp.init.block_time, as_of_ts]."""
+        bt = float(tp.init.block_time)
+        cap = float(as_of_ts)
+        return any(s_end > bt and s_start < cap for s_start, s_end in self.sleep_intervals)
+
     def _capture_due_landmarks(self, tp: TrackedPool, *, as_of_ts: float) -> list[int]:
         """Record state snapshots into state_db at landmarks t = 3, 15, 30, 60 min (data capture only)."""
         elapsed = float(as_of_ts) - tp.init.block_time
         captured_now: list[int] = []
+        affected_sleep = self._is_landmark_affected_by_sleep(tp, as_of_ts=as_of_ts)
         for lm_min in LANDMARK_MINUTES:
             lm_sec = float(lm_min * 60)
             if elapsed < lm_sec or lm_min in tp.landmarks_captured:
@@ -290,6 +447,7 @@ class Phase2Monitor:
                 bundle_status=tp.bundle_status,
                 t_drain_sec=t_drain_for_row,
                 staged=bool(tp.staged_drain and not alive),
+                affected_sleep=affected_sleep,
             )
             captured_now.append(lm_min)
         return captured_now
@@ -309,20 +467,25 @@ class Phase2Monitor:
                 ran_any = True
         return ran_any
 
-    def tick(self, *, now_ts: float | None = None) -> None:
-        """Periodic timer hook for scheduled holder rechecks and landmark captures (t=3/15/30/60m)."""
+    def tick(self, *, now_ts: float | None = None, mono_ts: float | None = None) -> None:
+        """Periodic timer hook: detect OS sleep, capture due landmarks FIRST, then holder rechecks & alerts."""
         cur_ts = float(now_ts if now_ts is not None else self._now())
+        self.check_sleep_gap(wall_ts=cur_ts, mono_ts=mono_ts, record_telemetry_now=True)
         watch_limit = self.effective_pool_watch_seconds
         for tp in list(self.pools.values()):
-            if (cur_ts - tp.init.block_time) > watch_limit and all(
-                m in tp.landmarks_captured for m in LANDMARK_MINUTES
-            ):
-                continue
-            rechecked = self._run_due_holder_rechecks(tp, as_of_ts=cur_ts)
-            captured = self._capture_due_landmarks(tp, as_of_ts=cur_ts)
-            if rechecked or captured:
+            expired_now = (tp.init.block_time + watch_limit) <= cur_ts
+            if expired_now and not tp.watch_expired:
+                tp.watch_expired = True
                 self._persist_pool(tp)
+            if expired_now and all(m in tp.landmarks_captured for m in LANDMARK_MINUTES):
+                continue
+            # Step 1.2 order invariant: ALWAYS capture & persist due landmarks BEFORE holder rechecks/alerts
+            captured = self._capture_due_landmarks(tp, as_of_ts=cur_ts)
+            if captured:
+                self._persist_pool(tp)
+            rechecked = self._run_due_holder_rechecks(tp, as_of_ts=cur_ts)
             if rechecked:
+                self._persist_pool(tp)
                 self._maybe_emit_candidate(tp)
 
     def on_initialize_signature(
@@ -664,41 +827,103 @@ class Phase2Monitor:
         if parsed.get("slot") is not None:
             tp.last_lp_slot = max(int(parsed["slot"]), int(tp.last_lp_slot or 0))
 
-        cur_ts = float(received_at if received_at is not None else self._now())
-        event_ts = (
-            float(parsed["block_time"])
-            if parsed.get("block_time") is not None
-            else cur_ts
+        tx_block_time = (
+            float(parsed["block_time"]) if parsed.get("block_time") is not None else None
         )
+        # Step 3.2: Compute t_from_init_sec strictly from block_time_tx - block_time_pool
+        t_from_init_strict: float | None = (
+            round(tx_block_time - float(tp.init.block_time), 3)
+            if tx_block_time is not None
+            else parsed.get("t_from_init_sec")
+        )
+        # Step 3.1: Always sample live wall clock at actual write time unless explicitly overridden
+        recorded_ts = float(received_at if received_at is not None else self._now())
+        event_ts = tx_block_time if tx_block_time is not None else recorded_ts
 
-        # Amendment 23: Raydium Locker CollectCpFees is strictly excluded as non-drain
-        if parsed.get("is_locker_collect_fees"):
+        # Step 3.3: Timestamp anomaly guard (block_time_tx < block_time_pool):
+        # Record visibly with timestamp_anomaly=1, and NEVER use in landmarks or candidates.
+        timestamp_anomaly = bool(tx_block_time is not None and tx_block_time < float(tp.init.block_time))
+        if timestamp_anomaly:
+            write_ts = float(self._now()) if received_at is None else recorded_ts
+            is_collect_fees = bool(parsed.get("is_locker_collect_fees"))
+            is_drain_anom = bool(parsed.get("is_drain")) and not is_collect_fees
+            if is_collect_fees:
+                self.locker_collect_fees_excluded_count += 1
+            elif is_drain_anom:
+                # Conservative safety: block candidates and warn on real creator drain without polluting landmarks
+                tp.drain_detected = True
+                tp.lp_status = "CREATOR_DRAIN_DETECTED"
+                self._persist_pool(tp)
+                self.alerts.emit(
+                    "WARN_CREATOR_DRAIN",
+                    pool=tp.init.pool,
+                    target_mint=tp.init.target_mint,
+                    degraded=tp.degraded,
+                    holder_provisional=tp.holder_provisional,
+                    details={
+                        "signature": signature,
+                        "t_from_init_sec": t_from_init_strict,
+                        "timestamp_anomaly": True,
+                    },
+                )
             self.state_db.record_lp_event(
                 {
                     "pool": tp.init.pool,
                     "signature": signature,
                     "slot": parsed.get("slot"),
-                    "block_time": parsed.get("block_time"),
+                    "block_time": tx_block_time,
+                    "event_type": parsed["event_type"],
+                    "instruction_name": parsed.get("instruction_name"),
+                    "lp_status": tp.lp_status if is_drain_anom else parsed["lp_status"],
+                    "burn_amount": parsed.get("burn_amount"),
+                    "transfer_to": parsed.get("transfer_to"),
+                    "is_locker_collect_fees": is_collect_fees,
+                    "t_from_init_sec": t_from_init_strict,
+                    "staged_classification": None,
+                    "is_staged_drain": False,
+                    "protected_lp_fraction": parsed.get("protected_lp_fraction"),
+                    "noise_transfer": False,
+                    "sender_wallet": parsed.get("signer") or tp.init.pool_creator,
+                    "timestamp_anomaly": True,
+                    "recorded_at": write_ts,
+                }
+            )
+            return {
+                **parsed,
+                "t_from_init_sec": t_from_init_strict,
+                "timestamp_anomaly": True,
+            }
+
+        # Amendment 23: Raydium Locker CollectCpFees is strictly excluded as non-drain
+        if parsed.get("is_locker_collect_fees"):
+            write_ts = float(self._now()) if received_at is None else recorded_ts
+            self.state_db.record_lp_event(
+                {
+                    "pool": tp.init.pool,
+                    "signature": signature,
+                    "slot": parsed.get("slot"),
+                    "block_time": tx_block_time,
                     "event_type": parsed["event_type"],
                     "instruction_name": parsed.get("instruction_name"),
                     "lp_status": parsed["lp_status"],
                     "burn_amount": parsed.get("burn_amount"),
                     "transfer_to": parsed.get("transfer_to"),
                     "is_locker_collect_fees": True,
-                    "t_from_init_sec": parsed.get("t_from_init_sec"),
+                    "t_from_init_sec": t_from_init_strict,
                     "staged_classification": None,
                     "is_staged_drain": False,
-                    "recorded_at": cur_ts,
+                    "timestamp_anomaly": False,
+                    "recorded_at": write_ts,
                 }
             )
             self.locker_collect_fees_excluded_count += 1
-            self._capture_due_landmarks(tp, as_of_ts=max(cur_ts, event_ts))
+            self._capture_due_landmarks(tp, as_of_ts=max(write_ts, event_ts))
             self._persist_pool(tp)
             return parsed
 
         # Creator Withdraw / Drain detection (including staged creator withdraw)
         if parsed.get("is_drain"):
-            t_drain = parsed.get("t_from_init_sec")
+            t_drain = t_from_init_strict
             if t_drain is None:
                 t_drain = round(event_ts - tp.init.block_time, 3)
             t_drain_f = float(t_drain)
@@ -729,12 +954,13 @@ class Phase2Monitor:
             if is_staged:
                 tp.staged_drain = True
 
+            write_ts = float(self._now()) if received_at is None else recorded_ts
             self.state_db.record_lp_event(
                 {
                     "pool": tp.init.pool,
                     "signature": signature,
                     "slot": parsed.get("slot"),
-                    "block_time": parsed.get("block_time"),
+                    "block_time": tx_block_time,
                     "event_type": parsed["event_type"],
                     "instruction_name": parsed.get("instruction_name"),
                     "lp_status": tp.lp_status,
@@ -744,7 +970,8 @@ class Phase2Monitor:
                     "t_from_init_sec": t_drain_f,
                     "staged_classification": staged_cls,
                     "is_staged_drain": is_staged,
-                    "recorded_at": cur_ts,
+                    "timestamp_anomaly": False,
+                    "recorded_at": write_ts,
                 }
             )
             # Annotate already-captured landmarks (< t_drain_sec) with post-landmark drain metadata
@@ -754,7 +981,7 @@ class Phase2Monitor:
                 staged=tp.staged_drain,
             )
             # Capture any landmarks at or after t_drain_sec (these record alive=0)
-            self._capture_due_landmarks(tp, as_of_ts=max(cur_ts, event_ts))
+            self._capture_due_landmarks(tp, as_of_ts=max(write_ts, event_ts))
 
             self.alerts.emit(
                 "WARN_CREATOR_DRAIN",
@@ -787,25 +1014,27 @@ class Phase2Monitor:
                 is_noise_transfer = True
 
         prot_frac = parsed.get("protected_lp_fraction")
+        write_ts = float(self._now()) if received_at is None else recorded_ts
         self.state_db.record_lp_event(
             {
                 "pool": tp.init.pool,
                 "signature": signature,
                 "slot": parsed.get("slot"),
-                "block_time": parsed.get("block_time"),
+                "block_time": tx_block_time,
                 "event_type": parsed["event_type"],
                 "instruction_name": parsed.get("instruction_name"),
                 "lp_status": parsed["lp_status"],
                 "burn_amount": parsed.get("burn_amount"),
                 "transfer_to": parsed.get("transfer_to"),
                 "is_locker_collect_fees": False,
-                "t_from_init_sec": parsed.get("t_from_init_sec"),
+                "t_from_init_sec": t_from_init_strict,
                 "staged_classification": None,
                 "is_staged_drain": False,
                 "protected_lp_fraction": prot_frac,
                 "noise_transfer": is_noise_transfer,
                 "sender_wallet": sender_wallet,
-                "recorded_at": cur_ts,
+                "timestamp_anomaly": False,
+                "recorded_at": write_ts,
             }
         )
         if is_noise_transfer:
@@ -823,8 +1052,8 @@ class Phase2Monitor:
 
         # Capture any due landmarks strictly before this LP event timestamp to preserve pre-event lp_status
         ev_elapsed = (
-            float(parsed["t_from_init_sec"])
-            if parsed.get("t_from_init_sec") is not None
+            float(t_from_init_strict)
+            if t_from_init_strict is not None
             else max(0.0, event_ts - tp.init.block_time)
         )
         if ev_elapsed > 0:
@@ -842,7 +1071,7 @@ class Phase2Monitor:
         )
         early_protection_applied = False
         if parsed.get("is_protection"):
-            t_prot = parsed.get("t_from_init_sec")
+            t_prot = t_from_init_strict
             if t_prot is None:
                 t_prot = round(event_ts - tp.init.block_time, 3)
             within_window = (
@@ -913,7 +1142,7 @@ class Phase2Monitor:
         if parsed.get("creator_lp_post") is not None:
             tp.last_creator_lp_balance = int(parsed["creator_lp_post"])
 
-        self._capture_due_landmarks(tp, as_of_ts=max(cur_ts, event_ts))
+        self._capture_due_landmarks(tp, as_of_ts=max(write_ts, event_ts))
         self._persist_pool(tp)
         if early_protection_applied:
             self._maybe_emit_candidate(tp)
@@ -1118,26 +1347,54 @@ class Phase2Monitor:
         *,
         downtime_seconds: float,
         now_ts: float | None = None,
+        mono_ts: float | None = None,
+        sleep_gap: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Recover missed Burn/Lock/Withdraw events via getSignaturesForAddress replay on WS reconnect.
 
         Distinguishes:
+        - SLEEP_GAP: OS sleep/suspend detected via wall-clock vs monotonic drift > sleep_gap_min_seconds ->
+          never classified as TRANSIENT_GAP; marks intersecting pools gap_affected=1 and coverage='PARTIAL',
+          keeps estimated_missed_events=0 (unless RPC fails), performs best-effort active-pool RPC catch-up.
         - TRANSIENT_GAP: replay completed without RPC errors across all active pools ->
           clears degraded flag for session & recovered pools, emits INFO_MONITOR_GAP_RECOVERED,
           counts replayed items as recovered_events (not missed).
-          If downtime > gap_critical_seconds and replay could not prove completeness for a pool,
-          marks ONLY that pool GAP_AFFECTED (not global degraded).
         - PERMANENT_DEGRADED: replay failed with RPC errors after retries ->
           sets degraded=True, increments estimated_missed_events, emits WARN_MONITOR_DEGRADED.
         """
         cur_ts = float(now_ts if now_ts is not None else self._now())
-        gap_seconds = round(max(0.0, float(downtime_seconds)), 4)
-        gap_end = cur_ts
-        gap_start = round(cur_ts - gap_seconds, 4)
+        detected_sleep = sleep_gap or self._pending_sleep_gap
+        self._pending_sleep_gap = None
+        if detected_sleep is None:
+            detected_sleep = self.check_sleep_gap(
+                wall_ts=now_ts,
+                mono_ts=mono_ts,
+                record_telemetry_now=False,
+            )
+            self._pending_sleep_gap = None
 
-        self.reconnect_count += 1
-        self.total_downtime_seconds = round(self.total_downtime_seconds + gap_seconds, 4)
-        self.unobserved_gaps_count += 1
+        is_sleep_gap = detected_sleep is not None
+        if is_sleep_gap:
+            gap_start = float(detected_sleep["gap_start"])
+            gap_end = round(max(float(detected_sleep["gap_end"]), cur_ts), 4)
+            gap_seconds = round(max(0.0, gap_end - gap_start), 4)
+            already_counted = bool(detected_sleep.get("telemetry_recorded"))
+            self.reconnect_count += 1
+            if not already_counted:
+                self.sleep_gap_count += 1
+                self.sleep_downtime_seconds = round(self.sleep_downtime_seconds + gap_seconds, 4)
+                self.total_downtime_seconds = round(self.total_downtime_seconds + gap_seconds, 4)
+                self.unobserved_gaps_count += 1
+                self.gap_intervals.append((gap_start, gap_end))
+        else:
+            gap_seconds = round(max(0.0, float(downtime_seconds)), 4)
+            gap_end = cur_ts
+            gap_start = round(cur_ts - gap_seconds, 4)
+            self.reconnect_count += 1
+            self.total_downtime_seconds = round(self.total_downtime_seconds + gap_seconds, 4)
+            self.unobserved_gaps_count += 1
+            if gap_seconds > 0.0:
+                self.gap_intervals.append((gap_start, gap_end))
 
         critical_sec = float(self.cfg.websocket.gap_critical_seconds)
         watch_limit = self.effective_pool_watch_seconds
@@ -1145,18 +1402,41 @@ class Phase2Monitor:
         recovered_events = 0
         replay_errors = 0
         gap_affected_pools: list[str] = []
+        expired_skipped_pools: list[str] = []
 
         for pool_addr, tp in list(self.pools.items()):
-            # Guarantee re-subscription for at least 120 minutes from Initialize
-            if (cur_ts - tp.init.block_time) <= watch_limit:
-                self._queue_pool_subscriptions(tp)
+            # Step 4: Only replay & refresh active pools whose watch window [block_time, block_time + watch_limit]
+            # has NOT expired; mark expired pools watch_expired=1 without RPC overhead.
+            pool_now = float(now_ts if now_ts is not None else self._now())
+            if (tp.init.block_time + watch_limit) <= pool_now:
+                if not tp.watch_expired:
+                    tp.watch_expired = True
+                    self._persist_pool(tp)
+                expired_skipped_pools.append(pool_addr)
+                continue
 
+            # Guarantee re-subscription for active pools within effective_pool_watch_seconds
+            self._queue_pool_subscriptions(tp)
+
+            # For SLEEP_GAP, mark any pool whose observation window intersects [gap_start, gap_end]
+            intersects_sleep = bool(
+                is_sleep_gap
+                and min(tp.init.block_time + watch_limit, gap_end)
+                > max(tp.init.block_time, gap_start)
+            )
+            if intersects_sleep:
+                tp.gap_affected = True
+                tp.coverage = "PARTIAL"
+                if pool_addr not in gap_affected_pools:
+                    gap_affected_pools.append(pool_addr)
+
+            # Step 3.1: Pass received_at=now_ts (None in live runs so on_lp_log_signature uses live time.time())
             cnt, lp_err, lp_complete = self._replay_pool_lp_signatures_detailed(
-                pool_addr, received_at=cur_ts
+                pool_addr, received_at=now_ts
             )
             recovered_events += cnt
 
-            # Refresh wsol_vault & creator_lp_ata balances after reconnect
+            # Refresh wsol_vault & creator_lp_ata balances after reconnect using fresh timestamp
             acct_map, ctx_slot, gma_err = self.rpc.get_multiple_accounts(
                 [tp.init.wsol_vault, tp.init.creator_lp_ata]
             )
@@ -1171,29 +1451,41 @@ class Phase2Monitor:
                     context_slot=ctx_slot,
                 )
                 if snap["wsol_vault_balance"] is not None:
+                    refresh_ts = float(now_ts if now_ts is not None else self._now())
                     self.on_wsol_vault_account_update(
                         pool_addr,
                         int(snap["wsol_vault_balance"]),
                         slot=ctx_slot,
-                        timestamp=cur_ts,
+                        timestamp=refresh_ts,
                         source="RECONNECT_REFRESH",
                     )
 
             if lp_err or gma_err:
                 replay_errors += 1
-                self.estimated_missed_events += 1
+                if not is_sleep_gap:
+                    self.estimated_missed_events += 1
                 reason = (
                     "ws_reconnect_lp_replay_failed"
                     if lp_err
                     else f"ws_reconnect_gma_failed:{gma_err}"
                 )
-                if gap_seconds > critical_sec:
+                if gap_seconds > critical_sec or is_sleep_gap:
                     tp.gap_affected = True
+                    tp.coverage = "PARTIAL"
                 self._mark_pool_degraded(tp, reason)
+            elif is_sleep_gap:
+                # Sleep wake-up: never misclassify as clean full coverage; preserve PARTIAL & gap_affected
+                tp.degraded = False
+                tp.degraded_reason = None
+                if intersects_sleep:
+                    tp.gap_affected = True
+                    tp.coverage = "PARTIAL"
+                self._persist_pool(tp)
             elif gap_seconds > critical_sec and not lp_complete:
                 # Gap exceeded gap_critical_seconds and replay did not prove completeness:
                 # mark ONLY this pool GAP_AFFECTED, NOT global degraded.
                 tp.gap_affected = True
+                tp.coverage = "PARTIAL"
                 tp.degraded = False
                 tp.degraded_reason = None
                 gap_affected_pools.append(pool_addr)
@@ -1205,8 +1497,58 @@ class Phase2Monitor:
                 self._persist_pool(tp)
 
         self.recovered_events_count += recovered_events
+        record_now_ts = float(now_ts if now_ts is not None else self._now())
+        coverage_label = "PARTIAL" if (is_sleep_gap or replay_errors > 0 or gap_affected_pools) else "FULL"
 
-        if replay_errors > 0:
+        if is_sleep_gap:
+            gap_state = "SLEEP_GAP"
+            replay_ok = False
+            self.degraded = replay_errors > 0
+            self.last_gap_start = gap_start
+            self.last_gap_end = gap_end
+            self.last_gap_seconds = gap_seconds
+            self.last_replay_ok = replay_ok
+            self.last_gap_state = gap_state
+            self.alerts.emit(
+                "INFO_MONITOR_SLEEP_GAP",
+                pool=None,
+                target_mint=None,
+                degraded=self.degraded,
+                details={
+                    "gap_state": gap_state,
+                    "gap_start": gap_start,
+                    "gap_end": gap_end,
+                    "gap_seconds": gap_seconds,
+                    "replay_ok": replay_ok,
+                    "coverage": "PARTIAL",
+                    "recovered_events": recovered_events,
+                    "reconnect_count": self.reconnect_count,
+                    "sleep_gap_count": self.sleep_gap_count,
+                    "total_downtime_seconds": self.total_downtime_seconds,
+                    "unobserved_gaps_count": self.unobserved_gaps_count,
+                    "estimated_missed_events": self.estimated_missed_events,
+                    "replay_errors": replay_errors,
+                    "gap_affected_pools": gap_affected_pools,
+                    "downtime_seconds": round(gap_seconds, 3),
+                },
+            )
+            self.state_db.record_telemetry(
+                reconnect_count=self.reconnect_count,
+                total_downtime_seconds=self.total_downtime_seconds,
+                unobserved_gaps_count=self.unobserved_gaps_count,
+                estimated_missed_events=self.estimated_missed_events,
+                degraded=self.degraded,
+                recorded_at=record_now_ts,
+                gap_start=gap_start,
+                gap_end=gap_end,
+                gap_seconds=gap_seconds,
+                replay_ok=False,
+                gap_state="SLEEP_GAP",
+                recovered_events=recovered_events,
+                coverage="PARTIAL",
+                session_label=self.session_label,
+            )
+        elif replay_errors > 0:
             gap_state = "PERMANENT_DEGRADED"
             replay_ok = False
             self.permanent_degraded_count += 1
@@ -1227,6 +1569,7 @@ class Phase2Monitor:
                     "gap_end": gap_end,
                     "gap_seconds": gap_seconds,
                     "replay_ok": replay_ok,
+                    "coverage": coverage_label,
                     "recovered_events": recovered_events,
                     "reconnect_count": self.reconnect_count,
                     "total_downtime_seconds": self.total_downtime_seconds,
@@ -1236,6 +1579,22 @@ class Phase2Monitor:
                     "gap_affected_pools": gap_affected_pools,
                     "downtime_seconds": round(gap_seconds, 3),
                 },
+            )
+            self.state_db.record_telemetry(
+                reconnect_count=self.reconnect_count,
+                total_downtime_seconds=self.total_downtime_seconds,
+                unobserved_gaps_count=self.unobserved_gaps_count,
+                estimated_missed_events=self.estimated_missed_events,
+                degraded=self.degraded,
+                recorded_at=record_now_ts,
+                gap_start=gap_start,
+                gap_end=gap_end,
+                gap_seconds=gap_seconds,
+                replay_ok=replay_ok,
+                gap_state=gap_state,
+                recovered_events=recovered_events,
+                coverage=coverage_label,
+                session_label=self.session_label,
             )
         else:
             gap_state = "TRANSIENT_GAP"
@@ -1259,6 +1618,7 @@ class Phase2Monitor:
                     "gap_end": gap_end,
                     "gap_seconds": gap_seconds,
                     "replay_ok": replay_ok,
+                    "coverage": coverage_label,
                     "recovered_events": recovered_events,
                     "reconnect_count": self.reconnect_count,
                     "total_downtime_seconds": self.total_downtime_seconds,
@@ -1269,33 +1629,37 @@ class Phase2Monitor:
                     "downtime_seconds": round(gap_seconds, 3),
                 },
             )
+            self.state_db.record_telemetry(
+                reconnect_count=self.reconnect_count,
+                total_downtime_seconds=self.total_downtime_seconds,
+                unobserved_gaps_count=self.unobserved_gaps_count,
+                estimated_missed_events=self.estimated_missed_events,
+                degraded=self.degraded,
+                recorded_at=record_now_ts,
+                gap_start=gap_start,
+                gap_end=gap_end,
+                gap_seconds=gap_seconds,
+                replay_ok=replay_ok,
+                gap_state=gap_state,
+                recovered_events=recovered_events,
+                coverage=coverage_label,
+                session_label=self.session_label,
+            )
 
-        self.state_db.record_telemetry(
-            reconnect_count=self.reconnect_count,
-            total_downtime_seconds=self.total_downtime_seconds,
-            unobserved_gaps_count=self.unobserved_gaps_count,
-            estimated_missed_events=self.estimated_missed_events,
-            degraded=self.degraded,
-            recorded_at=cur_ts,
-            gap_start=gap_start,
-            gap_end=gap_end,
-            gap_seconds=gap_seconds,
-            replay_ok=replay_ok,
-            gap_state=gap_state,
-            recovered_events=recovered_events,
-            session_label=self.session_label,
-        )
         return {
             "gap_state": gap_state,
             "gap_start": gap_start,
             "gap_end": gap_end,
             "gap_seconds": gap_seconds,
             "replay_ok": replay_ok,
+            "coverage": coverage_label,
             "recovered_events": recovered_events,
             "gap_affected_pools": gap_affected_pools,
+            "expired_skipped_pools": expired_skipped_pools,
             "reconnect_count": self.reconnect_count,
             "transient_gap_count": self.transient_gap_count,
             "permanent_degraded_count": self.permanent_degraded_count,
+            "sleep_gap_count": self.sleep_gap_count,
             "total_downtime_seconds": self.total_downtime_seconds,
             "unobserved_gaps_count": self.unobserved_gaps_count,
             "estimated_missed_events": self.estimated_missed_events,
@@ -1304,12 +1668,21 @@ class Phase2Monitor:
             "degraded": self.degraded,
         }
 
-    def get_telemetry(self) -> dict[str, Any]:
+    def get_telemetry(self, *, ended_at: float | None = None) -> dict[str, Any]:
+        end_wall = float(ended_at if ended_at is not None else self._now())
+        wall_seconds = round(max(0.0, end_wall - self._session_started_wall), 3)
+        merged_gaps = _merge_intervals(self.gap_intervals)
+        gaps_gt_120_sec = sum(
+            (b - a) for a, b in merged_gaps if (b - a) > 120.0
+        )
+        coverage_seconds = round(max(0.0, wall_seconds - gaps_gt_120_sec), 3)
         return {
             "session_label": self.session_label,
             "reconnect_count": self.reconnect_count,
             "transient_gap_count": self.transient_gap_count,
             "permanent_degraded_count": self.permanent_degraded_count,
+            "sleep_gap_count": self.sleep_gap_count,
+            "sleep_downtime_seconds": self.sleep_downtime_seconds,
             "total_downtime_seconds": self.total_downtime_seconds,
             "unobserved_gaps_count": self.unobserved_gaps_count,
             "estimated_missed_events": self.estimated_missed_events,
@@ -1325,6 +1698,8 @@ class Phase2Monitor:
             "rpc_requests": self.rpc.request_count,
             "rpc_retries": self.rpc.retry_count,
             "rpc_errors": self.rpc.error_count,
+            "wall_seconds": wall_seconds,
+            "coverage_seconds": coverage_seconds,
         }
 
     async def run_websocket_loop(
@@ -1334,10 +1709,10 @@ class Phase2Monitor:
         max_seconds: float | None = None,
         ws_connect_fn: Any = None,
     ) -> dict[str, Any]:
-        """Run the async WebSocket intake + dynamic pool subscription loop with reconnect replay."""
+        """Run the async WebSocket intake + dynamic pool subscription loop with reconnect & sleep recovery."""
         import websockets
 
-        start_mono = time.monotonic()
+        start_mono = float(self._monotonic())
         ssl_ctx = ssl.create_default_context(cafile=certifi.where())
         connect_fn = ws_connect_fn or (
             lambda url: websockets.connect(url, ssl=ssl_ctx, ping_interval=20, ping_timeout=20)
@@ -1345,17 +1720,38 @@ class Phase2Monitor:
         safe_ws_url = sanitize_url(ws_url)
         attempt = 0
         was_connected = False
-        disconnect_started: float | None = None
+        disconnect_started_mono: float | None = None
+        disconnect_started_wall: float | None = None
+        pending_sleep_reconnect: dict[str, Any] | None = None
 
         while not self._stop_requested:
-            if max_seconds is not None and (time.monotonic() - start_mono) >= max_seconds:
+            if max_seconds is not None and (float(self._monotonic()) - start_mono) >= max_seconds:
                 break
             try:
                 async with connect_fn(ws_url) as ws:
-                    if was_connected and disconnect_started is not None:
-                        downtime = max(0.0, time.monotonic() - disconnect_started)
-                        self.handle_ws_reconnect(downtime_seconds=downtime)
-                        disconnect_started = None
+                    if was_connected and (
+                        disconnect_started_mono is not None or pending_sleep_reconnect is not None
+                    ):
+                        now_mono = float(self._monotonic())
+                        now_wall = float(self._now())
+                        mono_down = (
+                            max(0.0, now_mono - disconnect_started_mono)
+                            if disconnect_started_mono is not None
+                            else 0.0
+                        )
+                        wall_down = (
+                            max(0.0, now_wall - disconnect_started_wall)
+                            if disconnect_started_wall is not None
+                            else mono_down
+                        )
+                        downtime = max(mono_down, wall_down)
+                        self.handle_ws_reconnect(
+                            downtime_seconds=downtime,
+                            sleep_gap=pending_sleep_reconnect,
+                        )
+                        disconnect_started_mono = None
+                        disconnect_started_wall = None
+                        pending_sleep_reconnect = None
                     was_connected = True
                     attempt = 0
 
@@ -1408,14 +1804,28 @@ class Phase2Monitor:
                     await _flush_pending_subs()
 
                     while not self._stop_requested:
-                        if max_seconds is not None and (time.monotonic() - start_mono) >= max_seconds:
+                        if max_seconds is not None and (float(self._monotonic()) - start_mono) >= max_seconds:
                             return self.get_telemetry()
                         try:
                             raw_msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:
+                            # Detect OS sleep BEFORE tick so we immediately force a clean WS reconnect
+                            sleep_info = self.check_sleep_gap(record_telemetry_now=False)
+                            if sleep_info is not None:
+                                pending_sleep_reconnect = sleep_info
+                                disconnect_started_mono = float(self._monotonic())
+                                disconnect_started_wall = float(sleep_info["gap_start"])
+                                break
                             self.tick()
                             await _flush_pending_subs()
                             continue
+
+                        sleep_info = self.check_sleep_gap(record_telemetry_now=False)
+                        if sleep_info is not None:
+                            pending_sleep_reconnect = sleep_info
+                            disconnect_started_mono = float(self._monotonic())
+                            disconnect_started_wall = float(sleep_info["gap_start"])
+                            break
 
                         msg = json.loads(raw_msg) if isinstance(raw_msg, str) else raw_msg
                         if not isinstance(msg, dict):
@@ -1474,8 +1884,9 @@ class Phase2Monitor:
             except StopAsyncIteration:
                 break
             except Exception as exc:
-                if disconnect_started is None:
-                    disconnect_started = time.monotonic()
+                if disconnect_started_mono is None:
+                    disconnect_started_mono = float(self._monotonic())
+                    disconnect_started_wall = float(self._now())
                 delay = min(
                     self.cfg.websocket.reconnect_backoff_base_seconds * (2**attempt),
                     self.cfg.websocket.reconnect_backoff_max_seconds,
@@ -1486,7 +1897,7 @@ class Phase2Monitor:
                         f"[PHASE2 WS RECONNECT] url={safe_ws_url} err={sanitize_text(type(exc).__name__)} "
                         f"attempt={attempt} backoff={delay:.1f}s"
                     )
-                if max_seconds is not None and (time.monotonic() - start_mono) + delay >= max_seconds:
+                if max_seconds is not None and (float(self._monotonic()) - start_mono) + delay >= max_seconds:
                     break
                 await asyncio.sleep(delay)
 

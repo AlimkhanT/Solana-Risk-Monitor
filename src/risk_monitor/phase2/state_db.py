@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS phase2_pools (
     degraded INTEGER NOT NULL DEFAULT 0,
     degraded_reason TEXT,
     gap_affected INTEGER NOT NULL DEFAULT 0,
+    coverage TEXT NOT NULL DEFAULT 'FULL',
+    watch_expired INTEGER NOT NULL DEFAULT 0,
     candidate_emitted INTEGER NOT NULL DEFAULT 0,
     last_lp_sig TEXT,
     last_lp_slot INTEGER,
@@ -93,6 +95,7 @@ CREATE TABLE IF NOT EXISTS phase2_lp_events (
     protected_lp_fraction REAL,
     noise_transfer INTEGER NOT NULL DEFAULT 0,
     sender_wallet TEXT,
+    timestamp_anomaly INTEGER NOT NULL DEFAULT 0,
     recorded_at REAL NOT NULL,
     UNIQUE(pool, signature)
 );
@@ -124,6 +127,7 @@ CREATE TABLE IF NOT EXISTS phase2_telemetry (
     replay_ok INTEGER NOT NULL DEFAULT 1,
     gap_state TEXT,
     recovered_events INTEGER NOT NULL DEFAULT 0,
+    coverage TEXT,
     session_label TEXT
 );
 
@@ -144,6 +148,7 @@ CREATE TABLE IF NOT EXISTS phase2_landmarks (
     post_landmark_drain INTEGER NOT NULL DEFAULT 0,
     t_drain_sec REAL,
     staged INTEGER NOT NULL DEFAULT 0,
+    affected_sleep INTEGER NOT NULL DEFAULT 0,
     UNIQUE(pool, landmark_min)
 );
 CREATE INDEX IF NOT EXISTS idx_p2_landmarks_pool ON phase2_landmarks(pool, landmark_min);
@@ -161,9 +166,12 @@ CREATE TABLE IF NOT EXISTS phase2_sessions (
     reconnect_count INTEGER NOT NULL DEFAULT 0,
     transient_gap_count INTEGER NOT NULL DEFAULT 0,
     permanent_degraded_count INTEGER NOT NULL DEFAULT 0,
+    sleep_gap_count INTEGER NOT NULL DEFAULT 0,
     rpc_requests INTEGER NOT NULL DEFAULT 0,
     rpc_retries INTEGER NOT NULL DEFAULT 0,
-    rpc_errors INTEGER NOT NULL DEFAULT 0
+    rpc_errors INTEGER NOT NULL DEFAULT 0,
+    coverage_seconds REAL,
+    wall_seconds REAL
 );
 """
 
@@ -178,6 +186,8 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("t_drain_sec", "REAL"),
         ("staged_drain", "INTEGER NOT NULL DEFAULT 0"),
         ("gap_affected", "INTEGER NOT NULL DEFAULT 0"),
+        ("coverage", "TEXT NOT NULL DEFAULT 'FULL'"),
+        ("watch_expired", "INTEGER NOT NULL DEFAULT 0"),
         ("session_label", "TEXT"),
     ],
     "phase2_lp_events": [
@@ -186,6 +196,7 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("protected_lp_fraction", "REAL"),
         ("noise_transfer", "INTEGER NOT NULL DEFAULT 0"),
         ("sender_wallet", "TEXT"),
+        ("timestamp_anomaly", "INTEGER NOT NULL DEFAULT 0"),
     ],
     "phase2_telemetry": [
         ("gap_start", "REAL"),
@@ -194,16 +205,23 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("replay_ok", "INTEGER NOT NULL DEFAULT 1"),
         ("gap_state", "TEXT"),
         ("recovered_events", "INTEGER NOT NULL DEFAULT 0"),
+        ("coverage", "TEXT"),
         ("session_label", "TEXT"),
+    ],
+    "phase2_landmarks": [
+        ("affected_sleep", "INTEGER NOT NULL DEFAULT 0"),
     ],
     "phase2_sessions": [
         ("config_warning", "TEXT"),
         ("reconnect_count", "INTEGER NOT NULL DEFAULT 0"),
         ("transient_gap_count", "INTEGER NOT NULL DEFAULT 0"),
         ("permanent_degraded_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("sleep_gap_count", "INTEGER NOT NULL DEFAULT 0"),
         ("rpc_requests", "INTEGER NOT NULL DEFAULT 0"),
         ("rpc_retries", "INTEGER NOT NULL DEFAULT 0"),
         ("rpc_errors", "INTEGER NOT NULL DEFAULT 0"),
+        ("coverage_seconds", "REAL"),
+        ("wall_seconds", "REAL"),
     ],
 }
 
@@ -299,6 +317,16 @@ class Phase2StateDB:
     ) -> None:
         """Finalize a Phase 2 session row with end time, exit reason, and telemetry counters."""
         tel = telemetry or {}
+        row = self._conn.execute(
+            "SELECT started_at FROM phase2_sessions WHERE session_label = ?",
+            (session_label,),
+        ).fetchone()
+        wall_sec = tel.get("wall_seconds")
+        if wall_sec is None and row is not None and row["started_at"] is not None:
+            wall_sec = round(max(0.0, float(ended_at) - float(row["started_at"])), 3)
+        cov_sec = tel.get("coverage_seconds")
+        if cov_sec is None and wall_sec is not None:
+            cov_sec = round(max(0.0, float(wall_sec)), 3)
         self._conn.execute(
             """
             UPDATE phase2_sessions
@@ -307,9 +335,12 @@ class Phase2StateDB:
                 reconnect_count = ?,
                 transient_gap_count = ?,
                 permanent_degraded_count = ?,
+                sleep_gap_count = ?,
                 rpc_requests = ?,
                 rpc_retries = ?,
-                rpc_errors = ?
+                rpc_errors = ?,
+                coverage_seconds = ?,
+                wall_seconds = ?
             WHERE session_label = ?
             """,
             (
@@ -318,9 +349,12 @@ class Phase2StateDB:
                 int(tel.get("reconnect_count", 0)),
                 int(tel.get("transient_gap_count", 0)),
                 int(tel.get("permanent_degraded_count", 0)),
+                int(tel.get("sleep_gap_count", 0)),
                 int(tel.get("rpc_requests", 0)),
                 int(tel.get("rpc_retries", 0)),
                 int(tel.get("rpc_errors", 0)),
+                float(cov_sec) if cov_sec is not None else None,
+                float(wall_sec) if wall_sec is not None else None,
                 session_label,
             ),
         )
@@ -362,6 +396,8 @@ class Phase2StateDB:
             "degraded": 0,
             "degraded_reason": None,
             "gap_affected": 0,
+            "coverage": "FULL",
+            "watch_expired": 0,
             "candidate_emitted": 0,
             "last_lp_sig": None,
             "last_lp_slot": None,
@@ -387,7 +423,7 @@ class Phase2StateDB:
                 late_protection_flag, t_protect_sec_late,
                 bundle_status, holder_status, holder_confirmed, holder_provisional,
                 drain_detected, t_drain_sec, staged_drain,
-                degraded, degraded_reason, gap_affected, candidate_emitted,
+                degraded, degraded_reason, gap_affected, coverage, watch_expired, candidate_emitted,
                 last_lp_sig, last_lp_slot, last_pool_sig, last_pool_slot,
                 session_label, created_at, updated_at
             ) VALUES (
@@ -400,7 +436,7 @@ class Phase2StateDB:
                 :late_protection_flag, :t_protect_sec_late,
                 :bundle_status, :holder_status, :holder_confirmed, :holder_provisional,
                 :drain_detected, :t_drain_sec, :staged_drain,
-                :degraded, :degraded_reason, :gap_affected, :candidate_emitted,
+                :degraded, :degraded_reason, :gap_affected, :coverage, :watch_expired, :candidate_emitted,
                 :last_lp_sig, :last_lp_slot, :last_pool_sig, :last_pool_slot,
                 :session_label, :created_at, :updated_at
             )
@@ -431,6 +467,11 @@ class Phase2StateDB:
                 degraded = excluded.degraded,
                 degraded_reason = excluded.degraded_reason,
                 gap_affected = MAX(phase2_pools.gap_affected, excluded.gap_affected),
+                coverage = CASE
+                    WHEN phase2_pools.coverage = 'PARTIAL' OR excluded.coverage = 'PARTIAL' THEN 'PARTIAL'
+                    ELSE excluded.coverage
+                END,
+                watch_expired = MAX(phase2_pools.watch_expired, excluded.watch_expired),
                 candidate_emitted = excluded.candidate_emitted,
                 last_lp_sig = COALESCE(excluded.last_lp_sig, phase2_pools.last_lp_sig),
                 last_lp_slot = COALESCE(excluded.last_lp_slot, phase2_pools.last_lp_slot),
@@ -471,8 +512,9 @@ class Phase2StateDB:
                 pool, signature, slot, block_time, event_type, instruction_name,
                 lp_status, burn_amount, transfer_to, is_locker_collect_fees,
                 t_from_init_sec, staged_classification, is_staged_drain,
-                protected_lp_fraction, noise_transfer, sender_wallet, recorded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                protected_lp_fraction, noise_transfer, sender_wallet,
+                timestamp_anomaly, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event["pool"],
@@ -495,6 +537,7 @@ class Phase2StateDB:
                 ),
                 1 if event.get("noise_transfer") else 0,
                 event.get("sender_wallet"),
+                1 if event.get("timestamp_anomaly") else 0,
                 float(event.get("recorded_at", time.time())),
             ),
         )
@@ -592,6 +635,7 @@ class Phase2StateDB:
         replay_ok: bool = True,
         gap_state: str | None = None,
         recovered_events: int = 0,
+        coverage: str | None = None,
         session_label: str | None = None,
     ) -> None:
         self._conn.execute(
@@ -600,8 +644,8 @@ class Phase2StateDB:
                 recorded_at, reconnect_count, total_downtime_seconds,
                 unobserved_gaps_count, estimated_missed_events, degraded,
                 gap_start, gap_end, gap_seconds, replay_ok, gap_state,
-                recovered_events, session_label
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                recovered_events, coverage, session_label
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 float(recorded_at if recorded_at is not None else time.time()),
@@ -616,6 +660,7 @@ class Phase2StateDB:
                 1 if replay_ok else 0,
                 gap_state,
                 int(recovered_events),
+                coverage,
                 session_label,
             ),
         )
@@ -638,6 +683,7 @@ class Phase2StateDB:
         bundle_status: str,
         t_drain_sec: float | None = None,
         staged: bool = False,
+        affected_sleep: bool = False,
     ) -> bool:
         """Persist a landmark snapshot (t = 3, 15, 30, 60 min) idempotently by (pool, landmark_min)."""
         cur = self._conn.execute(
@@ -646,8 +692,8 @@ class Phase2StateDB:
                 pool, landmark_min, captured_at, elapsed_sec,
                 alive, lp_protected_at_t, lp_protection_type, lp_status,
                 r_over_r0, holder_status, holder_confirmed, bundle_status,
-                post_landmark_drain, t_drain_sec, staged
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                post_landmark_drain, t_drain_sec, staged, affected_sleep
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 pool,
@@ -665,6 +711,7 @@ class Phase2StateDB:
                 0,
                 float(t_drain_sec) if t_drain_sec is not None else None,
                 1 if staged else 0,
+                1 if affected_sleep else 0,
             ),
         )
         self._conn.commit()

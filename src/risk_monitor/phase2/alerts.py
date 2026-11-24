@@ -24,6 +24,7 @@ ALLOWED_ALERT_TYPES = frozenset({
     "INFO_LATE_LP_PROTECTED",
     "INFO_MOMENTUM_5M",
     "INFO_MONITOR_GAP_RECOVERED",
+    "INFO_MONITOR_SLEEP_GAP",
     "WARN_CREATOR_DRAIN",
     "WARN_BUNDLE_BUY",
     "WARN_HOLDER_CONCENTRATION",
@@ -36,11 +37,79 @@ ALERT_SEVERITY = {
     "INFO_LATE_LP_PROTECTED": "INFO",
     "INFO_MOMENTUM_5M": "INFO",
     "INFO_MONITOR_GAP_RECOVERED": "INFO",
+    "INFO_MONITOR_SLEEP_GAP": "INFO",
     "WARN_CREATOR_DRAIN": "WARN",
     "WARN_BUNDLE_BUY": "WARN",
     "WARN_HOLDER_CONCENTRATION": "WARN",
     "WARN_MONITOR_DEGRADED": "WARN",
 }
+
+
+class SafeConsoleWriter:
+    """Resilient console output wrapper for Phase 2 monitor.
+
+    Catches console I/O errors (`OSError`, `BrokenPipeError`, `ValueError`, `UnicodeEncodeError`)
+    so a closed stdout/pipe NEVER crashes a monitoring session. Writes error diagnostics to
+    a dedicated log file and/or `alerts_jsonl_path` without masking RPC/WebSocket exceptions.
+    """
+
+    CONSOLE_ERRORS = (OSError, BrokenPipeError, ValueError, UnicodeEncodeError)
+
+    def __init__(
+        self,
+        write_fn: Callable[[str], None] = print,
+        *,
+        alerts_jsonl_path: str | Path | None = None,
+        diagnostic_log_path: str | Path | None = None,
+        now_fn: Callable[[], float] = time.time,
+    ):
+        self._write_fn = write_fn
+        self.alerts_jsonl_path = Path(alerts_jsonl_path) if alerts_jsonl_path is not None else None
+        self.diagnostic_log_path = Path(diagnostic_log_path) if diagnostic_log_path is not None else None
+        self._now = now_fn
+        self.error_count = 0
+        self.last_error: str | None = None
+
+    def _record_diagnostic(self, exc: BaseException) -> None:
+        err_name = type(exc).__name__
+        err_msg = sanitize_text(str(exc))
+        now_ts = float(self._now())
+        if self.diagnostic_log_path is not None:
+            try:
+                self.diagnostic_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.diagnostic_log_path.open("a", encoding="utf-8") as f:
+                    f.write(f"[{now_ts:.3f}] CONSOLE_WRITE_ERROR {err_name}: {err_msg}\n")
+            except OSError:
+                pass
+        if self.alerts_jsonl_path is not None:
+            try:
+                self.alerts_jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+                diag_record = {
+                    "event_type": "CONSOLE_WRITE_ERROR",
+                    "severity": "DIAGNOSTIC",
+                    "emitted_at": now_ts,
+                    "error_type": err_name,
+                    "error_message": err_msg,
+                    "console_error_count": self.error_count,
+                    "read_only": True,
+                }
+                with self.alerts_jsonl_path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(diag_record, sort_keys=True) + "\n")
+            except OSError:
+                pass
+
+    def write(self, message: str) -> bool:
+        try:
+            self._write_fn(message)
+            return True
+        except self.CONSOLE_ERRORS as exc:
+            self.error_count += 1
+            self.last_error = f"{type(exc).__name__}:{sanitize_text(str(exc))}"
+            self._record_diagnostic(exc)
+            return False
+
+    def __call__(self, message: str) -> bool:
+        return self.write(message)
 
 
 class AlertDispatcher:
@@ -53,7 +122,8 @@ class AlertDispatcher:
         alerts_cfg: AlertsConfig | None = None,
         state_db: Phase2StateDB | None = None,
         http_client: Any = None,
-        console_fn: Callable[[str], None] = print,
+        console_fn: Callable[[str], Any] = print,
+        diagnostic_log_path: str | Path | None = None,
         now_fn: Callable[[], float] = time.time,
     ):
         self.alerts_jsonl_path = Path(alerts_jsonl_path)
@@ -61,8 +131,16 @@ class AlertDispatcher:
         self.cfg = alerts_cfg or AlertsConfig()
         self.state_db = state_db
         self._http = http_client
-        self._console_fn = console_fn
         self._now = now_fn
+        if isinstance(console_fn, SafeConsoleWriter):
+            self._console_fn: SafeConsoleWriter = console_fn
+        else:
+            self._console_fn = SafeConsoleWriter(
+                write_fn=console_fn,
+                alerts_jsonl_path=self.alerts_jsonl_path,
+                diagnostic_log_path=diagnostic_log_path,
+                now_fn=now_fn,
+            )
         self.emitted_alerts: list[dict[str, Any]] = []
         self.telegram_sent_count = 0
         self.telegram_error_count = 0
