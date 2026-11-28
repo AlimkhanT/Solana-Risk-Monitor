@@ -1,0 +1,329 @@
+{
+  "schema_version": "hypothesis_v3.0_closure",
+  "closure_date": "2026-11-29",
+  "status": "CLOSED_PRE_FORWARD",
+  "evaluation_type": "RETROSPECTIVE_EXPLORATORY",
+  "is_official_v3_verdict": false,
+  "decision": "no forward launch",
+  "reason": "exploratory criterion met (n >= 30, mean PnL < 0)",
+  "source_commit": "a82a32b1cb304ce7ea1abd2492b4557866bbfce3",
+  "config_path": "data/hypothesis_v3_config.json",
+  "config_sha256": "465494d8cec65aed5d5bcc6fb3b1be86e7c86c0a4c8f042c2b57feec0faaf834",
+  "prior_preregistrations_preserved": {
+    "v1_commit": "cde905315d6d75b51a5dee3a302ba074f0107948",
+    "v1_verdict": "INSUFFICIENT_DATA",
+    "v2_base_commit": "542c288c81ebc8dc462c18542cfe2011b8f9e845",
+    "v2_1_amendments_commit": "0b2147cb45b7c293547b9bf81bc36f70ba63905e",
+    "v2_1_closure_commit": "879fb4f06cec81ef89085b763d576a13f4b86241",
+    "v3_preregistration_commit": "a82a32b1cb304ce7ea1abd2492b4557866bbfce3"
+  },
+  "dataset": {
+    "split": "DEV",
+    "cohorts": [
+      "K5",
+      "K6",
+      "K7",
+      "K8",
+      "K9",
+      "K10",
+      "K11",
+      "K12",
+      "K13",
+      "K14",
+      "K15",
+      "K16"
+    ],
+    "obs_id_range": [
+      123,
+      601
+    ],
+    "k17_hold_read": false,
+    "sqlite_uri_mode": "ro"
+  },
+  "rules_applied": {
+    "entry_variant": "PRIMARY H3_C1 (SURVIVAL_10M_CONSOLIDATION: t_dec = t0 + 600s, min >= 0.95*R0, 1.05*R0 < R(t_10m) <= 2.50*R0, trade_fee_rate == 2500, first_time_creator)",
+    "exit_rule": "TP40_SL15_TIME25M",
+    "timestamp_mode": "archive_bracketed",
+    "closed_trade_sort_order": [
+      "t_exit ASC",
+      "obs_id ASC"
+    ],
+    "single_shot_pnl_no_tuning": true
+  },
+  "entry_funnel": {
+    "s0_initial_dev_rows": 479,
+    "s1_init_and_pool": {
+      "after": 395,
+      "dropped": 84,
+      "reasons": {
+        "FAILED_START": 84
+      }
+    },
+    "s2_r0_and_spl_token": {
+      "after": 311,
+      "dropped": 84,
+      "reasons": {
+        "R0_LT_0_10_SOL": 58,
+        "TOKEN_2022_EXCLUDED": 25,
+        "R0_GT_100_SOL_OR_NULL": 1
+      }
+    },
+    "s3_trade_fee_2500": {
+      "after": 308,
+      "dropped": 3,
+      "reasons": {
+        "TRADE_FEE_NE_2500(40000)": 3
+      }
+    },
+    "s4_first_time_creator": {
+      "after": 220,
+      "dropped": 88,
+      "reasons": {
+        "REPEAT_CREATOR_BEFORE_T_DEC": 88
+      }
+    },
+    "s5_required_fields": {
+      "after": 220,
+      "dropped": 0,
+      "reasons": {}
+    },
+    "s6_signal_10m": {
+      "after": 56,
+      "dropped": 164,
+      "reasons": {
+        "R10M_LE_1_05_R0": 97,
+        "PATH_FLOOR_LT_0_95_R0": 56,
+        "R10M_GT_2_50_R0": 9,
+        "NO_SIGNAL_SNAPSHOT_AT_10M": 2
+      }
+    },
+    "s7_entry_snapshot": {
+      "after": 56,
+      "dropped": 0,
+      "reasons": {}
+    },
+    "s8_unique_pool_cap": {
+      "after": 56,
+      "dropped": 0,
+      "reasons": {}
+    },
+    "s9_portfolio_capital_limit": {
+      "after": 56,
+      "dropped": 0,
+      "peak_concurrent_open_capital_sol": 0.2,
+      "peak_concurrent_positions": 2,
+      "reasons": {}
+    }
+  },
+  "summary_metrics": {
+    "n": 56,
+    "initial_virtual_capital_sol": 2.0,
+    "final_virtual_equity_sol": 1.896513,
+    "total_gross_pnl_sol": 0.056142,
+    "total_costs_sol": 0.159628,
+    "total_net_pnl_sol": -0.103487,
+    "mean_net_pnl_sol": -0.001848,
+    "median_net_pnl_sol": -0.005126,
+    "wins_count": 5,
+    "win_rate": 0.0893,
+    "win_rate_pct": 8.93,
+    "max_dd_sol": 0.294701,
+    "max_dd_pct": 14.74,
+    "max_dd_at_close_seq": 52,
+    "max_dd_at_obs_id": 544,
+    "stop_loss_trigger_count": 50,
+    "stop_loss_trigger_share_pct": 89.29
+  },
+  "outcomes_distribution": {
+    "win": 5,
+    "loss": 50,
+    "timeout": 1,
+    "timeout_split": {
+      "net_pnl_gt_0": 0,
+      "net_pnl_le_0": 1
+    },
+    "EXIT_DATA_MISSING": 0,
+    "EXIT_UNEXECUTABLE": 0
+  },
+  "trigger_x_status": {
+    "STOP_LOSS__EXECUTED": 50,
+    "TAKE_PROFIT__EXECUTED": 5,
+    "TIMEOUT__EXECUTED": 1,
+    "ANY__EXIT_DATA_MISSING": 0,
+    "ANY__EXIT_UNEXECUTABLE": 0
+  },
+  "stopping_criteria_comparison": {
+    "exploratory_closure_criterion": {
+      "rule": "n >= 30 and mean_net_pnl_sol < 0",
+      "min_n": 30,
+      "actual_n": 56,
+      "actual_mean_net_pnl_sol": -0.001848,
+      "criterion_met": true
+    },
+    "v3_early_fail_drawdown": {
+      "limit_sol": 0.4,
+      "limit_pct": 20.0,
+      "breached": false,
+      "max_dd_sol": 0.294701,
+      "max_dd_pct": 14.74
+    },
+    "v3_checkpoint_50": {
+      "k": 50,
+      "obs_id": 534,
+      "mean_net_pnl_sol_at_50": -0.002515,
+      "breached_mean_lt_0": true,
+      "max_dd_sol_up_to_50": 0.260032,
+      "equity_sol_at_50": 1.874248
+    }
+  },
+  "cohort_breakdown": [
+    {
+      "cohort": "K5",
+      "obs_id_range": [123, 172],
+      "n": 12,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.205483,
+      "mean_net_pnl_sol": -0.017124,
+      "outcomes": {
+        "loss": 12
+      }
+    },
+    {
+      "cohort": "K6",
+      "obs_id_range": [173, 214],
+      "n": 5,
+      "wins": 1,
+      "win_rate_pct": 20.0,
+      "sum_net_pnl_sol": 0.237264,
+      "mean_net_pnl_sol": 0.047453,
+      "outcomes": {
+        "win": 1,
+        "loss": 4
+      }
+    },
+    {
+      "cohort": "K7",
+      "obs_id_range": [215, 249],
+      "n": 4,
+      "wins": 1,
+      "win_rate_pct": 25.0,
+      "sum_net_pnl_sol": 0.1025,
+      "mean_net_pnl_sol": 0.025625,
+      "outcomes": {
+        "win": 1,
+        "loss": 3
+      }
+    },
+    {
+      "cohort": "K8",
+      "obs_id_range": [250, 298],
+      "n": 12,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.157535,
+      "mean_net_pnl_sol": -0.013128,
+      "outcomes": {
+        "loss": 11,
+        "timeout": 1
+      }
+    },
+    {
+      "cohort": "K9",
+      "obs_id_range": [299, 323],
+      "n": 2,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.041935,
+      "mean_net_pnl_sol": -0.020968,
+      "outcomes": {
+        "loss": 2
+      }
+    },
+    {
+      "cohort": "K10",
+      "obs_id_range": [324, 369],
+      "n": 1,
+      "wins": 1,
+      "win_rate_pct": 100.0,
+      "sum_net_pnl_sol": 0.08502,
+      "mean_net_pnl_sol": 0.08502,
+      "outcomes": {
+        "win": 1
+      }
+    },
+    {
+      "cohort": "K11",
+      "obs_id_range": [370, 405],
+      "n": 1,
+      "wins": 1,
+      "win_rate_pct": 100.0,
+      "sum_net_pnl_sol": 0.016439,
+      "mean_net_pnl_sol": 0.016439,
+      "outcomes": {
+        "win": 1
+      }
+    },
+    {
+      "cohort": "K12",
+      "obs_id_range": [406, 450],
+      "n": 4,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.019786,
+      "mean_net_pnl_sol": -0.004946,
+      "outcomes": {
+        "loss": 4
+      }
+    },
+    {
+      "cohort": "K13",
+      "obs_id_range": [451, 495],
+      "n": 4,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.080145,
+      "mean_net_pnl_sol": -0.020036,
+      "outcomes": {
+        "loss": 4
+      }
+    },
+    {
+      "cohort": "K14",
+      "obs_id_range": [496, 542],
+      "n": 5,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.062091,
+      "mean_net_pnl_sol": -0.012418,
+      "outcomes": {
+        "loss": 5
+      }
+    },
+    {
+      "cohort": "K15",
+      "obs_id_range": [543, 560],
+      "n": 2,
+      "wins": 0,
+      "win_rate_pct": 0.0,
+      "sum_net_pnl_sol": -0.034669,
+      "mean_net_pnl_sol": -0.017334,
+      "outcomes": {
+        "loss": 2
+      }
+    },
+    {
+      "cohort": "K16",
+      "obs_id_range": [561, 601],
+      "n": 4,
+      "wins": 1,
+      "win_rate_pct": 25.0,
+      "sum_net_pnl_sol": 0.056935,
+      "mean_net_pnl_sol": 0.014234,
+      "outcomes": {
+        "win": 1,
+        "loss": 3
+      }
+    }
+  ]
+}
