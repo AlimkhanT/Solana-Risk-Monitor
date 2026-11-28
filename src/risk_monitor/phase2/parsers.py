@@ -6,6 +6,11 @@ import base64
 from dataclasses import dataclass
 from typing import Any
 
+from ..cpmm_math import (
+    AMM_CONFIG_REGISTRY,
+    compute_effective_reserves,
+    parse_amm_config_bytes,
+)
 from ..lp_tracker import derive_associated_token_address, parse_lp_transaction
 from ..mint import (
     SPL_TOKEN_2022_PROGRAM_ID,
@@ -15,6 +20,7 @@ from ..mint import (
 from ..pool import (
     RAYDIUM_CPMM_PROGRAM_ID,
     WSOL_MINT,
+    parse_pool_state,
     parse_vault_account,
 )
 from ..tx_parser import (
@@ -25,6 +31,14 @@ from ..tx_parser import (
     parse_drain_transaction,
 )
 from .config import LpProtectionConfig
+
+
+def _program_label(program_id: str | None) -> str | None:
+    if program_id == SPL_TOKEN_PROGRAM_ID:
+        return "Token"
+    if program_id == SPL_TOKEN_2022_PROGRAM_ID:
+        return "Token-2022"
+    return None
 
 
 @dataclass(frozen=True)
@@ -43,6 +57,7 @@ class InitializedPool:
     initial_target_raw: int
     initial_lp_supply: int | None
     wsol_is_token_0: bool
+    amm_config: str | None = None
 
 
 def _extract_account_keys(res: dict[str, Any]) -> list[str]:
@@ -109,9 +124,10 @@ def parse_initialize_tx_full(tx_data: dict[str, Any] | None) -> InitializedPool 
             return account_keys[idx] if isinstance(idx, int) and idx < len(account_keys) else str(idx)
 
         # Raydium CPMM Initialize verified account layout:
-        # 0: creator, 3: pool_state, 4: token_0_mint, 5: token_1_mint,
+        # 0: creator, 1: amm_config, 3: pool_state, 4: token_0_mint, 5: token_1_mint,
         # 6: lp_mint, 9: creator_lp_token, 10: token_0_vault, 11: token_1_vault
         pool_creator = _acc(0)
+        amm_config = _acc(1) or None
         pool = _acc(3)
         t0_mint = _acc(4)
         t1_mint = _acc(5)
@@ -182,6 +198,7 @@ def parse_initialize_tx_full(tx_data: dict[str, Any] | None) -> InitializedPool 
             initial_target_raw=initial_target_raw,
             initial_lp_supply=init_lp_supply,
             wsol_is_token_0=wsol_is_token_0,
+            amm_config=amm_config,
         )
 
     return None
@@ -213,20 +230,35 @@ def parse_initial_accounts_snapshot(
     creator_lp_ata: str,
     wsol_vault: str,
     target_vault: str,
+    pool: str | None = None,
+    amm_config: str | None = None,
     context_slot: int | None = None,
 ) -> dict[str, Any]:
-    """Decode the 1-shot getMultipleAccounts([target_mint, lp_mint, creator_lp_ata, wsol_vault, target_vault])."""
+    """Decode the 1-shot getMultipleAccounts batch at t=0 (mint, vaults, PoolState, AmmConfig)."""
     out: dict[str, Any] = {
         "mint_authority": None,
         "freeze_authority": None,
         "permanent_delegate": None,
         "transfer_fee_bps": None,
+        "transfer_fee_max": None,
+        "target_mint_program": None,
         "mint_supply_raw": None,
         "mint_decimals": None,
         "lp_supply_raw": None,
         "creator_lp_balance": None,
         "wsol_vault_balance": None,
         "target_vault_balance": None,
+        "amm_config": amm_config,
+        "trade_fee_rate": None,
+        "protocol_fee_rate": None,
+        "fund_fee_rate": None,
+        "creator_fee_rate": None,
+        "enable_creator_fee": None,
+        "pool_state_present": False,
+        "non_lp_fees_wsol": 0,
+        "non_lp_fees_target": 0,
+        "initial_effective_wsol_raw": None,
+        "initial_effective_target_raw": None,
         "atomic_lp_change_detected": False,
         "context_slot": context_slot,
     }
@@ -239,6 +271,12 @@ def parse_initial_accounts_snapshot(
             out["freeze_authority"] = m_info.freeze_authority
             out["permanent_delegate"] = m_info.permanent_delegate
             out["transfer_fee_bps"] = m_info.transfer_fee_bps
+            out["transfer_fee_max"] = (
+                m_info.transfer_fee_config.newer_maximum_fee
+                if m_info.transfer_fee_config is not None
+                else None
+            )
+            out["target_mint_program"] = _program_label(t_owner)
             out["mint_supply_raw"] = m_info.supply
             out["mint_decimals"] = m_info.decimals
 
@@ -258,6 +296,49 @@ def parse_initial_accounts_snapshot(
             v_info = parse_vault_account(v_bytes, v_owner, vault_address=addr)
             if v_info.status == "OK":
                 out[key] = v_info.amount
+
+    # Decode Raydium CPMM PoolState if included in the 1-shot getMultipleAccounts batch
+    resolved_amm_config = amm_config
+    if pool:
+        p_bytes, p_owner = _decode_account_bytes(accounts_map.get(pool))
+        if p_bytes and p_owner:
+            p_info = parse_pool_state(p_bytes, p_owner, pool_address=pool)
+            if p_info.status == "OK":
+                out["pool_state_present"] = True
+                resolved_amm_config = p_info.amm_config or resolved_amm_config
+                out["amm_config"] = resolved_amm_config
+                out["enable_creator_fee"] = p_info.enable_creator_fee
+                out["non_lp_fees_wsol"] = int(p_info.non_lp_fees_wsol)
+                out["non_lp_fees_target"] = int(p_info.non_lp_fees_target)
+                if out["mint_decimals"] is None:
+                    out["mint_decimals"] = p_info.target_decimals
+                if out["target_mint_program"] is None:
+                    out["target_mint_program"] = _program_label(p_info.target_program)
+                if out["lp_supply_raw"] is None and p_info.lp_supply > 0:
+                    out["lp_supply_raw"] = p_info.lp_supply
+
+    # Decode AmmConfig account bytes if present, else consult verified AMM_CONFIG_REGISTRY
+    cfg_params = None
+    if resolved_amm_config:
+        cfg_bytes, cfg_owner = _decode_account_bytes(accounts_map.get(resolved_amm_config))
+        if cfg_bytes and cfg_owner == RAYDIUM_CPMM_PROGRAM_ID:
+            cfg_params = parse_amm_config_bytes(cfg_bytes)
+        if cfg_params is None and resolved_amm_config in AMM_CONFIG_REGISTRY:
+            cfg_params = AMM_CONFIG_REGISTRY[resolved_amm_config]
+    if cfg_params is not None:
+        out["trade_fee_rate"] = int(cfg_params.trade_fee_rate)
+        out["protocol_fee_rate"] = int(cfg_params.protocol_fee_rate)
+        out["fund_fee_rate"] = int(cfg_params.fund_fee_rate)
+        out["creator_fee_rate"] = int(cfg_params.creator_fee_rate)
+
+    if out["wsol_vault_balance"] is not None:
+        out["initial_effective_wsol_raw"] = compute_effective_reserves(
+            int(out["wsol_vault_balance"]), int(out["non_lp_fees_wsol"])
+        )
+    if out["target_vault_balance"] is not None:
+        out["initial_effective_target_raw"] = compute_effective_reserves(
+            int(out["target_vault_balance"]), int(out["non_lp_fees_target"])
+        )
 
     # Flag if creator already holds 0 LP right after Initialize (atomic slot-0 Burn/Lock/Withdraw!)
     if out["creator_lp_balance"] is not None and out["creator_lp_balance"] == 0:

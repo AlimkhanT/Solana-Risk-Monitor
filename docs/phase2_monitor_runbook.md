@@ -134,3 +134,37 @@ curl -s https://mainnet.block-engine.jito.wtf/api/v1/getTipAccounts \
   -X POST -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"getTipAccounts","params":[]}'
 ```
+
+---
+
+## 8. Хранение входов для реконструкции цены, числовых фильтров и утилита `phase2_price_audit.py`
+
+> **ВАЖНОЕ ОГРАНИЧЕНИЕ ПО ИСТОРИЧЕСКИМ СЕССИЯМ**:  
+> Реконструированные цены (`price_wsol_per_token`, `price_over_p0`), эффективные резервы обоих волтов и полные числовые серии фильтров доступны **ТОЛЬКО для будущих пулов, собранных после данного коммита**. Исторические сессии (`(unlabeled)`, `s03`, `s04` — `166` пулов) не содержат пост-`t=0` балансов `target_vault`, `mint_decimals` и ставок комиссий; при миграции `Phase2StateDB.migrate()` старые строки остаются обратно совместимыми со значениями `NULL` в новых колонках. Пороги в [`config/phase2_monitor.yaml`](../config/phase2_monitor.yaml) и логика кандидатов/алертов не изменялись.
+
+### 8.1 Схема сохраняемых полей (обратно совместимая миграция)
+
+1. **`phase2_pools` (`Initialize`, `t = 0`, 0 лишних RPC-вызовов — 1 батч `getMultipleAccounts` из до 7 адресов + слот-0 бандл-метрики)**:
+   - Входы токена и комиссий: `initial_target_raw`, `amm_config`, `mint_decimals`, `target_mint_program` (`"Token"` или `"Token-2022"`), `transfer_fee_bps`, `transfer_fee_max`, `trade_fee_rate`, `protocol_fee_rate`, `fund_fee_rate`, `creator_fee_rate`, `enable_creator_fee`.
+   - Начальные эффективные резервы (после вычета накопленных `protocol_fee + fund_fee + creator_fee` через `compute_effective_reserves`): `initial_effective_wsol_raw`, `initial_effective_target_raw`.
+   - Непрерывные числовые метрики слота 0 (записываются всегда — и для `CLEAN`, и для `WARN_BUNDLE_BUY`): `slot0_buy_tx_count`, `slot0_wsol_inflow_ratio`, `slot0_target_absorbed_share`, `jito_tip_tx_count`.
+2. **`phase2_reserve_events` (парные обновления `wsol_vault` + `target_vault` + `PoolState` по WebSocket)**:
+   - Монитор подписывается через `accountSubscribe` одновременно на `wsol_vault`, `target_vault` и `pool` (`PoolState` для актуальных `non_lp_fees_wsol` / `non_lp_fees_target`).
+   - Дополнительные колонки: `target_reserve_raw`, `effective_wsol_raw`, `effective_target_raw`, `wsol_slot`, `target_slot`, `stale_pair`, `price_ok`, `price_wsol_per_token`.
+   - Служебный параметр синхронизации волтов (хранение, **не** торговый порог): `max_vault_slot_lag = 2` слота (`WebSocketConfig.max_vault_slot_lag`). Если `|wsol_slot - target_slot| > 2` (или один из слотов неизвестен), выставляется `stale_pair = 1`, `price_ok = 0`, `price_wsol_per_token = NULL`.
+3. **`phase2_landmarks` (`t = 3, 15, 30, 60 мин`)**:
+   - Добавлены `wsol_reserve_raw`, `target_reserve_raw`, `effective_wsol_raw`, `effective_target_raw`, `wsol_slot`, `target_slot`, `stale_pair`, `price_ok`, `price_wsol_per_token`, `price_over_p0` ($P(t)/P_0$). Если второй волт того же слота приходит следующим WebSocket-кадром, снимок того же слота дозаполняется через `update_landmark_price_same_slot`.
+4. **Новая таблица `phase2_holder_checks` (каждая проверка концентрации холдеров)**:
+   - На каждом замере (включая `provisional = 1` на `t = 0` и плановые recheck `180 с / 300 с` с `provisional = 0`, как при `OK`, так и при `WARN_HOLDER_CONCENTRATION`) сохраняются `pool`, `measured_at`, `provisional`, `top1_share`, `top5_share`, `top10_share`, `vault_share`, `non_vault_accounts_count`, `holder_status`, `degraded`.
+
+### 8.2 Read-only аудит цен и инварианта `x * y = k` (`scripts/phase2_price_audit.py`)
+
+Утилита открывает `data/phase2_state.sqlite3` строго в режиме `?mode=ro` (с защитой от открытия `data/monitor.sqlite3`), проверяет реконструкцию спотовой цены
+$$\text{price} = \frac{\text{effective\_wsol} / 10^9}{\text{effective\_target} / 10^{\text{mint\_decimals}}}$$
+и сравнивает $k = x \cdot y$ до и после каждого перехода без `Deposit`/`Withdraw` (с учётом доли LP-комиссии Raydium CPMM), а также выводит по сессиям и по пулам долю `price_ok`, `stale_pair`, нулевых резервов и скачков `>100x` за минуту:
+
+```bash
+./.venv/bin/python scripts/phase2_price_audit.py \
+  --state-db data/phase2_state.sqlite3
+```
+

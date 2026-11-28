@@ -180,8 +180,30 @@ flowchart TD
 
 При среднем потоке `~2.5–3.5` новых wSOL CPMM пулов в час (`~60–85` пулов/сутки, по данным `K12–K17`):
 - `getTransaction(init_sig)`: `1` вызов / пул
-- `getMultipleAccounts([target_mint, lp_mint, creator_lp_ata, wsol_vault, target_vault])`: `1` батч-вызов / пул
+- `getMultipleAccounts([target_mint, lp_mint, creator_lp_ata, wsol_vault, target_vault, pool, amm_config])`: `1` батч-вызов / пул (`0` дополнительных RPC-запросов на `t = 0`)
 - `getSignaturesForAddress(pool, limit=25)` + до `3–5` `getTransaction` для слота 0: `~2–6` вызовов / пул
 - `getTokenLargestAccounts(target_mint)` (`t=0`, `t=3m`, `t=5m`): `3` вызова / пул
-- WebSocket `logsSubscribe` / `accountSubscribe` (`lp_mint`, `creator_lp_ata`, `wsol_vault`, отписка после 60m или `Withdraw`): `~0` HTTP-вызовов в спокойном состоянии.
+- WebSocket `logsSubscribe` / `accountSubscribe` (`lp_mint`, `creator_lp_ata`, `wsol_vault`, `target_vault`, `pool`, отписка после окончания окна наблюдения или `Withdraw`): `~0` HTTP-вызовов в спокойном состоянии.
 - **Итого**: `~7–11` HTTP RPC-вызовов на каждый новый пул (`< 1,000` запросов/сутки), что с большим запасом укладывается в стандартные лимиты RPC без риска перегрузки.
+
+---
+
+## 6. Расширение схемы хранения для будущей честной оценки доходности (Forward Testing Readiness)
+
+> **Граница применимости данных**:  
+> Вся реконструкция цен (`price_wsol_per_token`, `price_over_p0`), парные эффективные резервы и полные числовые серии фильтров доступны **исключительно для пулов, собранных ПОСЛЕ внедрения этого расширения**. Ранее собранные сессии Phase 2 (`(unlabeled)`, `s03`, `s04` — `166` пулов) не содержат пост-`t=0` балансов `target_vault`, `mint_decimals` и ставок комиссий (`price_ok = 0` для всех исторических строк; старые записи при миграции сохраняют `NULL` в новых полях). Замороженные пороги в [`config/phase2_monitor.yaml`](../config/phase2_monitor.yaml) и правила генерации алертов/кандидатов не изменялись.
+
+1. **Сохранение ценовых и комиссионных параметров при `Initialize` (`t = 0`, таблица `phase2_pools`)**:
+   - Из транзакции `Initialize` и единого батча `getMultipleAccounts([target_mint, lp_mint, creator_lp_ata, wsol_vault, target_vault, pool, amm_config])` (через верифицированные декодеры [`pool.py`](../src/risk_monitor/pool.py), [`mint.py`](../src/risk_monitor/mint.py), [`cpmm_math.py`](../src/risk_monitor/cpmm_math.py), **0 лишних RPC-вызовов**) сохраняются: `initial_target_raw`, `amm_config`, `mint_decimals`, `target_mint_program` (`"Token"` / `"Token-2022"`), `transfer_fee_bps`, `transfer_fee_max`, `trade_fee_rate`, `protocol_fee_rate`, `fund_fee_rate`, `creator_fee_rate`, `enable_creator_fee`, `initial_effective_wsol_raw`, `initial_effective_target_raw` (балансы волтов за вычетом накопленных `protocol + fund + creator` комиссий).
+2. **Парные резервы и контроль синхронности слотов (`phase2_reserve_events` и `phase2_landmarks`)**:
+   - Подписка `accountSubscribe` ведётся одновременно на `wsol_vault`, `target_vault` и `pool` (`PoolState`).
+   - При каждом обновлении любого из волтов и на каждом ландмарке (`t = 3, 15, 30, 60 мин`) записываются `target_reserve_raw`, `effective_wsol_raw`, `effective_target_raw`, `wsol_slot`, `target_slot`, `stale_pair`, `price_ok`, `price_wsol_per_token` (и `price_over_p0` в `phase2_landmarks`).
+   - Если `|wsol_slot - target_slot| > max_vault_slot_lag` (`N = 2` слота по умолчанию — служебный параметр хранения, а не порог фильтра), запись маркируется `stale_pair = 1` и `price_ok = 0` (`price_wsol_per_token = NULL`).
+3. **Непрерывные числовые значения фильтров на каждой проверке**:
+   - **Холдеры (`phase2_holder_checks`)**: на каждом замере (`provisional = 1` на `t = 0` и плановые recheck `180/300 с` с `provisional = 0`, независимо от исхода `OK` или `WARN_HOLDER_CONCENTRATION`) сохраняются `top1_share`, `top5_share`, `top10_share`, `vault_share`, `non_vault_accounts_count`, `measured_at`, `provisional`, `holder_status`.
+   - **Бандл слота 0 (`phase2_pools`)**: независимо от исхода `CLEAN` или `WARN_BUNDLE_BUY` сохраняются `slot0_buy_tx_count`, `slot0_wsol_inflow_ratio`, `slot0_target_absorbed_share`, `jito_tip_tx_count`.
+4. **Read-only реконструкция цены и проверка `x * y = k` ([`src/risk_monitor/phase2/pricing.py`](../src/risk_monitor/phase2/pricing.py), [`scripts/phase2_price_audit.py`](../scripts/phase2_price_audit.py))**:
+   - Функция `reconstruct_price()` вычисляет $(\text{effective\_wsol} / 10^9) / (\text{effective\_target} / 10^{\text{mint\_decimals}})$.
+   - Функция `evaluate_cpmm_k_transition()` проверяет сохранение инварианта $x \cdot y = k$ между соседними `price_ok` снимками (вне `Deposit`/`Withdraw`) с вычетом LP-доли комиссии Raydium CPMM на входящей стороне свопа.
+   - CLI `scripts/phase2_price_audit.py` открывает `phase2_state.sqlite3` строго через `?mode=ro` и формирует сводку по сессиям и по пулам (`price_ok`, `stale_pair`, нулевые резервы, скачки `>100x/мин`, нарушения `x * y = k`).
+

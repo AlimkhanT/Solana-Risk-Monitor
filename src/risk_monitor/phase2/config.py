@@ -35,6 +35,7 @@ class WebSocketConfig:
     gap_critical_seconds: float = 30.0
     sleep_gap_min_seconds: float = 60.0
     replay_signature_limit: int = 50
+    max_vault_slot_lag: int = 2
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,7 @@ def load_phase2_config(path: str | Path) -> Phase2Config:
             ),
             sleep_gap_min_seconds=float(ws_raw.get("sleep_gap_min_seconds", 60.0)),
             replay_signature_limit=int(ws_raw.get("replay_signature_limit", 50)),
+            max_vault_slot_lag=int(ws_raw.get("max_vault_slot_lag", 2)),
         ),
         lp_protection=LpProtectionConfig(
             max_t_protect_seconds=float(lp_raw.get("max_t_protect_seconds", 900.0)),

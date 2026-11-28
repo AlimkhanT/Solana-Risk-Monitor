@@ -32,11 +32,22 @@ CREATE TABLE IF NOT EXISTS phase2_pools (
     initial_wsol_raw TEXT NOT NULL,
     initial_target_raw TEXT NOT NULL,
     initial_lp_supply TEXT,
+    amm_config TEXT,
+    mint_decimals INTEGER,
+    target_mint_program TEXT,
     mint_authority TEXT,
     freeze_authority TEXT,
     permanent_delegate TEXT,
     transfer_fee_bps INTEGER,
+    transfer_fee_max TEXT,
     mint_supply_raw TEXT,
+    trade_fee_rate INTEGER,
+    protocol_fee_rate INTEGER,
+    fund_fee_rate INTEGER,
+    creator_fee_rate INTEGER,
+    enable_creator_fee INTEGER,
+    initial_effective_wsol_raw TEXT,
+    initial_effective_target_raw TEXT,
     lp_status TEXT NOT NULL DEFAULT 'LP_HELD_BY_CREATOR',
     lp_protection_type TEXT,
     t_protect_sec REAL,
@@ -44,6 +55,10 @@ CREATE TABLE IF NOT EXISTS phase2_pools (
     late_protection_flag INTEGER NOT NULL DEFAULT 0,
     t_protect_sec_late REAL,
     bundle_status TEXT NOT NULL DEFAULT 'PENDING',
+    slot0_buy_tx_count INTEGER,
+    slot0_wsol_inflow_ratio REAL,
+    slot0_target_absorbed_share REAL,
+    jito_tip_tx_count INTEGER,
     holder_status TEXT NOT NULL DEFAULT 'PENDING',
     holder_confirmed INTEGER NOT NULL DEFAULT 0,
     holder_provisional TEXT,
@@ -73,9 +88,32 @@ CREATE TABLE IF NOT EXISTS phase2_reserve_events (
     reserve_raw TEXT NOT NULL,
     delta_raw TEXT NOT NULL,
     ratio_to_r0 REAL NOT NULL,
-    source TEXT NOT NULL
+    source TEXT NOT NULL,
+    target_reserve_raw TEXT,
+    effective_wsol_raw TEXT,
+    effective_target_raw TEXT,
+    wsol_slot INTEGER,
+    target_slot INTEGER,
+    stale_pair INTEGER NOT NULL DEFAULT 0,
+    price_ok INTEGER NOT NULL DEFAULT 0,
+    price_wsol_per_token REAL
 );
 CREATE INDEX IF NOT EXISTS idx_p2_reserve_pool_ts ON phase2_reserve_events(pool, timestamp);
+
+CREATE TABLE IF NOT EXISTS phase2_holder_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pool TEXT NOT NULL,
+    measured_at REAL NOT NULL,
+    provisional INTEGER NOT NULL DEFAULT 0,
+    top1_share REAL,
+    top5_share REAL,
+    top10_share REAL,
+    vault_share REAL,
+    non_vault_accounts_count INTEGER,
+    holder_status TEXT,
+    degraded INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_p2_holder_checks_pool_ts ON phase2_holder_checks(pool, measured_at);
 
 CREATE TABLE IF NOT EXISTS phase2_lp_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,6 +187,16 @@ CREATE TABLE IF NOT EXISTS phase2_landmarks (
     t_drain_sec REAL,
     staged INTEGER NOT NULL DEFAULT 0,
     affected_sleep INTEGER NOT NULL DEFAULT 0,
+    wsol_reserve_raw TEXT,
+    target_reserve_raw TEXT,
+    effective_wsol_raw TEXT,
+    effective_target_raw TEXT,
+    wsol_slot INTEGER,
+    target_slot INTEGER,
+    stale_pair INTEGER NOT NULL DEFAULT 0,
+    price_ok INTEGER NOT NULL DEFAULT 0,
+    price_wsol_per_token REAL,
+    price_over_p0 REAL,
     UNIQUE(pool, landmark_min)
 );
 CREATE INDEX IF NOT EXISTS idx_p2_landmarks_pool ON phase2_landmarks(pool, landmark_min);
@@ -178,9 +226,26 @@ CREATE TABLE IF NOT EXISTS phase2_sessions (
 # Backward-compatible incremental column additions for older phase2_state.sqlite3 files
 MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "phase2_pools": [
+        ("initial_target_raw", "TEXT"),
+        ("amm_config", "TEXT"),
+        ("mint_decimals", "INTEGER"),
+        ("target_mint_program", "TEXT"),
+        ("transfer_fee_bps", "INTEGER"),
+        ("transfer_fee_max", "TEXT"),
+        ("trade_fee_rate", "INTEGER"),
+        ("protocol_fee_rate", "INTEGER"),
+        ("fund_fee_rate", "INTEGER"),
+        ("creator_fee_rate", "INTEGER"),
+        ("enable_creator_fee", "INTEGER"),
+        ("initial_effective_wsol_raw", "TEXT"),
+        ("initial_effective_target_raw", "TEXT"),
         ("protected_lp_fraction", "REAL"),
         ("late_protection_flag", "INTEGER NOT NULL DEFAULT 0"),
         ("t_protect_sec_late", "REAL"),
+        ("slot0_buy_tx_count", "INTEGER"),
+        ("slot0_wsol_inflow_ratio", "REAL"),
+        ("slot0_target_absorbed_share", "REAL"),
+        ("jito_tip_tx_count", "INTEGER"),
         ("holder_confirmed", "INTEGER NOT NULL DEFAULT 0"),
         ("holder_provisional", "TEXT"),
         ("t_drain_sec", "REAL"),
@@ -189,6 +254,16 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("coverage", "TEXT NOT NULL DEFAULT 'FULL'"),
         ("watch_expired", "INTEGER NOT NULL DEFAULT 0"),
         ("session_label", "TEXT"),
+    ],
+    "phase2_reserve_events": [
+        ("target_reserve_raw", "TEXT"),
+        ("effective_wsol_raw", "TEXT"),
+        ("effective_target_raw", "TEXT"),
+        ("wsol_slot", "INTEGER"),
+        ("target_slot", "INTEGER"),
+        ("stale_pair", "INTEGER NOT NULL DEFAULT 0"),
+        ("price_ok", "INTEGER NOT NULL DEFAULT 0"),
+        ("price_wsol_per_token", "REAL"),
     ],
     "phase2_lp_events": [
         ("staged_classification", "TEXT"),
@@ -210,6 +285,16 @@ MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
     ],
     "phase2_landmarks": [
         ("affected_sleep", "INTEGER NOT NULL DEFAULT 0"),
+        ("wsol_reserve_raw", "TEXT"),
+        ("target_reserve_raw", "TEXT"),
+        ("effective_wsol_raw", "TEXT"),
+        ("effective_target_raw", "TEXT"),
+        ("wsol_slot", "INTEGER"),
+        ("target_slot", "INTEGER"),
+        ("stale_pair", "INTEGER NOT NULL DEFAULT 0"),
+        ("price_ok", "INTEGER NOT NULL DEFAULT 0"),
+        ("price_wsol_per_token", "REAL"),
+        ("price_over_p0", "REAL"),
     ],
     "phase2_sessions": [
         ("config_warning", "TEXT"),
@@ -375,11 +460,22 @@ class Phase2StateDB:
         now = time.time()
         payload = {
             "initial_lp_supply": None,
+            "amm_config": None,
+            "mint_decimals": None,
+            "target_mint_program": None,
             "mint_authority": None,
             "freeze_authority": None,
             "permanent_delegate": None,
             "transfer_fee_bps": None,
+            "transfer_fee_max": None,
             "mint_supply_raw": None,
+            "trade_fee_rate": None,
+            "protocol_fee_rate": None,
+            "fund_fee_rate": None,
+            "creator_fee_rate": None,
+            "enable_creator_fee": None,
+            "initial_effective_wsol_raw": None,
+            "initial_effective_target_raw": None,
             "lp_status": "LP_HELD_BY_CREATOR",
             "lp_protection_type": None,
             "t_protect_sec": None,
@@ -387,6 +483,10 @@ class Phase2StateDB:
             "late_protection_flag": 0,
             "t_protect_sec_late": None,
             "bundle_status": "PENDING",
+            "slot0_buy_tx_count": None,
+            "slot0_wsol_inflow_ratio": None,
+            "slot0_target_absorbed_share": None,
+            "jito_tip_tx_count": None,
             "holder_status": "PENDING",
             "holder_confirmed": 0,
             "holder_provisional": None,
@@ -417,11 +517,17 @@ class Phase2StateDB:
                 pool, target_mint, lp_mint, wsol_vault, target_vault,
                 pool_creator, creator_lp_ata, init_sig, slot_0, block_time,
                 initial_wsol_raw, initial_target_raw, initial_lp_supply,
+                amm_config, mint_decimals, target_mint_program,
                 mint_authority, freeze_authority, permanent_delegate,
-                transfer_fee_bps, mint_supply_raw,
+                transfer_fee_bps, transfer_fee_max, mint_supply_raw,
+                trade_fee_rate, protocol_fee_rate, fund_fee_rate,
+                creator_fee_rate, enable_creator_fee,
+                initial_effective_wsol_raw, initial_effective_target_raw,
                 lp_status, lp_protection_type, t_protect_sec, protected_lp_fraction,
                 late_protection_flag, t_protect_sec_late,
-                bundle_status, holder_status, holder_confirmed, holder_provisional,
+                bundle_status, slot0_buy_tx_count, slot0_wsol_inflow_ratio,
+                slot0_target_absorbed_share, jito_tip_tx_count,
+                holder_status, holder_confirmed, holder_provisional,
                 drain_detected, t_drain_sec, staged_drain,
                 degraded, degraded_reason, gap_affected, coverage, watch_expired, candidate_emitted,
                 last_lp_sig, last_lp_slot, last_pool_sig, last_pool_slot,
@@ -430,11 +536,17 @@ class Phase2StateDB:
                 :pool, :target_mint, :lp_mint, :wsol_vault, :target_vault,
                 :pool_creator, :creator_lp_ata, :init_sig, :slot_0, :block_time,
                 :initial_wsol_raw, :initial_target_raw, :initial_lp_supply,
+                :amm_config, :mint_decimals, :target_mint_program,
                 :mint_authority, :freeze_authority, :permanent_delegate,
-                :transfer_fee_bps, :mint_supply_raw,
+                :transfer_fee_bps, :transfer_fee_max, :mint_supply_raw,
+                :trade_fee_rate, :protocol_fee_rate, :fund_fee_rate,
+                :creator_fee_rate, :enable_creator_fee,
+                :initial_effective_wsol_raw, :initial_effective_target_raw,
                 :lp_status, :lp_protection_type, :t_protect_sec, :protected_lp_fraction,
                 :late_protection_flag, :t_protect_sec_late,
-                :bundle_status, :holder_status, :holder_confirmed, :holder_provisional,
+                :bundle_status, :slot0_buy_tx_count, :slot0_wsol_inflow_ratio,
+                :slot0_target_absorbed_share, :jito_tip_tx_count,
+                :holder_status, :holder_confirmed, :holder_provisional,
                 :drain_detected, :t_drain_sec, :staged_drain,
                 :degraded, :degraded_reason, :gap_affected, :coverage, :watch_expired, :candidate_emitted,
                 :last_lp_sig, :last_lp_slot, :last_pool_sig, :last_pool_slot,
@@ -442,11 +554,22 @@ class Phase2StateDB:
             )
             ON CONFLICT(pool) DO UPDATE SET
                 initial_lp_supply = COALESCE(excluded.initial_lp_supply, phase2_pools.initial_lp_supply),
+                amm_config = COALESCE(excluded.amm_config, phase2_pools.amm_config),
+                mint_decimals = COALESCE(excluded.mint_decimals, phase2_pools.mint_decimals),
+                target_mint_program = COALESCE(excluded.target_mint_program, phase2_pools.target_mint_program),
                 mint_authority = COALESCE(excluded.mint_authority, phase2_pools.mint_authority),
                 freeze_authority = COALESCE(excluded.freeze_authority, phase2_pools.freeze_authority),
                 permanent_delegate = COALESCE(excluded.permanent_delegate, phase2_pools.permanent_delegate),
                 transfer_fee_bps = COALESCE(excluded.transfer_fee_bps, phase2_pools.transfer_fee_bps),
+                transfer_fee_max = COALESCE(excluded.transfer_fee_max, phase2_pools.transfer_fee_max),
                 mint_supply_raw = COALESCE(excluded.mint_supply_raw, phase2_pools.mint_supply_raw),
+                trade_fee_rate = COALESCE(excluded.trade_fee_rate, phase2_pools.trade_fee_rate),
+                protocol_fee_rate = COALESCE(excluded.protocol_fee_rate, phase2_pools.protocol_fee_rate),
+                fund_fee_rate = COALESCE(excluded.fund_fee_rate, phase2_pools.fund_fee_rate),
+                creator_fee_rate = COALESCE(excluded.creator_fee_rate, phase2_pools.creator_fee_rate),
+                enable_creator_fee = COALESCE(excluded.enable_creator_fee, phase2_pools.enable_creator_fee),
+                initial_effective_wsol_raw = COALESCE(excluded.initial_effective_wsol_raw, phase2_pools.initial_effective_wsol_raw),
+                initial_effective_target_raw = COALESCE(excluded.initial_effective_target_raw, phase2_pools.initial_effective_target_raw),
                 lp_status = excluded.lp_status,
                 lp_protection_type = COALESCE(excluded.lp_protection_type, phase2_pools.lp_protection_type),
                 t_protect_sec = COALESCE(excluded.t_protect_sec, phase2_pools.t_protect_sec),
@@ -458,6 +581,10 @@ class Phase2StateDB:
                 late_protection_flag = MAX(phase2_pools.late_protection_flag, excluded.late_protection_flag),
                 t_protect_sec_late = COALESCE(excluded.t_protect_sec_late, phase2_pools.t_protect_sec_late),
                 bundle_status = excluded.bundle_status,
+                slot0_buy_tx_count = COALESCE(excluded.slot0_buy_tx_count, phase2_pools.slot0_buy_tx_count),
+                slot0_wsol_inflow_ratio = COALESCE(excluded.slot0_wsol_inflow_ratio, phase2_pools.slot0_wsol_inflow_ratio),
+                slot0_target_absorbed_share = COALESCE(excluded.slot0_target_absorbed_share, phase2_pools.slot0_target_absorbed_share),
+                jito_tip_tx_count = COALESCE(excluded.jito_tip_tx_count, phase2_pools.jito_tip_tx_count),
                 holder_status = excluded.holder_status,
                 holder_confirmed = excluded.holder_confirmed,
                 holder_provisional = COALESCE(excluded.holder_provisional, phase2_pools.holder_provisional),
@@ -494,13 +621,78 @@ class Phase2StateDB:
         delta_raw: int,
         ratio_to_r0: float,
         source: str,
+        target_reserve_raw: int | None = None,
+        effective_wsol_raw: int | None = None,
+        effective_target_raw: int | None = None,
+        wsol_slot: int | None = None,
+        target_slot: int | None = None,
+        stale_pair: bool = False,
+        price_ok: bool = False,
+        price_wsol_per_token: float | None = None,
     ) -> None:
         self._conn.execute(
             """
-            INSERT INTO phase2_reserve_events (pool, timestamp, slot, reserve_raw, delta_raw, ratio_to_r0, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO phase2_reserve_events (
+                pool, timestamp, slot, reserve_raw, delta_raw, ratio_to_r0, source,
+                target_reserve_raw, effective_wsol_raw, effective_target_raw,
+                wsol_slot, target_slot, stale_pair, price_ok, price_wsol_per_token
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (pool, float(timestamp), slot, str(int(reserve_raw)), str(int(delta_raw)), float(ratio_to_r0), source),
+            (
+                pool,
+                float(timestamp),
+                int(slot) if slot is not None else None,
+                str(int(reserve_raw)),
+                str(int(delta_raw)),
+                float(ratio_to_r0),
+                source,
+                str(int(target_reserve_raw)) if target_reserve_raw is not None else None,
+                str(int(effective_wsol_raw)) if effective_wsol_raw is not None else None,
+                str(int(effective_target_raw)) if effective_target_raw is not None else None,
+                int(wsol_slot) if wsol_slot is not None else None,
+                int(target_slot) if target_slot is not None else None,
+                1 if stale_pair else 0,
+                1 if price_ok else 0,
+                float(price_wsol_per_token) if (price_ok and price_wsol_per_token is not None) else None,
+            ),
+        )
+        self._conn.commit()
+
+    def record_holder_check(
+        self,
+        *,
+        pool: str,
+        measured_at: float,
+        provisional: bool,
+        top1_share: float | None,
+        top5_share: float | None,
+        top10_share: float | None,
+        vault_share: float | None = None,
+        non_vault_accounts_count: int | None = None,
+        holder_status: str | None = None,
+        degraded: bool = False,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO phase2_holder_checks (
+                pool, measured_at, provisional,
+                top1_share, top5_share, top10_share,
+                vault_share, non_vault_accounts_count, holder_status, degraded
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pool,
+                float(measured_at),
+                1 if provisional else 0,
+                float(top1_share) if top1_share is not None else None,
+                float(top5_share) if top5_share is not None else None,
+                float(top10_share) if top10_share is not None else None,
+                float(vault_share) if vault_share is not None else None,
+                int(non_vault_accounts_count) if non_vault_accounts_count is not None else None,
+                holder_status,
+                1 if degraded else 0,
+            ),
         )
         self._conn.commit()
 
@@ -684,6 +876,16 @@ class Phase2StateDB:
         t_drain_sec: float | None = None,
         staged: bool = False,
         affected_sleep: bool = False,
+        wsol_reserve_raw: int | None = None,
+        target_reserve_raw: int | None = None,
+        effective_wsol_raw: int | None = None,
+        effective_target_raw: int | None = None,
+        wsol_slot: int | None = None,
+        target_slot: int | None = None,
+        stale_pair: bool = False,
+        price_ok: bool = False,
+        price_wsol_per_token: float | None = None,
+        price_over_p0: float | None = None,
     ) -> bool:
         """Persist a landmark snapshot (t = 3, 15, 30, 60 min) idempotently by (pool, landmark_min)."""
         cur = self._conn.execute(
@@ -692,8 +894,11 @@ class Phase2StateDB:
                 pool, landmark_min, captured_at, elapsed_sec,
                 alive, lp_protected_at_t, lp_protection_type, lp_status,
                 r_over_r0, holder_status, holder_confirmed, bundle_status,
-                post_landmark_drain, t_drain_sec, staged, affected_sleep
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                post_landmark_drain, t_drain_sec, staged, affected_sleep,
+                wsol_reserve_raw, target_reserve_raw, effective_wsol_raw, effective_target_raw,
+                wsol_slot, target_slot, stale_pair, price_ok,
+                price_wsol_per_token, price_over_p0
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 pool,
@@ -712,10 +917,73 @@ class Phase2StateDB:
                 float(t_drain_sec) if t_drain_sec is not None else None,
                 1 if staged else 0,
                 1 if affected_sleep else 0,
+                str(int(wsol_reserve_raw)) if wsol_reserve_raw is not None else None,
+                str(int(target_reserve_raw)) if target_reserve_raw is not None else None,
+                str(int(effective_wsol_raw)) if effective_wsol_raw is not None else None,
+                str(int(effective_target_raw)) if effective_target_raw is not None else None,
+                int(wsol_slot) if wsol_slot is not None else None,
+                int(target_slot) if target_slot is not None else None,
+                1 if stale_pair else 0,
+                1 if price_ok else 0,
+                float(price_wsol_per_token) if (price_ok and price_wsol_per_token is not None) else None,
+                float(price_over_p0) if (price_ok and price_over_p0 is not None) else None,
             ),
         )
         self._conn.commit()
         return cur.rowcount > 0
+
+    def update_landmark_price_same_slot(
+        self,
+        *,
+        pool: str,
+        slot: int,
+        wsol_reserve_raw: int,
+        target_reserve_raw: int,
+        effective_wsol_raw: int,
+        effective_target_raw: int,
+        wsol_slot: int,
+        target_slot: int,
+        stale_pair: bool,
+        price_ok: bool,
+        price_wsol_per_token: float | None,
+        price_over_p0: float | None,
+    ) -> int:
+        """Complete paired price fields on a landmark captured earlier in the exact same slot (`stale_pair=1`)."""
+        cur = self._conn.execute(
+            """
+            UPDATE phase2_landmarks
+            SET wsol_reserve_raw = ?,
+                target_reserve_raw = ?,
+                effective_wsol_raw = ?,
+                effective_target_raw = ?,
+                wsol_slot = ?,
+                target_slot = ?,
+                stale_pair = ?,
+                price_ok = ?,
+                price_wsol_per_token = ?,
+                price_over_p0 = ?
+            WHERE pool = ?
+              AND stale_pair = 1
+              AND (wsol_slot = ? OR target_slot = ?)
+            """,
+            (
+                str(int(wsol_reserve_raw)),
+                str(int(target_reserve_raw)),
+                str(int(effective_wsol_raw)),
+                str(int(effective_target_raw)),
+                int(wsol_slot),
+                int(target_slot),
+                1 if stale_pair else 0,
+                1 if price_ok else 0,
+                float(price_wsol_per_token) if (price_ok and price_wsol_per_token is not None) else None,
+                float(price_over_p0) if (price_ok and price_over_p0 is not None) else None,
+                pool,
+                int(slot),
+                int(slot),
+            ),
+        )
+        self._conn.commit()
+        return cur.rowcount
 
     def record_post_landmark_drain(
         self,
@@ -751,6 +1019,30 @@ class Phase2StateDB:
 
     def list_pools(self) -> list[dict[str, Any]]:
         rows = self._conn.execute("SELECT * FROM phase2_pools ORDER BY created_at ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def list_reserve_events(self, pool: str | None = None) -> list[dict[str, Any]]:
+        if pool:
+            rows = self._conn.execute(
+                "SELECT * FROM phase2_reserve_events WHERE pool = ? ORDER BY timestamp ASC, id ASC",
+                (pool,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM phase2_reserve_events ORDER BY timestamp ASC, id ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_holder_checks(self, pool: str | None = None) -> list[dict[str, Any]]:
+        if pool:
+            rows = self._conn.execute(
+                "SELECT * FROM phase2_holder_checks WHERE pool = ? ORDER BY measured_at ASC, id ASC",
+                (pool,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM phase2_holder_checks ORDER BY measured_at ASC, id ASC"
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def list_lp_events(self, pool: str | None = None) -> list[dict[str, Any]]:

@@ -19,8 +19,9 @@ from typing import Any, Callable
 
 import certifi
 
+from ..cpmm_math import compute_effective_reserves
 from ..mint import SPL_TOKEN_2022_PROGRAM_ID, SPL_TOKEN_PROGRAM_ID
-from ..pool import parse_vault_account
+from ..pool import RAYDIUM_CPMM_PROGRAM_ID, parse_pool_state, parse_vault_account
 from ..security import sanitize_text, sanitize_url
 from ..tx_parser import classify_staged_creator_withdraw
 from .alerts import AlertDispatcher
@@ -38,6 +39,7 @@ from .parsers import (
     parse_initialize_tx_full,
     parse_lp_protection_tx,
 )
+from .pricing import evaluate_paired_price, reconstruct_price
 from .rpc_adapter import Phase2RpcClient
 from .state_db import Phase2StateDB
 
@@ -77,11 +79,30 @@ def resolve_monotonic_lp_status(
 class TrackedPool:
     init: InitializedPool
     momentum: ReserveMomentumTracker
+    amm_config: str | None = None
+    mint_decimals: int | None = None
+    target_mint_program: str | None = None
     mint_authority: str | None = None
     freeze_authority: str | None = None
     permanent_delegate: str | None = None
     transfer_fee_bps: int | None = None
+    transfer_fee_max: int | None = None
     mint_supply_raw: int | None = None
+    trade_fee_rate: int | None = None
+    protocol_fee_rate: int | None = None
+    fund_fee_rate: int | None = None
+    creator_fee_rate: int | None = None
+    enable_creator_fee: bool | None = None
+    initial_effective_wsol_raw: int | None = None
+    initial_effective_target_raw: int | None = None
+    initial_price_wsol_per_token: float | None = None
+    non_lp_fees_wsol: int = 0
+    non_lp_fees_target: int = 0
+    latest_wsol_reserve_raw: int | None = None
+    latest_wsol_slot: int | None = None
+    latest_target_reserve_raw: int | None = None
+    latest_target_slot: int | None = None
+    price_history: list[dict[str, Any]] = field(default_factory=list)
     lp_supply_initial: int | None = None
     last_creator_lp_balance: int | None = None
     cumulative_lp_burned: int = 0
@@ -161,6 +182,7 @@ class Phase2Monitor:
         monotonic_fn: Callable[[], float] = time.monotonic,
         session_label: str | None = None,
         keep_state: bool = False,
+        max_vault_slot_lag: int | None = None,
     ):
         cfg.validate()
         self.cfg = cfg
@@ -173,6 +195,11 @@ class Phase2Monitor:
         self._custom_mono_fn = monotonic_fn is not time.monotonic
         self.session_label = session_label
         self.keep_state = bool(keep_state)
+        self.max_vault_slot_lag = (
+            int(max_vault_slot_lag)
+            if max_vault_slot_lag is not None
+            else int(cfg.websocket.max_vault_slot_lag)
+        )
 
         self.pools: dict[str, TrackedPool] = {}
         self.seen_init_sigs: set[str] = set()
@@ -185,6 +212,7 @@ class Phase2Monitor:
         self.lp_mint_to_pool: dict[str, str] = {}
         self.creator_lp_ata_to_pool: dict[str, str] = {}
         self.wsol_vault_to_pool: dict[str, str] = {}
+        self.target_vault_to_pool: dict[str, str] = {}
         self.pending_ws_subscriptions: list[tuple[str, str, str]] = []  # (sub_type, address, pool)
 
         # Wall-clock vs monotonic clock tracking for macOS sleep detection
@@ -220,6 +248,7 @@ class Phase2Monitor:
         return max(float(self.cfg.websocket.max_pool_watch_seconds), MIN_POOL_WATCH_SECONDS)
 
     def _persist_pool(self, tp: TrackedPool) -> None:
+        br = tp.bundle_result
         self.state_db.upsert_pool(
             {
                 "pool": tp.init.pool,
@@ -237,12 +266,37 @@ class Phase2Monitor:
                 "initial_lp_supply": (
                     str(tp.lp_supply_initial) if tp.lp_supply_initial is not None else None
                 ),
+                "amm_config": tp.amm_config,
+                "mint_decimals": tp.mint_decimals,
+                "target_mint_program": tp.target_mint_program,
                 "mint_authority": tp.mint_authority,
                 "freeze_authority": tp.freeze_authority,
                 "permanent_delegate": tp.permanent_delegate,
                 "transfer_fee_bps": tp.transfer_fee_bps,
+                "transfer_fee_max": (
+                    str(tp.transfer_fee_max) if tp.transfer_fee_max is not None else None
+                ),
                 "mint_supply_raw": (
                     str(tp.mint_supply_raw) if tp.mint_supply_raw is not None else None
+                ),
+                "trade_fee_rate": tp.trade_fee_rate,
+                "protocol_fee_rate": tp.protocol_fee_rate,
+                "fund_fee_rate": tp.fund_fee_rate,
+                "creator_fee_rate": tp.creator_fee_rate,
+                "enable_creator_fee": (
+                    (1 if tp.enable_creator_fee else 0)
+                    if tp.enable_creator_fee is not None
+                    else None
+                ),
+                "initial_effective_wsol_raw": (
+                    str(tp.initial_effective_wsol_raw)
+                    if tp.initial_effective_wsol_raw is not None
+                    else None
+                ),
+                "initial_effective_target_raw": (
+                    str(tp.initial_effective_target_raw)
+                    if tp.initial_effective_target_raw is not None
+                    else None
                 ),
                 "lp_status": tp.lp_status,
                 "lp_protection_type": tp.lp_protection_type,
@@ -251,6 +305,12 @@ class Phase2Monitor:
                 "late_protection_flag": 1 if tp.late_protection_flag else 0,
                 "t_protect_sec_late": tp.t_protect_sec_late,
                 "bundle_status": tp.bundle_status,
+                "slot0_buy_tx_count": br.slot0_buy_tx_count if br is not None else None,
+                "slot0_wsol_inflow_ratio": br.slot0_wsol_inflow_ratio if br is not None else None,
+                "slot0_target_absorbed_share": (
+                    br.slot0_target_absorbed_share if br is not None else None
+                ),
+                "jito_tip_tx_count": br.jito_tip_tx_count if br is not None else None,
                 "holder_status": tp.holder_status,
                 "holder_confirmed": 1 if tp.holder_confirmed else 0,
                 "holder_provisional": tp.holder_provisional,
@@ -284,6 +344,69 @@ class Phase2Monitor:
         self.pending_ws_subscriptions.append(
             ("accountSubscribe", tp.init.wsol_vault, tp.init.pool)
         )
+        self.pending_ws_subscriptions.append(
+            ("accountSubscribe", tp.init.target_vault, tp.init.pool)
+        )
+        self.pending_ws_subscriptions.append(
+            ("accountSubscribe", tp.init.pool, tp.init.pool)
+        )
+
+    def _build_paired_price_state(
+        self,
+        tp: TrackedPool,
+        *,
+        timestamp: float,
+        non_lp_fees_wsol_override: int | None = None,
+        non_lp_fees_target_override: int | None = None,
+    ) -> dict[str, Any]:
+        fees_w = (
+            int(non_lp_fees_wsol_override)
+            if non_lp_fees_wsol_override is not None
+            else int(tp.non_lp_fees_wsol)
+        )
+        fees_t = (
+            int(non_lp_fees_target_override)
+            if non_lp_fees_target_override is not None
+            else int(tp.non_lp_fees_target)
+        )
+        raw_w = tp.latest_wsol_reserve_raw
+        raw_t = tp.latest_target_reserve_raw
+        eff_w = compute_effective_reserves(raw_w, fees_w) if raw_w is not None else None
+        eff_t = compute_effective_reserves(raw_t, fees_t) if raw_t is not None else None
+        paired = evaluate_paired_price(
+            effective_wsol_raw=eff_w,
+            effective_target_raw=eff_t,
+            mint_decimals=tp.mint_decimals,
+            wsol_slot=tp.latest_wsol_slot,
+            target_slot=tp.latest_target_slot,
+            max_slot_lag=self.max_vault_slot_lag,
+            raw_wsol_reserve=raw_w,
+            raw_target_reserve=raw_t,
+        )
+        price_over_p0: float | None = None
+        if (
+            paired.price_ok
+            and paired.price_wsol_per_token is not None
+            and tp.initial_price_wsol_per_token is not None
+            and tp.initial_price_wsol_per_token > 0.0
+        ):
+            price_over_p0 = round(paired.price_wsol_per_token / tp.initial_price_wsol_per_token, 6)
+
+        snap = {
+            "timestamp": float(timestamp),
+            "wsol_reserve_raw": raw_w,
+            "target_reserve_raw": raw_t,
+            "effective_wsol_raw": eff_w,
+            "effective_target_raw": eff_t,
+            "wsol_slot": tp.latest_wsol_slot,
+            "target_slot": tp.latest_target_slot,
+            "stale_pair": paired.stale_pair,
+            "price_ok": paired.price_ok,
+            "price_wsol_per_token": paired.price_wsol_per_token,
+            "price_over_p0": price_over_p0,
+        }
+        tp.price_history.append(snap)
+        return snap
 
     def _mark_pools_intersecting_sleep(self, gap_start: float, gap_end: float) -> list[str]:
         """Mark all pools whose observation window [block_time, block_time + watch_limit] intersects a sleep gap."""
@@ -407,6 +530,19 @@ class Phase2Monitor:
         cap = float(as_of_ts)
         return any(s_end > bt and s_start < cap for s_start, s_end in self.sleep_intervals)
 
+    def _price_state_at_or_before(
+        self, tp: TrackedPool, target_ts: float
+    ) -> dict[str, Any] | None:
+        if not tp.price_history:
+            return None
+        chosen: dict[str, Any] | None = None
+        for item in tp.price_history:
+            if float(item["timestamp"]) <= float(target_ts):
+                chosen = item
+            else:
+                break
+        return chosen if chosen is not None else tp.price_history[-1]
+
     def _capture_due_landmarks(self, tp: TrackedPool, *, as_of_ts: float) -> list[int]:
         """Record state snapshots into state_db at landmarks t = 3, 15, 30, 60 min (data capture only)."""
         elapsed = float(as_of_ts) - tp.init.block_time
@@ -431,6 +567,7 @@ class Phase2Monitor:
                 if sample_at_t is not None
                 else tp.momentum.snapshot().latest_ratio_to_r0
             )
+            p_state = self._price_state_at_or_before(tp, tp.init.block_time + lm_sec)
             t_drain_for_row = None if alive else tp.first_drain_t_sec
             self.state_db.record_landmark(
                 pool=tp.init.pool,
@@ -448,6 +585,16 @@ class Phase2Monitor:
                 t_drain_sec=t_drain_for_row,
                 staged=bool(tp.staged_drain and not alive),
                 affected_sleep=affected_sleep,
+                wsol_reserve_raw=p_state["wsol_reserve_raw"] if p_state else None,
+                target_reserve_raw=p_state["target_reserve_raw"] if p_state else None,
+                effective_wsol_raw=p_state["effective_wsol_raw"] if p_state else None,
+                effective_target_raw=p_state["effective_target_raw"] if p_state else None,
+                wsol_slot=p_state["wsol_slot"] if p_state else None,
+                target_slot=p_state["target_slot"] if p_state else None,
+                stale_pair=bool(p_state["stale_pair"]) if p_state else False,
+                price_ok=bool(p_state["price_ok"]) if p_state else False,
+                price_wsol_per_token=p_state["price_wsol_per_token"] if p_state else None,
+                price_over_p0=p_state["price_over_p0"] if p_state else None,
             )
             captured_now.append(lm_min)
         return captured_now
@@ -518,6 +665,11 @@ class Phase2Monitor:
         tp = TrackedPool(
             init=init_pool,
             momentum=momentum,
+            amm_config=init_pool.amm_config,
+            latest_wsol_reserve_raw=init_pool.initial_wsol_raw,
+            latest_wsol_slot=init_pool.slot_0,
+            latest_target_reserve_raw=init_pool.initial_target_raw,
+            latest_target_slot=init_pool.slot_0,
             lp_supply_initial=init_pool.initial_lp_supply,
             last_creator_lp_balance=init_pool.initial_lp_supply,
             last_lp_sig=init_sig,
@@ -533,23 +685,13 @@ class Phase2Monitor:
         self.lp_mint_to_pool[init_pool.lp_mint] = init_pool.pool
         self.creator_lp_ata_to_pool[init_pool.creator_lp_ata] = init_pool.pool
         self.wsol_vault_to_pool[init_pool.wsol_vault] = init_pool.pool
+        self.target_vault_to_pool[init_pool.target_vault] = init_pool.pool
 
-        # Record initial reserve sample
-        self.state_db.record_reserve_event(
-            pool=init_pool.pool,
-            timestamp=t0_ts,
-            slot=init_pool.slot_0,
-            reserve_raw=init_pool.initial_wsol_raw,
-            delta_raw=0,
-            ratio_to_r0=1.0,
-            source="INITIALIZE",
-        )
-
-        # Immediately queue dynamic subscriptions for lp_mint, creator_lp_ata, wsol_vault
+        # Immediately queue dynamic subscriptions for lp_mint, creator_lp_ata, wsol_vault, target_vault, pool
         self._queue_pool_subscriptions(tp)
 
-        # Step 2: Immediate 1-shot getMultipleAccounts([target_mint, lp_mint, creator_lp_ata, wsol_vault, target_vault])
-        self._run_initial_accounts_check(tp)
+        # Step 2: Immediate 1-shot getMultipleAccounts + INITIALIZE reserve event with decoded decimals/fees
+        self._run_initial_accounts_check(tp, t0_ts=t0_ts)
 
         # Step 4: Immediate Slot-0 bundle check
         if self.cfg.slot0_bundle.enabled:
@@ -570,16 +712,57 @@ class Phase2Monitor:
         self._maybe_emit_candidate(tp)
         return tp
 
-    def _run_initial_accounts_check(self, tp: TrackedPool) -> None:
+    def _record_initialize_reserve_event(
+        self,
+        tp: TrackedPool,
+        *,
+        t0_ts: float,
+        init_fees_wsol: int = 0,
+        init_fees_target: int = 0,
+    ) -> None:
+        p_state = self._build_paired_price_state(
+            tp,
+            timestamp=t0_ts,
+            non_lp_fees_wsol_override=init_fees_wsol,
+            non_lp_fees_target_override=init_fees_target,
+        )
+        if tp.initial_price_wsol_per_token is None and p_state["price_ok"]:
+            tp.initial_price_wsol_per_token = p_state["price_wsol_per_token"]
+            p_state["price_over_p0"] = 1.0
+        self.state_db.record_reserve_event(
+            pool=tp.init.pool,
+            timestamp=t0_ts,
+            slot=tp.init.slot_0,
+            reserve_raw=tp.init.initial_wsol_raw,
+            delta_raw=0,
+            ratio_to_r0=1.0,
+            source="INITIALIZE",
+            target_reserve_raw=p_state["target_reserve_raw"],
+            effective_wsol_raw=p_state["effective_wsol_raw"],
+            effective_target_raw=p_state["effective_target_raw"],
+            wsol_slot=p_state["wsol_slot"],
+            target_slot=p_state["target_slot"],
+            stale_pair=p_state["stale_pair"],
+            price_ok=p_state["price_ok"],
+            price_wsol_per_token=p_state["price_wsol_per_token"],
+        )
+
+    def _run_initial_accounts_check(self, tp: TrackedPool, *, t0_ts: float | None = None) -> None:
+        init_ts = float(t0_ts if t0_ts is not None else (tp.init.block_time or self._now()))
         addrs = [
             tp.init.target_mint,
             tp.init.lp_mint,
             tp.init.creator_lp_ata,
             tp.init.wsol_vault,
             tp.init.target_vault,
+            tp.init.pool,
         ]
+        if tp.init.amm_config and tp.init.amm_config not in addrs:
+            addrs.append(tp.init.amm_config)
+
         acct_map, ctx_slot, err = self.rpc.get_multiple_accounts(addrs)
         if err:
+            self._record_initialize_reserve_event(tp, t0_ts=init_ts)
             self._mark_pool_degraded(tp, f"initial_getMultipleAccounts_failed:{err}")
             return
 
@@ -590,12 +773,33 @@ class Phase2Monitor:
             creator_lp_ata=tp.init.creator_lp_ata,
             wsol_vault=tp.init.wsol_vault,
             target_vault=tp.init.target_vault,
+            pool=tp.init.pool,
+            amm_config=tp.init.amm_config,
             context_slot=ctx_slot,
         )
+        tp.amm_config = snap["amm_config"] or tp.amm_config
+        tp.mint_decimals = snap["mint_decimals"]
+        tp.target_mint_program = snap["target_mint_program"]
         tp.mint_authority = snap["mint_authority"]
         tp.freeze_authority = snap["freeze_authority"]
         tp.permanent_delegate = snap["permanent_delegate"]
         tp.transfer_fee_bps = snap["transfer_fee_bps"]
+        tp.transfer_fee_max = snap["transfer_fee_max"]
+        tp.trade_fee_rate = snap["trade_fee_rate"]
+        tp.protocol_fee_rate = snap["protocol_fee_rate"]
+        tp.fund_fee_rate = snap["fund_fee_rate"]
+        tp.creator_fee_rate = snap["creator_fee_rate"]
+        tp.enable_creator_fee = snap["enable_creator_fee"]
+        tp.non_lp_fees_wsol = int(snap["non_lp_fees_wsol"] or 0)
+        tp.non_lp_fees_target = int(snap["non_lp_fees_target"] or 0)
+        tp.initial_effective_wsol_raw = snap["initial_effective_wsol_raw"]
+        tp.initial_effective_target_raw = snap["initial_effective_target_raw"]
+        tp.initial_price_wsol_per_token = reconstruct_price(
+            tp.initial_effective_wsol_raw,
+            tp.initial_effective_target_raw,
+            tp.mint_decimals,
+        )
+
         if snap["mint_supply_raw"] is not None:
             tp.mint_supply_raw = int(snap["mint_supply_raw"])
         if tp.lp_supply_initial is None and snap["lp_supply_raw"] is not None:
@@ -603,11 +807,39 @@ class Phase2Monitor:
         if snap["creator_lp_balance"] is not None:
             tp.last_creator_lp_balance = int(snap["creator_lp_balance"])
 
-        if snap["wsol_vault_balance"] is not None and snap["wsol_vault_balance"] != tp.init.initial_wsol_raw:
+        gma_matches_init = (
+            (snap["wsol_vault_balance"] is None or int(snap["wsol_vault_balance"]) == tp.init.initial_wsol_raw)
+            and (snap["target_vault_balance"] is None or int(snap["target_vault_balance"]) == tp.init.initial_target_raw)
+        )
+        self._record_initialize_reserve_event(
+            tp,
+            t0_ts=init_ts,
+            init_fees_wsol=tp.non_lp_fees_wsol if gma_matches_init else 0,
+            init_fees_target=tp.non_lp_fees_target if gma_matches_init else 0,
+        )
+
+        wsol_changed = (
+            snap["wsol_vault_balance"] is not None
+            and int(snap["wsol_vault_balance"]) != tp.init.initial_wsol_raw
+        )
+        target_changed = (
+            snap["target_vault_balance"] is not None
+            and int(snap["target_vault_balance"]) != tp.init.initial_target_raw
+        )
+        if wsol_changed or target_changed:
+            gma_slot = ctx_slot if ctx_slot is not None else tp.init.slot_0
+            if snap["target_vault_balance"] is not None:
+                tp.latest_target_reserve_raw = int(snap["target_vault_balance"])
+                tp.latest_target_slot = gma_slot
+            gma_wsol = (
+                int(snap["wsol_vault_balance"])
+                if snap["wsol_vault_balance"] is not None
+                else tp.init.initial_wsol_raw
+            )
             self.on_wsol_vault_account_update(
                 tp.init.pool,
-                int(snap["wsol_vault_balance"]),
-                slot=ctx_slot,
+                gma_wsol,
+                slot=gma_slot,
                 timestamp=float(self._now()),
                 source="INITIAL_GMA",
             )
@@ -718,6 +950,16 @@ class Phase2Monitor:
         if err or not res:
             tp.holder_status = "DEGRADED"
             tp.holder_confirmed = False
+            self.state_db.record_holder_check(
+                pool=tp.init.pool,
+                measured_at=check_ts,
+                provisional=is_provisional,
+                top1_share=None,
+                top5_share=None,
+                top10_share=None,
+                holder_status="DEGRADED",
+                degraded=True,
+            )
             self._mark_pool_degraded(tp, f"holder_check_failed:{err}")
             return
 
@@ -732,11 +974,35 @@ class Phase2Monitor:
         if hc.degraded:
             tp.holder_status = "DEGRADED"
             tp.holder_confirmed = False
+            self.state_db.record_holder_check(
+                pool=tp.init.pool,
+                measured_at=check_ts,
+                provisional=is_provisional,
+                top1_share=None,
+                top5_share=None,
+                top10_share=None,
+                holder_status="DEGRADED",
+                degraded=True,
+            )
             self._mark_pool_degraded(tp, f"holder_check_degraded:{','.join(hc.reasons)}")
             return
 
         tp.holder_check_count += 1
         status_now = "WARN_HOLDER_CONCENTRATION" if hc.warn_holder_concentration else "OK"
+
+        # Persist numeric shares on EVERY check (provisional t=0 and 180s/300s rechecks, OK or WARN)
+        self.state_db.record_holder_check(
+            pool=tp.init.pool,
+            measured_at=check_ts,
+            provisional=is_provisional,
+            top1_share=hc.top1_share,
+            top5_share=hc.top5_share,
+            top10_share=hc.top10_share,
+            vault_share=hc.vault_share,
+            non_vault_accounts_count=hc.non_vault_accounts_count,
+            holder_status=status_now,
+            degraded=False,
+        )
 
         # Step 2: t=0 measurement is strictly provisional; store in state_db & JSONL field, never emit WARN at t=0.
         if is_provisional:
@@ -1175,6 +1441,30 @@ class Phase2Monitor:
             # Never classify by balance drop alone — inspect actual instructions/logs via signature fetch
             self.replay_pool_lp_signatures(pool, received_at=received_at)
 
+    def on_pool_state_account_update(
+        self,
+        pool: str,
+        raw_bytes: bytes,
+        *,
+        owner: str = RAYDIUM_CPMM_PROGRAM_ID,
+        slot: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Handle accountSubscribe(pool) CPMM PoolState updates to track accumulated non-LP fees."""
+        tp = self.pools.get(pool)
+        if tp is None:
+            return None
+        info = parse_pool_state(raw_bytes, owner, pool_address=tp.init.pool)
+        if info.status != "OK":
+            return None
+        tp.non_lp_fees_wsol = int(info.non_lp_fees_wsol)
+        tp.non_lp_fees_target = int(info.non_lp_fees_target)
+        tp.enable_creator_fee = bool(info.enable_creator_fee)
+        return {
+            "slot": slot,
+            "non_lp_fees_wsol": tp.non_lp_fees_wsol,
+            "non_lp_fees_target": tp.non_lp_fees_target,
+        }
+
     def on_wsol_vault_account_update(
         self,
         pool: str,
@@ -1185,7 +1475,7 @@ class Phase2Monitor:
         timestamp: float | None = None,
         source: str = "WS_ACCOUNT",
     ) -> dict[str, Any] | None:
-        """Handle sub-minute accountSubscribe(wsol_vault) reserve updates and evaluate momentum."""
+        """Handle sub-minute accountSubscribe(wsol_vault) reserve updates, pair with target_vault, and evaluate momentum."""
         tp = self.pools.get(pool)
         if tp is None:
             return None
@@ -1198,6 +1488,10 @@ class Phase2Monitor:
             reserve_raw = int(v.amount)
 
         ts = float(timestamp if timestamp is not None else self._now())
+        tp.latest_wsol_reserve_raw = reserve_raw
+        tp.latest_wsol_slot = int(slot) if slot is not None else None
+        p_state = self._build_paired_price_state(tp, timestamp=ts)
+
         sample = tp.momentum.add_sample(timestamp=ts, reserve_raw=reserve_raw, slot=slot)
         self.state_db.record_reserve_event(
             pool=tp.init.pool,
@@ -1207,7 +1501,40 @@ class Phase2Monitor:
             delta_raw=sample.delta_raw,
             ratio_to_r0=sample.ratio_to_r0,
             source=source,
+            target_reserve_raw=p_state["target_reserve_raw"],
+            effective_wsol_raw=p_state["effective_wsol_raw"],
+            effective_target_raw=p_state["effective_target_raw"],
+            wsol_slot=p_state["wsol_slot"],
+            target_slot=p_state["target_slot"],
+            stale_pair=p_state["stale_pair"],
+            price_ok=p_state["price_ok"],
+            price_wsol_per_token=p_state["price_wsol_per_token"],
         )
+
+        if (
+            slot is not None
+            and p_state["price_ok"]
+            and p_state["wsol_reserve_raw"] is not None
+            and p_state["target_reserve_raw"] is not None
+            and p_state["effective_wsol_raw"] is not None
+            and p_state["effective_target_raw"] is not None
+            and p_state["wsol_slot"] is not None
+            and p_state["target_slot"] is not None
+        ):
+            self.state_db.update_landmark_price_same_slot(
+                pool=tp.init.pool,
+                slot=int(slot),
+                wsol_reserve_raw=p_state["wsol_reserve_raw"],
+                target_reserve_raw=p_state["target_reserve_raw"],
+                effective_wsol_raw=p_state["effective_wsol_raw"],
+                effective_target_raw=p_state["effective_target_raw"],
+                wsol_slot=p_state["wsol_slot"],
+                target_slot=p_state["target_slot"],
+                stale_pair=p_state["stale_pair"],
+                price_ok=p_state["price_ok"],
+                price_wsol_per_token=p_state["price_wsol_per_token"],
+                price_over_p0=p_state["price_over_p0"],
+            )
 
         # Trigger scheduled holder concentration rechecks (e.g. at 180s, 300s)
         self._run_due_holder_rechecks(tp, as_of_ts=ts)
@@ -1242,7 +1569,93 @@ class Phase2Monitor:
             "delta_5m_pct": snap.delta_5m_pct,
             "rolling_pct": snap.rolling_pct,
             "latest_ratio_to_r0": snap.latest_ratio_to_r0,
+            "price_ok": p_state["price_ok"],
+            "stale_pair": p_state["stale_pair"],
+            "price_wsol_per_token": p_state["price_wsol_per_token"],
         }
+
+    def on_target_vault_account_update(
+        self,
+        pool: str,
+        raw_bytes_or_amount: bytes | int,
+        *,
+        owner: str = SPL_TOKEN_PROGRAM_ID,
+        slot: int | None = None,
+        timestamp: float | None = None,
+        source: str = "WS_TARGET_VAULT",
+    ) -> dict[str, Any] | None:
+        """Handle sub-minute accountSubscribe(target_vault) updates and persist paired vault/price row."""
+        tp = self.pools.get(pool)
+        if tp is None:
+            return None
+        if isinstance(raw_bytes_or_amount, int):
+            target_raw = raw_bytes_or_amount
+        else:
+            v = parse_vault_account(raw_bytes_or_amount, owner, vault_address=tp.init.target_vault)
+            if v.status != "OK" or v.amount is None:
+                return None
+            target_raw = int(v.amount)
+
+        ts = float(timestamp if timestamp is not None else self._now())
+        tp.latest_target_reserve_raw = target_raw
+        tp.latest_target_slot = int(slot) if slot is not None else None
+        p_state = self._build_paired_price_state(tp, timestamp=ts)
+
+        wsol_raw = (
+            int(tp.latest_wsol_reserve_raw)
+            if tp.latest_wsol_reserve_raw is not None
+            else tp.init.initial_wsol_raw
+        )
+        delta_raw = wsol_raw - tp.init.initial_wsol_raw
+        ratio_to_r0 = round(wsol_raw / tp.init.initial_wsol_raw, 6)
+
+        self.state_db.record_reserve_event(
+            pool=tp.init.pool,
+            timestamp=ts,
+            slot=slot,
+            reserve_raw=wsol_raw,
+            delta_raw=delta_raw,
+            ratio_to_r0=ratio_to_r0,
+            source=source,
+            target_reserve_raw=p_state["target_reserve_raw"],
+            effective_wsol_raw=p_state["effective_wsol_raw"],
+            effective_target_raw=p_state["effective_target_raw"],
+            wsol_slot=p_state["wsol_slot"],
+            target_slot=p_state["target_slot"],
+            stale_pair=p_state["stale_pair"],
+            price_ok=p_state["price_ok"],
+            price_wsol_per_token=p_state["price_wsol_per_token"],
+        )
+
+        if (
+            slot is not None
+            and p_state["price_ok"]
+            and p_state["wsol_reserve_raw"] is not None
+            and p_state["target_reserve_raw"] is not None
+            and p_state["effective_wsol_raw"] is not None
+            and p_state["effective_target_raw"] is not None
+            and p_state["wsol_slot"] is not None
+            and p_state["target_slot"] is not None
+        ):
+            self.state_db.update_landmark_price_same_slot(
+                pool=tp.init.pool,
+                slot=int(slot),
+                wsol_reserve_raw=p_state["wsol_reserve_raw"],
+                target_reserve_raw=p_state["target_reserve_raw"],
+                effective_wsol_raw=p_state["effective_wsol_raw"],
+                effective_target_raw=p_state["effective_target_raw"],
+                wsol_slot=p_state["wsol_slot"],
+                target_slot=p_state["target_slot"],
+                stale_pair=p_state["stale_pair"],
+                price_ok=p_state["price_ok"],
+                price_wsol_per_token=p_state["price_wsol_per_token"],
+                price_over_p0=p_state["price_over_p0"],
+            )
+
+        self._run_due_holder_rechecks(tp, as_of_ts=ts)
+        self._capture_due_landmarks(tp, as_of_ts=ts)
+        self._persist_pool(tp)
+        return p_state
 
     def _maybe_emit_candidate(self, tp: TrackedPool) -> bool:
         """Emit CANDIDATE_LP_PROTECTED_MOMENTUM iff ALL 4 criteria pass (with confirmed holder status) and not DEGRADED/GAP_AFFECTED."""
@@ -1436,9 +1849,9 @@ class Phase2Monitor:
             )
             recovered_events += cnt
 
-            # Refresh wsol_vault & creator_lp_ata balances after reconnect using fresh timestamp
+            # Refresh pool, wsol_vault, target_vault & creator_lp_ata balances atomically after reconnect
             acct_map, ctx_slot, gma_err = self.rpc.get_multiple_accounts(
-                [tp.init.wsol_vault, tp.init.creator_lp_ata]
+                [tp.init.pool, tp.init.wsol_vault, tp.init.target_vault, tp.init.creator_lp_ata]
             )
             if not gma_err:
                 snap = parse_initial_accounts_snapshot(
@@ -1448,8 +1861,16 @@ class Phase2Monitor:
                     creator_lp_ata=tp.init.creator_lp_ata,
                     wsol_vault=tp.init.wsol_vault,
                     target_vault=tp.init.target_vault,
+                    pool=tp.init.pool,
+                    amm_config=tp.amm_config,
                     context_slot=ctx_slot,
                 )
+                if snap["pool_state_present"]:
+                    tp.non_lp_fees_wsol = int(snap["non_lp_fees_wsol"] or 0)
+                    tp.non_lp_fees_target = int(snap["non_lp_fees_target"] or 0)
+                if snap["target_vault_balance"] is not None:
+                    tp.latest_target_reserve_raw = int(snap["target_vault_balance"])
+                    tp.latest_target_slot = ctx_slot
                 if snap["wsol_vault_balance"] is not None:
                     refresh_ts = float(now_ts if now_ts is not None else self._now())
                     self.on_wsol_vault_account_update(
@@ -1870,12 +2291,21 @@ class Phase2Monitor:
                                 raw_b = base64.b64decode(data_field[0])
                             elif isinstance(data_field, str) and data_field:
                                 raw_b = base64.b64decode(data_field)
-                            if raw_b is not None:
-                                if addr == self.pools[pool_addr].init.wsol_vault:
+                            if raw_b is not None and pool_addr in self.pools:
+                                tp_obj = self.pools[pool_addr]
+                                if addr == tp_obj.init.wsol_vault:
                                     self.on_wsol_vault_account_update(
                                         pool_addr, raw_b, owner=owner, slot=slot
                                     )
-                                elif addr == self.pools[pool_addr].init.creator_lp_ata:
+                                elif addr == tp_obj.init.target_vault:
+                                    self.on_target_vault_account_update(
+                                        pool_addr, raw_b, owner=owner, slot=slot
+                                    )
+                                elif addr == tp_obj.init.pool:
+                                    self.on_pool_state_account_update(
+                                        pool_addr, raw_b, owner=owner, slot=slot
+                                    )
+                                elif addr == tp_obj.init.creator_lp_ata:
                                     self.on_creator_lp_ata_account_update(
                                         pool_addr, raw_b, owner=owner, slot=slot
                                     )
