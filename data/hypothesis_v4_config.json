@@ -1,0 +1,275 @@
+{
+  "schema_version": "hypothesis_v4.0",
+  "status": "PREREGISTERED_FORWARD_ONLY",
+  "created_date": "2026-11-29",
+  "base_git_head": "6831b0bd77803602ad0929f2b685825a767783f5",
+  "supersedes_retrospectively": false,
+  "prior_history_preserved": {
+    "v1_preregistration_commit": "cde905315d6d75b51a5dee3a302ba074f0107948",
+    "v1_verdict": "INSUFFICIENT_DATA",
+    "v2_preregistration_commit": "542c288c81ebc8dc462c18542cfe2011b8f9e845",
+    "v2_1_amendments_commit": "0b2147cb45b7c293547b9bf81bc36f70ba63905e",
+    "v2_1_closure_commit": "879fb4f06cec81ef89085b763d576a13f4b86241",
+    "v3_preregistration_commit": "a82a32b1cb304ce7ea1abd2492b4557866bbfce3",
+    "v3_closure_commit": "165f0a33c7bcb1409f346e7f3ef2fc47bab581a9",
+    "v4_brainstorm_commit": "6831b0bd77803602ad0929f2b685825a767783f5"
+  },
+  "mode": {
+    "read_only": true,
+    "live_trading_enabled": false,
+    "historical_pnl_used_in_design": false,
+    "data_source": "prospective_live_scientific_collector_only"
+  },
+  "time_availability_requirements": {
+    "require_explicit_vault_rpc_request_started_at": true,
+    "require_explicit_vault_rpc_received_at": true,
+    "reject_if_vault_rpc_received_at_missing": true,
+    "missing_timestamp_status": "TIME_AVAILABILITY_UNVERIFIED",
+    "entry_window_timestamp_field": "vault_rpc_received_at",
+    "exit_window_timestamp_field": "vault_rpc_received_at",
+    "require_entry_rpc_request_started_after_min_delay": true,
+    "require_exit_rpc_request_started_after_min_delay": true,
+    "abort_on_config_sha256_mismatch": true,
+    "config_drift_abort_status": "CONFIG_DRIFT_ABORT"
+  },
+  "common_pool_eligibility": {
+    "dex": "raydium_cpmm",
+    "program_id": "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+    "quote_mint": "So11111111111111111111111111111111111111112",
+    "initialize_discriminator": "afaf6d1f0d989bed",
+    "require_verified_t0": true,
+    "exclude_migrations": true,
+    "exclude_failed_start": true,
+    "allowed_target_token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "allow_token_2022": false,
+    "required_trade_fee_rate": 2500,
+    "max_entries_per_pool": 1,
+    "required_fields_by_scope": {
+      "pool_level": [
+        "mint_decimals",
+        "wsol_is_token_0",
+        "trade_fee_rate",
+        "protocol_fee_rate",
+        "fund_fee_rate",
+        "creator_fee_rate",
+        "creator_fee_on",
+        "enable_creator_fee",
+        "initial_k_raw"
+      ],
+      "entry_snapshot": [
+        "target_reserve_raw",
+        "effective_wsol_raw",
+        "effective_target_raw",
+        "vault_rpc_request_started_at",
+        "vault_rpc_received_at"
+      ]
+    }
+  },
+  "variants": {
+    "primary_variant_id": "H4_C1",
+    "secondary_variant_id": "H4_C4",
+    "independent_virtual_books_per_variant": true,
+    "definitions": [
+      {
+        "variant_id": "H4_C1",
+        "name": "LOW_FRICTION_JUP_CONVERGENCE_5M",
+        "role": "PRIMARY",
+        "used_for_stopping_and_verdict": true,
+        "filter": {
+          "r0_min_sol": 0.2,
+          "r0_max_sol": 100.0,
+          "r0_min_lamports": 200000000,
+          "r0_max_lamports": 100000000000,
+          "trade_fee_rate": 2500
+        },
+        "signal": {
+          "t_decision_minutes": 5,
+          "t_decision_seconds": 300.0,
+          "signal_window_lookback_seconds": 90.0,
+          "signal_snapshot_selector": "last_in_window",
+          "signal_timestamp_rule": "both vault_rpc_received_at and jup_quote_completed_at (snapshots.taken_at) in [t_decision - 90.0, t_decision]",
+          "required_quote_status": "FOUND",
+          "max_quote_divergence_bps": 300.0,
+          "min_rt_01_bps": 9000,
+          "terminal_5m_min_ratio_strict": 1.05,
+          "terminal_5m_exact_integer_rule": "reserve_raw_5m * 100 > initial_wsol_raw * 105",
+          "required_signal_fields": [
+            "reserve_raw",
+            "quote_status",
+            "quote_divergence_bps",
+            "rt_01_bps",
+            "vault_rpc_received_at",
+            "taken_at"
+          ]
+        },
+        "entry": {
+          "execution_window_min_delay_seconds": 1.0,
+          "execution_window_max_delay_seconds": 90.0,
+          "entry_snapshot_selector": "first_in_window"
+        },
+        "exit_rule_id": "TP50_SL25_TIME30M"
+      },
+      {
+        "variant_id": "H4_C4",
+        "name": "K_INTACT_DEEP_LIQUIDITY_10M",
+        "role": "SECONDARY_SENSITIVITY",
+        "used_for_stopping_and_verdict": false,
+        "filter": {
+          "r0_min_sol": 0.2,
+          "r0_max_sol": 100.0,
+          "r0_min_lamports": 200000000,
+          "r0_max_lamports": 100000000000,
+          "trade_fee_rate": 2500
+        },
+        "signal": {
+          "t_decision_minutes": 10,
+          "t_decision_seconds": 600.0,
+          "signal_window_lookback_seconds": 90.0,
+          "signal_snapshot_selector": "last_in_window",
+          "signal_timestamp_field": "vault_rpc_received_at",
+          "require_k_intact": true,
+          "k_intact_exact_integer_rule": "k_raw_10m >= initial_k_raw",
+          "min_rt_01_bps": 9200,
+          "terminal_10m_min_ratio_strict": 1.1,
+          "terminal_10m_exact_integer_rule": "reserve_raw_10m * 100 > initial_wsol_raw * 110",
+          "required_signal_fields": [
+            "reserve_raw",
+            "k_raw",
+            "rt_01_bps",
+            "vault_rpc_received_at"
+          ]
+        },
+        "entry": {
+          "execution_window_min_delay_seconds": 1.0,
+          "execution_window_max_delay_seconds": 90.0,
+          "entry_snapshot_selector": "first_in_window"
+        },
+        "exit_rule_id": "TP50_SL25_TIME25M"
+      }
+    ]
+  },
+  "exit_rules": {
+    "TP50_SL25_TIME30M": {
+      "rule_id": "TP50_SL25_TIME30M",
+      "trigger_priority_on_same_snapshot": [
+        "TAKE_PROFIT",
+        "STOP_LOSS",
+        "TIMEOUT"
+      ],
+      "take_profit_net_pct": 0.50,
+      "stop_loss_net_pct": -0.25,
+      "max_hold_minutes": 30,
+      "max_hold_seconds": 1800.0,
+      "execution_window_min_delay_seconds": 1.0,
+      "execution_window_max_delay_seconds": 90.0,
+      "exit_snapshot_selector": "first_in_window",
+      "incomplete_exit_handling": {
+        "missing_snapshot_status": "EXIT_DATA_MISSING",
+        "zero_liquidity_or_zero_out_status": "EXIT_UNEXECUTABLE",
+        "t_exit_formula": "t_trigger + 90.0",
+        "t_exit_offset_seconds": 90.0,
+        "gross_return_sol": 0.0,
+        "charge_exit_tx_fees": true,
+        "charge_unclosed_ata_rent_sol": 0.00203928,
+        "outcome_label": "loss"
+      }
+    },
+    "TP50_SL25_TIME25M": {
+      "rule_id": "TP50_SL25_TIME25M",
+      "trigger_priority_on_same_snapshot": [
+        "TAKE_PROFIT",
+        "STOP_LOSS",
+        "TIMEOUT"
+      ],
+      "take_profit_net_pct": 0.50,
+      "stop_loss_net_pct": -0.25,
+      "max_hold_minutes": 25,
+      "max_hold_seconds": 1500.0,
+      "execution_window_min_delay_seconds": 1.0,
+      "execution_window_max_delay_seconds": 90.0,
+      "exit_snapshot_selector": "first_in_window",
+      "incomplete_exit_handling": {
+        "missing_snapshot_status": "EXIT_DATA_MISSING",
+        "zero_liquidity_or_zero_out_status": "EXIT_UNEXECUTABLE",
+        "t_exit_formula": "t_trigger + 90.0",
+        "t_exit_offset_seconds": 90.0,
+        "gross_return_sol": 0.0,
+        "charge_exit_tx_fees": true,
+        "charge_unclosed_ata_rent_sol": 0.00203928,
+        "outcome_label": "loss"
+      }
+    }
+  },
+  "position_sizing_and_portfolio": {
+    "formula": "min(0.03 * R0_sol, 0.20)",
+    "exact_lamports_formula": "min((initial_wsol_raw * 3) // 100, 200000000)",
+    "r0_fraction": 0.03,
+    "max_position_sol": 0.20,
+    "max_position_lamports": 200000000,
+    "min_position_sol_at_r0_floor": 0.006,
+    "initial_virtual_capital_sol": 2.0,
+    "max_concurrent_open_capital_sol": 2.0,
+    "max_concurrent_open_capital_lamports": 2000000000,
+    "open_positions_reserve_capital": true,
+    "open_interval_definition": "[t_entry, t_exit)",
+    "entry_capital_check": "sum_open_positions_lamports + new_position_lamports <= 2000000000",
+    "on_insufficient_capital": "SKIP_IMMEDIATELY_NO_WAIT",
+    "insufficient_capital_skip_reason": "CAPITAL_LIMIT_EXCEEDED"
+  },
+  "cost_model": {
+    "cpmm_curve_fees": {
+      "use_pool_exact_integer_math": true,
+      "function": "cpmm_swap_base_input",
+      "fields": [
+        "trade_fee_rate",
+        "protocol_fee_rate",
+        "fund_fee_rate",
+        "creator_fee_rate",
+        "creator_fee_on",
+        "enable_creator_fee"
+      ],
+      "no_double_deduction_of_protocol_and_fund_fees": true
+    },
+    "extra_execution_slippage_bps_per_side": 100,
+    "extra_execution_slippage_pct_per_side": 0.01,
+    "priority_fee_sol_per_tx": 0.0005,
+    "base_network_fee_sol_per_tx": 0.000005,
+    "total_fixed_fee_sol_per_side": 0.000505,
+    "total_fixed_fee_sol_roundtrip": 0.00101,
+    "total_fixed_fee_lamports_roundtrip": 1010000,
+    "ata_rent_sol_if_unclosed": 0.00203928,
+    "ata_rent_lamports_if_unclosed": 2039280
+  },
+  "stopping_and_verdict_criteria": {
+    "evaluated_on_variant": "H4_C1",
+    "secondary_variant_can_override_verdict": false,
+    "closed_trade_sort_order": [
+      "t_exit ASC",
+      "obs_id ASC"
+    ],
+    "max_collection_days": 14,
+    "max_collection_seconds": 1209600,
+    "target_trades_n": 100,
+    "early_stop_checkpoint_trades_n": 50,
+    "boundary_wind_down_policy": {
+      "on_14_days_or_100_closed_trades_or_early_fail": "STOP_NEW_ENTRIES_AND_CLOSE_OPEN_POSITIONS_NORMALLY",
+      "discard_open_positions": false,
+      "include_wind_down_closed_trades_in_final_metrics": true
+    },
+    "pass_criteria": {
+      "min_trades_n": 100,
+      "min_mean_net_pnl_sol": 0.01,
+      "min_win_rate": 0.40,
+      "max_drawdown_pct_of_initial_capital": 0.20,
+      "max_drawdown_sol": 0.40
+    },
+    "early_fail_rules": {
+      "mean_net_pnl_lt_0_at_n_50": true,
+      "max_drawdown_pct_gt_20_before_or_at_n_50": true,
+      "max_drawdown_pct_gt_20_at_any_n": true
+    },
+    "timeout_rule": {
+      "if_final_closed_n_lt_100_after_14_days_wind_down_and_not_early_failed": "INSUFFICIENT_DATA"
+    }
+  }
+}
