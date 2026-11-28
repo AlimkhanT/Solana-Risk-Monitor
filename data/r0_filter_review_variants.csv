@@ -1,0 +1,7 @@
+option,r0_range,split,n_total,n_failed_start_0,n_basic_fields_ok,n_token2022_excluded,n_honest_eligible,n_win_2m,n_win_5m,entries_2m_gt10_all,entries_2m_gt10_norep,entries_2m_gt20_all,entries_2m_gt20_norep,entries_2m_gt40_all,entries_2m_gt40_norep,entries_5m_gt10_all,entries_5m_gt10_norep,entries_5m_gt20_all,entries_5m_gt20_norep,entries_5m_gt40_all,entries_5m_gt40_norep
+A,"[1, 100] SOL",DEV,121,76,76,12,64,62,63,28,22,19,16,13,10,23,16,17,14,11,8
+A,"[1, 100] SOL",K17,9,6,6,2,4,4,4,3,1,2,0,0,0,0,0,0,0,0,0
+B,"[0.1, 100] SOL",DEV,414,336,336,25,311,307,307,82,68,55,45,33,24,67,50,50,37,40,27
+B,"[0.1, 100] SOL",K17,32,24,24,3,21,21,21,6,3,5,2,1,0,4,2,3,2,1,0
+C,"[0.25, 100] SOL",DEV,262,194,194,20,174,172,172,47,36,31,24,21,14,39,26,32,23,24,15
+C,"[0.25, 100] SOL",K17,24,16,16,3,13,13,13,4,1,3,0,1,0,2,1,2,1,1,0
