@@ -1,0 +1,276 @@
+{
+  "schema_version": "loss_diagnostics_v1",
+  "analysis_date": "2026-11-29",
+  "source_commit": "3472970b0336c4959f866d92a246eff551b3c750",
+  "dataset": {
+    "split": "DEV",
+    "cohorts": [
+      "K5",
+      "K6",
+      "K7",
+      "K8",
+      "K9",
+      "K10",
+      "K11",
+      "K12",
+      "K13",
+      "K14",
+      "K15",
+      "K16"
+    ],
+    "obs_id_range": [
+      123,
+      601
+    ],
+    "total_pools_exported_csv": 479,
+    "working_pools_count": 395,
+    "k17_hold_read": false,
+    "sqlite_uri_mode": "ro"
+  },
+  "selected_exploratory_basis": {
+    "hypothesis": "Hypothesis v4 (fd2cb88, PRIMARY H4_C1, TP50_SL25_TIME30M, archive_bracketed)",
+    "recalculated_pnl": false,
+    "n_entered_trades": 69,
+    "n_loss_net_lt_0": 52,
+    "n_profit_net_ge_0": 17,
+    "why_v4_selected": "Largest sample among v2.1 (n=55), v3 (n=56), and v4 (n=69) with 17 positive vs 52 negative trades."
+  },
+  "dev_479_context_for_v4_pre_filtered_features": {
+    "token_program_counts_across_395_working_pools": {
+      "SPL_TOKEN": 370,
+      "Token-2022": 25,
+      "UNKNOWN": 0
+    },
+    "trade_fee_rate_counts_across_395_working_pools": {
+      "2500_bps": 390,
+      "40000_bps": 5
+    },
+    "enable_creator_fee_nonzero_across_395_working_pools": 0
+  },
+  "groups": {
+    "LOSS": {
+      "n": 52,
+      "R0_sol": {
+        "count": 52,
+        "mean": 1.802667,
+        "median": 0.55,
+        "std": 2.769799,
+        "q25": 0.21,
+        "q75": 1.1,
+        "min": 0.2,
+        "max": 9.0
+      },
+      "first_time_creator_count": 36,
+      "first_time_creator_share": 0.6923,
+      "spl_token_count": 52,
+      "spl_token_share": 1.0,
+      "token_2022_share": 0.0,
+      "trade_fee_rate": {
+        "count": 52,
+        "mean": 2500.0,
+        "median": 2500.0,
+        "std": 0.0,
+        "q25": 2500.0,
+        "q75": 2500.0,
+        "min": 2500.0,
+        "max": 2500.0
+      },
+      "quote_divergence_bps": {
+        "count": 52,
+        "mean": 33.730769,
+        "median": 0.0,
+        "std": 71.009283,
+        "q25": 0.0,
+        "q75": 25.0,
+        "min": 0.0,
+        "max": 271.0
+      },
+      "rt_01_bps": {
+        "count": 52,
+        "mean": 9956.0,
+        "median": 9953.5,
+        "std": 5.477226,
+        "q25": 9951.0,
+        "q75": 9961.0,
+        "min": 9948.0,
+        "max": 9964.0
+      },
+      "enable_creator_fee_share": 0.0,
+      "creator_fee_on_nonzero_share": 0.0,
+      "cohort_counts": {
+        "K5": 12,
+        "K6": 4,
+        "K7": 2,
+        "K8": 4,
+        "K9": 1,
+        "K10": 3,
+        "K11": 3,
+        "K12": 3,
+        "K13": 9,
+        "K14": 4,
+        "K15": 1,
+        "K16": 6
+      }
+    },
+    "PROFIT_OR_BE": {
+      "n": 17,
+      "R0_sol": {
+        "count": 17,
+        "mean": 2.775481,
+        "median": 1.0,
+        "std": 4.268013,
+        "q25": 0.3,
+        "q75": 2.0,
+        "min": 0.2,
+        "max": 15.0
+      },
+      "first_time_creator_count": 15,
+      "first_time_creator_share": 0.8824,
+      "spl_token_count": 17,
+      "spl_token_share": 1.0,
+      "token_2022_share": 0.0,
+      "trade_fee_rate": {
+        "count": 17,
+        "mean": 2500.0,
+        "median": 2500.0,
+        "std": 0.0,
+        "q25": 2500.0,
+        "q75": 2500.0,
+        "min": 2500.0,
+        "max": 2500.0
+      },
+      "quote_divergence_bps": {
+        "count": 17,
+        "mean": 14.941176,
+        "median": 0.0,
+        "std": 49.082164,
+        "q25": 0.0,
+        "q75": 0.0,
+        "min": 0.0,
+        "max": 198.0
+      },
+      "rt_01_bps": {
+        "count": 17,
+        "mean": 9953.823529,
+        "median": 9953.0,
+        "std": 4.17186,
+        "q25": 9950.0,
+        "q75": 9957.0,
+        "min": 9948.0,
+        "max": 9961.0
+      },
+      "enable_creator_fee_share": 0.0,
+      "creator_fee_on_nonzero_share": 0.0,
+      "cohort_counts": {
+        "K5": 2,
+        "K6": 1,
+        "K7": 1,
+        "K8": 6,
+        "K9": 0,
+        "K10": 1,
+        "K11": 1,
+        "K12": 1,
+        "K13": 3,
+        "K14": 0,
+        "K15": 0,
+        "K16": 1
+      }
+    }
+  },
+  "statistical_tests": {
+    "R0_sol": {
+      "welch_t_raw": {
+        "t_stat": -0.881084,
+        "df": 20.59,
+        "p_value": 0.388443
+      },
+      "welch_t_log10": {
+        "t_stat": -0.793354,
+        "df": 24.23,
+        "p_value": 0.435272
+      },
+      "mann_whitney_u": {
+        "u_stat_loss": 377.5,
+        "r_loss_mean": 33.76,
+        "r_profit_mean": 38.79,
+        "z_stat": -0.897801,
+        "p_asymptotic": 0.369291,
+        "p_permutation_10k": 0.365563
+      }
+    },
+    "R0_lt_0_50_sol_2x2": {
+      "table": [
+        [
+          24,
+          28
+        ],
+        [
+          7,
+          10
+        ]
+      ],
+      "chi2_df1": 0.128279,
+      "p_chi2": 0.720223,
+      "p_fisher_exact": 0.784407
+    },
+    "first_time_creator_2x2": {
+      "table": [
+        [
+          16,
+          36
+        ],
+        [
+          2,
+          15
+        ]
+      ],
+      "chi2_df1": 2.399787,
+      "p_chi2": 0.121352,
+      "p_fisher_exact": 0.202556
+    },
+    "token_program_SPL_vs_2022": {
+      "status": "INVARIANT_INSIDE_V4_100PCT_SPL_TOKEN"
+    },
+    "trade_fee_rate_2500": {
+      "status": "INVARIANT_INSIDE_V4_100PCT_2500_BPS"
+    },
+    "enable_creator_fee": {
+      "status": "INVARIANT_INSIDE_V4_100PCT_DISABLED"
+    },
+    "quote_divergence_bps": {
+      "welch_t": {
+        "t_stat": 1.21622,
+        "df": 39.57,
+        "p_value": 0.231106
+      },
+      "mann_whitney_u": {
+        "u_stat_loss": 514.5,
+        "r_loss_mean": 36.39,
+        "r_profit_mean": 30.74,
+        "z_stat": 1.32589,
+        "p_asymptotic": 0.184876,
+        "p_permutation_10k": 0.192881
+      }
+    },
+    "rt_01_bps": {
+      "welch_t": {
+        "t_stat": 1.720268,
+        "df": 35.57,
+        "p_value": 0.094074
+      },
+      "mann_whitney_u": {
+        "u_stat_loss": 540.5,
+        "r_loss_mean": 36.89,
+        "r_profit_mean": 29.21,
+        "z_stat": 1.373562,
+        "p_asymptotic": 0.169578,
+        "p_permutation_10k": 0.168683
+      }
+    },
+    "cohort_distribution_K5_K16": {
+      "chi2": 10.0902,
+      "df": 11,
+      "p_permutation_10k": 0.565643
+    }
+  }
+}
