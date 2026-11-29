@@ -38,6 +38,8 @@ class RpcAccountLookup:
     context_slot: int | None
     error: str | None
     batch_raw_ref: str | None
+    vault_rpc_request_started_at: float | None = None
+    vault_rpc_received_at: float | None = None
 
 
 def ingest_saved_check(c, raw_dir, check_id, at, reserve, status, payload):
@@ -85,6 +87,7 @@ def _fetch_accounts_batched(
     now_ts: float,
     raw_dir: Path | None = None,
     stage: str = "rpc_batch",
+    now_func=None,
 ) -> dict[str, RpcAccountLookup]:
     """Fetch 1 or more accounts via SolanaRpc, using get_account for 1 address and getMultipleAccounts (chunks <= 100) for >1.
 
@@ -95,6 +98,7 @@ def _fetch_accounts_batched(
     if not rpc_client or not addresses:
         return {}
 
+    clock = now_func if now_func is not None else time.time
     unique_addrs: list[str] = []
     seen: set[str] = set()
     for a in addresses:
@@ -115,6 +119,7 @@ def _fetch_accounts_batched(
                 )
             continue
 
+        vault_rpc_request_started_at = float(clock())
         if hasattr(rpc_client, "get_multiple_accounts"):
             chunks = rpc_client.get_multiple_accounts(chunk_addrs, chunk_size=MAX_MULTIPLE_ACCOUNTS)
             chunk = chunks[0]
@@ -166,6 +171,7 @@ def _fetch_accounts_batched(
                     context_slot=ctx_slot,
                     error=first_err,
                 )
+        vault_rpc_received_at = float(clock())
 
         # 1 Helius RPC credit per chunk request (official standard tier: 1 credit per getAccountInfo / getMultipleAccounts call)
         db.increment_usage(conn, day_str, "helius_rpc", 1)
@@ -183,6 +189,8 @@ def _fetch_accounts_batched(
                     "addresses": chunk.addresses,
                     "contextSlot": chunk.context_slot,
                     "error": chunk.error,
+                    "vault_rpc_request_started_at": vault_rpc_request_started_at,
+                    "vault_rpc_received_at": vault_rpc_received_at,
                     "raw_rpc": chunk.raw_text,
                 },
                 ensure_ascii=False,
@@ -195,6 +203,8 @@ def _fetch_accounts_batched(
                 context_slot=chunk.context_slot,
                 error=chunk.error,
                 batch_raw_ref=batch_raw_ref,
+                vault_rpc_request_started_at=vault_rpc_request_started_at,
+                vault_rpc_received_at=vault_rpc_received_at,
             )
 
     return out
@@ -673,6 +683,7 @@ def run_observation_step(
                 now_ts=now,
                 raw_dir=raw_dir,
                 stage="rpc_pool_batch",
+                now_func=now_func,
             )
 
         cand_pool_info: dict[int, PoolStateInfo] = {}
@@ -728,6 +739,7 @@ def run_observation_step(
                 now_ts=now,
                 raw_dir=raw_dir,
                 stage="rpc_baseline_vault_batch",
+                now_func=now_func,
             )
 
         ready_cands: list[tuple[dict, str, int, str | None, int | None, RpcAccountLookup | None]] = []
@@ -799,6 +811,8 @@ def run_observation_step(
                             effective_target_raw=0,
                             k_raw="0",
                             jup_out_amount="0",
+                            vault_rpc_request_started_at=v_lookup.vault_rpc_request_started_at if v_lookup else None,
+                            vault_rpc_received_at=v_lookup.vault_rpc_received_at if v_lookup else None,
                         )
                     labels.evaluate(conn, oid, cfg["labels"], as_of=taken_at)
                     promoted += 1
@@ -897,6 +911,8 @@ def run_observation_step(
                                 effective_target_raw=eff_target,
                                 k_raw=baseline_k,
                                 jup_out_amount="0",
+                                vault_rpc_request_started_at=v_lookup.vault_rpc_request_started_at if v_lookup else None,
+                                vault_rpc_received_at=v_lookup.vault_rpc_received_at if v_lookup else None,
                             )
                         labels.evaluate(conn, oid, cfg["labels"], as_of=taken_at)
                         promoted += 1
@@ -972,6 +988,8 @@ def run_observation_step(
                             "limiter_wait_s": buy_quote.limiter_wait_s,
                             "vault_context_slot": v_lookup.context_slot if v_lookup else None,
                             "vault_batch_raw_ref": v_lookup.batch_raw_ref if v_lookup else None,
+                            "vault_rpc_request_started_at": v_lookup.vault_rpc_request_started_at if v_lookup else None,
+                            "vault_rpc_received_at": v_lookup.vault_rpc_received_at if v_lookup else None,
                         },
                         ensure_ascii=False,
                     )
@@ -996,6 +1014,8 @@ def run_observation_step(
                         pi_01_bps=rt_m.pi_01_bps,
                         pi_1_bps=rt_m.pi_1_bps,
                         pi_5_bps=rt_m.pi_5_bps,
+                        vault_rpc_request_started_at=v_lookup.vault_rpc_request_started_at if v_lookup else None,
+                        vault_rpc_received_at=v_lookup.vault_rpc_received_at if v_lookup else None,
                     )
                     promoted += 1
 
@@ -1065,6 +1085,7 @@ def run_observation_step(
                 now_ts=now_for_due,
                 raw_dir=raw_dir,
                 stage="rpc_vault_batch",
+                now_func=now_func,
             )
 
         # 2b. Sequential Jupiter sell quotes via quote_many
@@ -1230,6 +1251,8 @@ def run_observation_step(
                     "vault_error": vault_error,
                     "vault_context_slot": v_lookup.context_slot if v_lookup else None,
                     "vault_batch_raw_ref": v_lookup.batch_raw_ref if v_lookup else None,
+                    "vault_rpc_request_started_at": v_lookup.vault_rpc_request_started_at if v_lookup else None,
+                    "vault_rpc_received_at": v_lookup.vault_rpc_received_at if v_lookup else None,
                 },
                 ensure_ascii=False,
             )
@@ -1257,6 +1280,8 @@ def run_observation_step(
                 pi_01_bps=rt_m.pi_01_bps,
                 pi_1_bps=rt_m.pi_1_bps,
                 pi_5_bps=rt_m.pi_5_bps,
+                vault_rpc_request_started_at=v_lookup.vault_rpc_request_started_at if v_lookup else None,
+                vault_rpc_received_at=v_lookup.vault_rpc_received_at if v_lookup else None,
             )
             checks_executed += 1
 

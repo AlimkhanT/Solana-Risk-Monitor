@@ -24,6 +24,7 @@ import asyncio
 from collections import OrderedDict, defaultdict
 import csv
 from datetime import datetime, timezone, timedelta
+import hashlib
 import json
 import math
 import os
@@ -71,6 +72,81 @@ from scripts.discovery_probe import (
     get_ws_url,
     mask_url,
 )
+
+EXPECTED_CONFIG_SHA256: dict[str, str] = {
+    "scope_v1.yaml": "7aa30b37d4bff621d7b5f3c4f0b5b5518085d57f520d38b2a3badffbca52b7eb",
+    "sampling_v1.yaml": "bff32172bee92875613f18ecc1ceccb1c126c59a103c354af59ae0cba2016d6f",
+    "labels_v2.yaml": "d21180fc76aa1ea8d81e6febc7c89f1f74451574322a683d5e2e56cf90c833a7",
+}
+
+CONFIG_SHA256_ENV_VARS: dict[str, str] = {
+    "scope_v1.yaml": "COHORT4_SCOPE_SHA256",
+    "sampling_v1.yaml": "COHORT4_SAMPLING_SHA256",
+    "labels_v2.yaml": "COHORT4_LABELS_SHA256",
+}
+
+COHORT_18_CONFIG: dict[str, Any] = {
+    "cohort": "cohort_18",
+    "label": "K18",
+    "amendment": "Amendment 25",
+    "obs_id_start": 637,
+    "obs_id_end": None,
+    "start_utc": "2026-11-29T09:00:00Z",
+    "end_utc": "2026-12-13T09:00:00Z",
+    "horizon_seconds": 3600,
+    "interval_seconds": 60,
+    "jupiter_fields": ("quote_status", "quote_divergence_bps", "rt_01_bps"),
+    "require_vault_rpc_timestamps": True,
+    "session_summary_filename": "cohort18_session_summary.json",
+    "telemetry_filename": "cohort18_telemetry.jsonl",
+}
+
+
+class ConfigDriftAbortError(RuntimeError):
+    """Raised when a collector YAML config SHA-256 differs from its expected baseline."""
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Return hex SHA-256 digest of file contents."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_collector_configs(
+    config_dir: Path,
+    expected_sha256: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Verify SHA-256 of scope_v1.yaml, sampling_v1.yaml, and labels_v2.yaml; abort on drift."""
+    actual: dict[str, str] = {}
+    for filename, default_hash in EXPECTED_CONFIG_SHA256.items():
+        cfg_path = config_dir / filename
+        actual_hash = compute_file_sha256(cfg_path)
+        env_var = CONFIG_SHA256_ENV_VARS.get(filename, "")
+        expected_hash = (
+            (expected_sha256 or {}).get(filename)
+            or (os.environ.get(env_var) or "").strip()
+            or default_hash
+        ).lower()
+        if actual_hash.lower() != expected_hash:
+            raise ConfigDriftAbortError(
+                f"CONFIG_DRIFT_ABORT: {filename} SHA-256 mismatch "
+                f"(expected={expected_hash}, actual={actual_hash})"
+            )
+        actual[filename] = actual_hash
+    return actual
+
+
+def resolve_cohort_preset(cohort: str | None) -> dict[str, Any] | None:
+    """Return pre-registered cohort configuration preset for supported cohorts (e.g. K18 / cohort_18)."""
+    if not cohort:
+        return None
+    norm = str(cohort).strip().lower().replace("-", "_")
+    if norm in ("k18", "cohort_18", "cohort18"):
+        return dict(COHORT_18_CONFIG)
+    return None
 
 
 def parse_iso_utc(val: str | datetime) -> datetime:
@@ -135,6 +211,8 @@ class Cohort4Collector:
         pending_withdraw_buffer_max_size: int = 500,
         pending_withdraw_pre_commit_grace_s: float = 30.0,
         now_func=None,
+        config_dir: Path | None = None,
+        expected_config_sha256: dict[str, str] | None = None,
     ):
         self.db_path = Path(db_path)
         self.shakedown = bool(shakedown)
@@ -155,6 +233,16 @@ class Cohort4Collector:
                 raise RuntimeError(
                     f"Shakedown mode strictly forbids using production or data/ directory database: {self.db_path}"
                 )
+
+        self.cohort_config = None if self.shakedown else resolve_cohort_preset(cohort)
+        self.obs_id_start: int | None = (
+            int(self.cohort_config["obs_id_start"]) if self.cohort_config else None
+        )
+        if self.cohort_config is not None:
+            if start_utc is None or start_utc == "2026-11-03T18:10:00Z":
+                start_utc = self.cohort_config["start_utc"]
+            if end_utc is None or end_utc == "2026-11-04T03:00:00Z":
+                end_utc = self.cohort_config["end_utc"]
 
         self.rpc_url = rpc_url
         self.start_utc = parse_iso_utc(start_utc)
@@ -191,20 +279,23 @@ class Cohort4Collector:
                 or (self.db_path.parent / "shakedown_withdraw_fetch_errors.jsonl")
             )
         else:
-            default_summary_name = (
-                "cohort7_session_summary.json"
-                if (
-                    (cohort and str(cohort).strip() == "cohort_7")
-                    or self.start_utc >= parse_iso_utc("2026-11-05T00:00:00Z")
-                )
-                else "cohort6_session_summary.json"
-            )
+            if self.cohort_config is not None:
+                default_summary_name = self.cohort_config["session_summary_filename"]
+            elif (
+                (cohort and str(cohort).strip() == "cohort_7")
+                or self.start_utc >= parse_iso_utc("2026-11-05T00:00:00Z")
+            ):
+                default_summary_name = "cohort7_session_summary.json"
+            else:
+                default_summary_name = "cohort6_session_summary.json"
             self.session_summary_path = Path(
                 session_summary_path
                 or summary_path
                 or ROOT_DIR / "data" / default_summary_name
             )
-            if cohort and str(cohort).strip():
+            if self.cohort_config is not None:
+                self.cohort = self.cohort_config["cohort"]
+            elif cohort and str(cohort).strip():
                 self.cohort = str(cohort).strip()
             else:
                 m = re.search(r"cohort[_-]?(\d+)", self.session_summary_path.name, flags=re.IGNORECASE)
@@ -219,8 +310,9 @@ class Cohort4Collector:
                 drain_csv_path
                 or ROOT_DIR / "data" / "cohort4_drain_verification.csv"
             )
+            default_audit_subdir = "cohort18" if self.cohort_config is not None else "cohort4"
             self.audit_cohort4_dir = Path(
-                audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / "cohort4")
+                audit_cohort4_dir or (ROOT_DIR / "data" / "tx_audit" / default_audit_subdir)
             )
             if self.db_path.resolve() == default_prod_db:
                 self.withdraw_diag_log_path = Path(
@@ -286,8 +378,8 @@ class Cohort4Collector:
         self.withdraw_locker_collect_fees_excluded: int = 0
         self.excluded_locker_collect_fees_signatures: set[str] = set()
 
-        # Load configs
-        self.config_dir = ROOT_DIR / "config"
+        # Load configs and verify SHA-256 digests before startup
+        self.config_dir = Path(config_dir) if config_dir is not None else (ROOT_DIR / "config")
         with (self.config_dir / "scope_v1.yaml").open("r", encoding="utf-8") as f:
             self.scope_cfg = yaml.safe_load(f)
         if "observation" in self.scope_cfg:
@@ -299,6 +391,10 @@ class Cohort4Collector:
             self.sampling_cfg = yaml.safe_load(f)
         with (self.config_dir / "labels_v2.yaml").open("r", encoding="utf-8") as f:
             self.labels_cfg = yaml.safe_load(f)
+        self.config_sha256 = verify_collector_configs(
+            self.config_dir,
+            expected_sha256=expected_config_sha256,
+        )
 
         # Baseline count of observations in DB before run
         conn = db.connect(self.db_path)
@@ -1266,6 +1362,8 @@ class Cohort4Collector:
             "shakedown_max_minutes": self.shakedown_max_minutes if self.shakedown else None,
             "websocket_telemetry": ws_telemetry,
             "withdraw_telemetry": withdraw_telemetry,
+            "config_sha256": self.config_sha256,
+            "obs_id_start": self.obs_id_start,
         }
 
         self.session_summary_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2525,7 +2623,7 @@ class Cohort4Collector:
                         },
                         jupiter_client=jupiter_client,
                         rpc_client=rpc_client,
-                        now_func=lambda: now_t,
+                        now_func=(lambda: now_t) if now_func is not None else time.time,
                     )
                     conn.execute(
                         "UPDATE observations SET cohort_label = 'cohort_4_live_websocket', collection_mode = 'live_websocket' WHERE cohort_label IS NULL"

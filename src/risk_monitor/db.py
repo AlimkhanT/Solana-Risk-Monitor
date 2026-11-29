@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 _MIGRATE_LOCK = threading.RLock()
 
 PILOT_QUOTES_DDL = """
@@ -229,7 +229,9 @@ CREATE TABLE IF NOT EXISTS snapshots(
  mint_authority TEXT,
  freeze_authority TEXT,
  permanent_delegate TEXT,
- route_first_seen_minute INTEGER);
+ route_first_seen_minute INTEGER,
+ vault_rpc_request_started_at REAL,
+ vault_rpc_received_at REAL);
 CREATE TABLE IF NOT EXISTS label_results(
  observation_id INTEGER REFERENCES observations(id),label TEXT,version TEXT,
  outcome TEXT,reason TEXT,coverage_ok INTEGER,
@@ -333,6 +335,8 @@ def migrate(c):
         ('freeze_authority', 'TEXT'),
         ('permanent_delegate', 'TEXT'),
         ('route_first_seen_minute', 'INTEGER'),
+        ('vault_rpc_request_started_at', 'REAL'),
+        ('vault_rpc_received_at', 'REAL'),
     ):
         if snap_cols and col_name not in snap_cols:
             c.execute(f'ALTER TABLE snapshots ADD COLUMN {col_name} {col_type}')
@@ -583,6 +587,8 @@ def record_snapshot(
     freeze_authority=None,
     permanent_delegate=None,
     route_first_seen_minute=None,
+    vault_rpc_request_started_at=None,
+    vault_rpc_received_at=None,
 ):
     if status not in ('FOUND','ROUTE_LOSS','NO_ROUTE','SOURCE_ERROR'):
         raise ValueError('invalid quote status')
@@ -625,8 +631,8 @@ def record_snapshot(
                 rt_001_bps,rt_01_bps,rt_1_bps,rt_5_bps,
                 pi_001_bps,pi_01_bps,pi_1_bps,pi_5_bps,
                 mint_supply_raw,mint_authority,freeze_authority,permanent_delegate,
-                route_first_seen_minute
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                route_first_seen_minute,vault_rpc_request_started_at,vault_rpc_received_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 check_id,
                 at,
@@ -654,6 +660,8 @@ def record_snapshot(
                 str(freeze_authority) if freeze_authority is not None else None,
                 str(permanent_delegate) if permanent_delegate is not None else None,
                 int(route_first_seen_minute) if route_first_seen_minute is not None else None,
+                float(vault_rpc_request_started_at) if vault_rpc_request_started_at is not None else None,
+                float(vault_rpc_received_at) if vault_rpc_received_at is not None else None,
             ),
         )
         c.execute("UPDATE scheduled_checks SET status='DONE' WHERE id=?",(check_id,))

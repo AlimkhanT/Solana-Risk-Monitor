@@ -622,7 +622,7 @@ def test_old_v10_database_is_migrated_to_v11(tmp_path):
 
     c = db.connect(path)
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert c.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "lp_status_log" in tables
 
