@@ -1,0 +1,625 @@
+{
+  "schema_version": "project_final_summary_v1",
+  "report_date": "2026-11-29",
+  "project_name": "solana-risk-monitor",
+  "mode": "read-only / alert-only (no wallets, keys, signing, sendTransaction, or trades)",
+  "strategy_branch_status": "CLOSED",
+  "decision": "close_strategy_branch_no_forward_launch",
+  "final_report_only": true,
+  "is_new_hypothesis": false,
+  "recalculated_pnl": false,
+  "bot_or_collector_launched": false,
+  "baseline_git_head_before_report": "7c571a3a3c27878f2676500b8f516dc3c6084ce7",
+  "databases_read_only_hashes": {
+    "data/monitor.sqlite3": "c6806ada1c032c90eee66d489edd29bd0a8a6f6d23229654d6a7a0135658fd62",
+    "data/phase2_state.sqlite3": "7a22c984c107701fa1d5762521952b10e98205bec40d68224183c0fb41cca64"
+  },
+  "scientific_series_k5_k17_context": {
+    "protocol": "docs/cohort4_protocol.md",
+    "obs_id_range": [123, 636],
+    "total_cohorts": 13,
+    "total_admitted_pools": 514,
+    "pooling_allowed": false,
+    "cohorts_k5_k7_note": "K5 (N=50), K6 (N=42), K7 (N=35) = 127 pools (all MEASUREMENT_INCOMPLETE before §12 instrumentation fix).",
+    "cohorts_k8_k17_total_admitted_pools": 387
+  },
+  "cohorts_k8_k17": [
+    {
+      "cohort": "K8",
+      "obs_id_range": [250, 298],
+      "n": 49,
+      "gate2": {
+        "unverified_count": 1,
+        "checked_count": 21,
+        "unverified_ratio_pct": 4.76,
+        "threshold_pct": 10.0,
+        "passed": true
+      },
+      "verdict": "PARTIAL_SUPPORT",
+      "verdict_detail": "19/20 = 95.0%",
+      "p4": {
+        "k_b": 19,
+        "denominator_n": 49,
+        "rate_pct": 38.78,
+        "status": "official_rate_drift"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 1,
+      "swap_dump_obs_ids": [261],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 3,
+        "reconnect_count": 2,
+        "connection_drops": 2,
+        "total_downtime_seconds": 5.62,
+        "unobserved_gaps_count": 2,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 1478133,
+        "withdraw_queue_max_depth": 104,
+        "withdraw_queue_latency_max_seconds": 26.372461,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 2, "seconds": 5.63},
+          "jupiter": {"count": 89, "seconds": 857.34},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K9",
+      "obs_id_range": [299, 323],
+      "n": 25,
+      "gate2": {
+        "unverified_count": 0,
+        "checked_count": 5,
+        "unverified_ratio_pct": 0.0,
+        "threshold_pct": 10.0,
+        "passed": null,
+        "note": "N < 30"
+      },
+      "verdict": "INSUFFICIENT_SAMPLE",
+      "verdict_detail": "N = 25 < 30",
+      "p4": {
+        "k_b": 5,
+        "denominator_n": 25,
+        "rate_pct": 20.0,
+        "status": "exploratory_rate_drift"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 5,
+        "reconnect_count": 4,
+        "connection_drops": 4,
+        "total_downtime_seconds": 11.62,
+        "unobserved_gaps_count": 4,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 558821,
+        "withdraw_queue_max_depth": 15,
+        "withdraw_queue_latency_max_seconds": 2.718523,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 4, "seconds": 11.63},
+          "jupiter": {"count": 65, "seconds": 1511.28},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K10",
+      "obs_id_range": [324, 369],
+      "n": 46,
+      "gate2": {
+        "unverified_count": 2,
+        "checked_count": 18,
+        "unverified_ratio_pct": 11.11,
+        "threshold_pct": 10.0,
+        "passed": false
+      },
+      "verdict": "MEASUREMENT_INCOMPLETE",
+      "verdict_detail": "Gate 2 unverified_ratio 11.11% > 10.0%",
+      "p4": {
+        "k_b": 16,
+        "denominator_n": 46,
+        "rate_pct": 34.78,
+        "status": "exploratory"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 2,
+      "swap_dump_obs_ids": [331, 348],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 7,
+        "reconnect_count": 6,
+        "connection_drops": 6,
+        "total_downtime_seconds": 17.66,
+        "unobserved_gaps_count": 6,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 1523553,
+        "withdraw_queue_max_depth": 7,
+        "withdraw_queue_latency_max_seconds": 1.74613,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 6, "seconds": 17.68},
+          "jupiter": {"count": 79, "seconds": 402.4},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K11",
+      "obs_id_range": [370, 405],
+      "n": 36,
+      "gate2": {
+        "unverified_count": 0,
+        "checked_count": 17,
+        "unverified_ratio_pct": 0.0,
+        "threshold_pct": 10.0,
+        "passed": true
+      },
+      "verdict": "PARTIAL_SUPPORT",
+      "verdict_detail": "16/17 = 94.12%",
+      "p4": {
+        "k_b": 16,
+        "denominator_n": 36,
+        "rate_pct": 44.44,
+        "status": "official_rate_drift"
+      },
+      "k_staged": 1,
+      "staged_obs_ids": [398],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 9,
+        "reconnect_count": 8,
+        "connection_drops": 8,
+        "total_downtime_seconds": 22.3,
+        "unobserved_gaps_count": 8,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 380915,
+        "withdraw_queue_max_depth": 32,
+        "withdraw_queue_latency_max_seconds": 8.659757,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 8, "seconds": 22.33},
+          "jupiter": {"count": 0, "seconds": 0.0},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K12",
+      "obs_id_range": [406, 450],
+      "n": 45,
+      "gate2": {
+        "unverified_count": 1,
+        "checked_count": 22,
+        "unverified_ratio_pct": 4.55,
+        "threshold_pct": 10.0,
+        "passed": true
+      },
+      "verdict": "REPLICATED_WITHIN_BOUNDS",
+      "verdict_detail": "21/21 = 100.0%",
+      "p4": {
+        "k_b": 21,
+        "denominator_n": 45,
+        "rate_pct": 46.67,
+        "status": "official_within_45_85_bounds"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": true,
+        "heartbeat_note": "Live heartbeat transitioned to DEGRADED at reconnect attempt #5 during Gap #1; final session summary status = COMPLETED.",
+        "ws_connections_count": 6,
+        "reconnect_count": 14,
+        "connection_drops": 14,
+        "total_downtime_seconds": 521.76,
+        "unobserved_gaps_count": 5,
+        "estimated_missed_events": 1,
+        "cpmm_other_notifications_count": 317321,
+        "withdraw_queue_max_depth": 5,
+        "withdraw_queue_latency_max_seconds": 103.101645,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 5, "seconds": 521.79},
+          "jupiter": {"count": 1, "seconds": 488.81},
+          "helius_rpc": {"count": 1, "seconds": 602.76}
+        }
+      }
+    },
+    {
+      "cohort": "K13",
+      "obs_id_range": [451, 495],
+      "n": 45,
+      "gate2": {
+        "unverified_count": 0,
+        "checked_count": 26,
+        "unverified_ratio_pct": 0.0,
+        "threshold_pct": 10.0,
+        "passed": true
+      },
+      "verdict": "REPLICATED_WITHIN_BOUNDS",
+      "verdict_detail": "26/26 = 100.0%",
+      "p4": {
+        "k_b": 26,
+        "denominator_n": 45,
+        "rate_pct": 57.78,
+        "status": "official_within_45_85_bounds"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 1,
+        "reconnect_count": 0,
+        "connection_drops": 0,
+        "total_downtime_seconds": 0.0,
+        "unobserved_gaps_count": 0,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 499451,
+        "withdraw_queue_max_depth": 18,
+        "withdraw_queue_latency_max_seconds": 22.352174,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 0, "seconds": 0.0},
+          "jupiter": {"count": 807, "seconds": 16878.67},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K14",
+      "obs_id_range": [496, 542],
+      "n": 47,
+      "gate2": {
+        "unverified_count": 2,
+        "checked_count": 19,
+        "unverified_ratio_pct": 10.53,
+        "threshold_pct": 10.0,
+        "passed": false
+      },
+      "verdict": "MEASUREMENT_INCOMPLETE",
+      "verdict_detail": "Gate 2 unverified_ratio 10.53% > 10.0% (ALT/v0 #534)",
+      "p4": {
+        "k_b": 17,
+        "denominator_n": 47,
+        "rate_pct": 36.17,
+        "status": "exploratory"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 2,
+        "reconnect_count": 1,
+        "connection_drops": 1,
+        "total_downtime_seconds": 3.13,
+        "unobserved_gaps_count": 1,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 352487,
+        "withdraw_queue_max_depth": 17,
+        "withdraw_queue_latency_max_seconds": 5.698835,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 1, "seconds": 3.13},
+          "jupiter": {"count": 1236, "seconds": 34680.71},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K15",
+      "obs_id_range": [543, 560],
+      "n": 18,
+      "gate2": {
+        "unverified_count": 0,
+        "checked_count": 6,
+        "unverified_ratio_pct": 0.0,
+        "threshold_pct": 10.0,
+        "passed": null,
+        "note": "N < 30; Amendment 20 active"
+      },
+      "verdict": "INSUFFICIENT_SAMPLE",
+      "verdict_detail": "N = 18 < 30",
+      "p4": {
+        "k_b": 5,
+        "denominator_n": 18,
+        "rate_pct": 27.78,
+        "status": "exploratory"
+      },
+      "k_staged": 0,
+      "staged_obs_ids": [],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": true,
+        "heartbeat_note": "Live heartbeat transitioned to DEGRADED after 5 consecutive WS reconnect failures during Gap #7 (00:12:15Z..04:50:06Z); final session summary status = COMPLETED.",
+        "ws_connections_count": 10,
+        "reconnect_count": 50,
+        "connection_drops": 50,
+        "total_downtime_seconds": 1894.5,
+        "unobserved_gaps_count": 9,
+        "estimated_missed_events": 1,
+        "cpmm_other_notifications_count": 512916,
+        "withdraw_queue_max_depth": 28,
+        "withdraw_queue_latency_max_seconds": 584.807343,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 9, "seconds": 1894.54},
+          "jupiter": {"count": 378, "seconds": 70108.4},
+          "helius_rpc": {"count": 4, "seconds": 55377.21}
+        }
+      }
+    },
+    {
+      "cohort": "K16",
+      "obs_id_range": [561, 601],
+      "n": 41,
+      "gate2": {
+        "unverified_count": 0,
+        "checked_count": 13,
+        "unverified_ratio_pct": 0.0,
+        "threshold_pct": 10.0,
+        "passed": true
+      },
+      "verdict": "REPLICATION_REFUTED",
+      "verdict_detail": "10/13 = 76.92% < 90% (2 staged drains #564, #570; 1 swap dump #568)",
+      "p4": {
+        "k_b": 10,
+        "denominator_n": 41,
+        "rate_pct": 24.39,
+        "status": "official_rate_drift"
+      },
+      "k_staged": 2,
+      "staged_obs_ids": [564, 570],
+      "k_swap_dump": 1,
+      "swap_dump_obs_ids": [568],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 11,
+        "reconnect_count": 10,
+        "connection_drops": 10,
+        "total_downtime_seconds": 29.35,
+        "unobserved_gaps_count": 10,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 312648,
+        "withdraw_queue_max_depth": 9,
+        "withdraw_queue_latency_max_seconds": 3.364797,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 8, "seconds": 23.4},
+          "jupiter": {"count": 1, "seconds": 93.29},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    },
+    {
+      "cohort": "K17",
+      "obs_id_range": [602, 636],
+      "n": 35,
+      "gate2": {
+        "unverified_count": 0,
+        "checked_count": 17,
+        "unverified_ratio_pct": 0.0,
+        "threshold_pct": 10.0,
+        "passed": true
+      },
+      "verdict": "REPLICATION_REFUTED",
+      "verdict_detail": "14/17 = 82.35% < 90% (3 staged drains; Amendments 20 & 23 active)",
+      "p4": {
+        "k_b": 14,
+        "denominator_n": 35,
+        "rate_pct": 40.0,
+        "rate_with_staged_pct": 48.57,
+        "status": "official_rate_drift"
+      },
+      "k_staged": 3,
+      "staged_obs_ids": [615, 621, 623],
+      "k_swap_dump": 0,
+      "swap_dump_obs_ids": [],
+      "telemetry": {
+        "session_status": "COMPLETED",
+        "heartbeat_degraded_documented": false,
+        "ws_connections_count": 5,
+        "reconnect_count": 4,
+        "connection_drops": 4,
+        "total_downtime_seconds": 11.19,
+        "unobserved_gaps_count": 4,
+        "estimated_missed_events": 0,
+        "cpmm_other_notifications_count": 333187,
+        "withdraw_queue_max_depth": 11,
+        "withdraw_queue_latency_max_seconds": 9.336874,
+        "db_source_gaps": {
+          "websocket_stream": {"count": 4, "seconds": 11.21},
+          "jupiter": {"count": 1, "seconds": 2.4},
+          "helius_rpc": {"count": 0, "seconds": 0.0}
+        }
+      }
+    }
+  ],
+  "phase2_monitor_summary": {
+    "commit_closed": "455640f390dcef1a647f5bd07b70e6bdca04ba90",
+    "code_commit": "cfacebdc3cf96bb75ddf907ec6b9ff13f205860c",
+    "sessions": ["(unlabeled)/session_2026-11-23_b730376", "s03", "s04"],
+    "unique_pools": 166,
+    "real_observation_hours": 51.02,
+    "wall_hours": 67.29,
+    "coverage_pct": 75.8,
+    "fully_protected_lp_pools": 4,
+    "partially_locked_excluded_pools": 1,
+    "threshold_protected_pools_required": 30,
+    "hypothesis_status": "OPEN_INSUFFICIENT_PROTECTED_SAMPLE"
+  },
+  "hypotheses_v1_to_v4": [
+    {
+      "version": "v1",
+      "status": "INSUFFICIENT_DATA",
+      "evaluation_type": "OFFICIAL_PROTOCOL_DEV_EVALUATION",
+      "dataset": "DEV K5-K16 (obs_id 123..601, K17 locked & unread)",
+      "preregistration_commit": "cde905315d6d75b51a5dee3a302ba074f0107948",
+      "evaluation_or_closure_commit": "bc684e3ec92b98756d9ac036d5a4f454ecb76448",
+      "entry_rule_summary": "12 variants V01..V12: R0 in [1, 100] SOL, t_dec in {2m, 5m}, delta > {+10%, +20%, +40%}, repeat creator {incl, excl}; TP100_SL30_TIME30M",
+      "n": null,
+      "eligible_before_signal_filter": 64,
+      "max_variant_n": 28,
+      "min_required_n": 100,
+      "reference_variants": {
+        "V01_2m_gt10pct_all": {
+          "n": 28,
+          "mean_net_pnl_sol": -0.032007,
+          "total_net_pnl_sol": -0.896184,
+          "max_dd_sol": 1.495147
+        },
+        "V03_2m_gt20pct_all": {
+          "n": 19,
+          "mean_net_pnl_sol": 0.019154,
+          "total_net_pnl_sol": 0.363922,
+          "max_dd_sol": 0.443189
+        }
+      },
+      "mean_net_pnl_sol": null,
+      "win_rate_pct": null,
+      "max_dd_sol": null,
+      "max_dd_pct": null,
+      "gross_pnl_sol": null,
+      "costs_sol": null,
+      "net_pnl_sol": null,
+      "closure_reason": "No variant V01..V12 reached preregistered n >= 100 on DEV (max n = 28); K17 and FORWARD remained locked."
+    },
+    {
+      "version": "v2",
+      "status": "SUPERSEDED_BY_V2_1",
+      "archive_dry_run_status": "DRY_RUN_BLOCKED",
+      "evaluation_type": "PREREGISTRATION_AND_DRY_RUN_ONLY_NO_PNL",
+      "dataset": "DEV K5-K16 (intake dry-run only; 479 -> 55)",
+      "preregistration_commit": "542c288c81ebc8dc462c18542cfe2011b8f9e845",
+      "evaluation_or_closure_commit": "0b2147cb45b7c293547b9bf81bc36f70ba63905e",
+      "config_sha256": "e92cf5f1833c43a9e5816ed36401518681256a4c4aaf42ff34866966e6cdde42",
+      "entry_rule_summary": "PRIMARY A: R0 in [0.10, 100.00] SOL, SPL_TOKEN, t_dec=120s, delta > +20%, TP50_SL20_TIME30M_V1, S = min(0.10*R0, 0.20 SOL)",
+      "n": null,
+      "mean_net_pnl_sol": null,
+      "win_rate_pct": null,
+      "max_dd_sol": null,
+      "max_dd_pct": null,
+      "gross_pnl_sol": null,
+      "costs_sol": null,
+      "net_pnl_sol": null,
+      "closure_reason": "V2_ARCHIVE_DRY_RUN returned DRY_RUN_BLOCKED due to 6 operational ambiguities (snapshot selectors, vault_rpc_received_at availability, capital reservation, exit sort tie-breaker, t_exit on missing/unexecutable exits, wind-down at cutoff); resolved without altering strategy thresholds in v2.1 (0b2147c)."
+    },
+    {
+      "version": "v2.1",
+      "status": "CLOSED_PRE_FORWARD",
+      "evaluation_type": "RETROSPECTIVE_EXPLORATORY",
+      "dataset": "DEV K5-K16 (obs_id 123..601, K17 unread)",
+      "preregistration_commit": "0b2147cb45b7c293547b9bf81bc36f70ba63905e",
+      "evaluation_or_closure_commit": "879fb4f06cec81ef89085b763d576a13f4b86241",
+      "config_sha256": "b6135bc83d9d3ef0c58aa58b264559f824799ce4fce09fdc12d93cfcf2ca5099",
+      "entry_rule_summary": "PRIMARY A: R0 in [0.10, 100.00] SOL, SPL_TOKEN, t_dec=120s, last_in_window delta > +20%, TP50_SL20_TIME30M_V1, S = min(0.10*R0, 0.20 SOL)",
+      "n": 55,
+      "wins_count": 11,
+      "mean_net_pnl_sol": -0.005965,
+      "win_rate_pct": 20.0,
+      "max_dd_sol": 0.533166,
+      "max_dd_pct": 26.66,
+      "gross_pnl_sol": -0.174056,
+      "costs_sol": 0.153993,
+      "net_pnl_sol": -0.328049,
+      "closure_reason": "Exploratory criterion met (n = 55 >= 30 and mean_net_pnl = -0.005965 SOL < 0; early-fail DD limit 20% also breached at close #16)."
+    },
+    {
+      "version": "v3",
+      "status": "CLOSED_PRE_FORWARD",
+      "evaluation_type": "RETROSPECTIVE_EXPLORATORY",
+      "dataset": "DEV K5-K16 (obs_id 123..601, K17 unread)",
+      "preregistration_commit": "a82a32b1cb304ce7ea1abd2492b4557866bbfce3",
+      "evaluation_or_closure_commit": "165f0a33c7bcb1409f346e7f3ef2fc47bab581a9",
+      "config_sha256": "465494d8cec65aed5d5bcc6fb3b1be86e7c86c0a4c8f042c2b57feec0faaf834",
+      "entry_rule_summary": "PRIMARY H3_C1 (SURVIVAL_10M_CONSOLIDATION): t_dec=600s, min R(t) >= 0.95*R0, 1.05*R0 < R(t_10m) <= 2.50*R0, trade_fee_rate == 2500, first_time_creator, TP40_SL15_TIME25M",
+      "n": 56,
+      "wins_count": 5,
+      "mean_net_pnl_sol": -0.001848,
+      "win_rate_pct": 8.93,
+      "max_dd_sol": 0.294701,
+      "max_dd_pct": 14.74,
+      "gross_pnl_sol": 0.056142,
+      "costs_sol": 0.159628,
+      "net_pnl_sol": -0.103487,
+      "closure_reason": "Exploratory criterion met (n = 56 >= 30 and mean_net_pnl = -0.001848 SOL < 0; 50/56 = 89.29% triggered STOP_LOSS; gross +0.056142 SOL consumed by 0.159628 SOL costs)."
+    },
+    {
+      "version": "v4",
+      "status": "CLOSED_PRE_FORWARD",
+      "evaluation_type": "RETROSPECTIVE_EXPLORATORY",
+      "dataset": "DEV K5-K16 (obs_id 123..601, K17 unread)",
+      "preregistration_commit": "fd2cb88dcfe5ba44386c595d09a99e8cb3734c0a",
+      "evaluation_or_closure_commit": "3472970b0336c4959f866d92a246eff551b3c750",
+      "config_sha256": "431b388ff8802f9a71d03e18e0263fce03dafb3b7d551faf3f23659529bb0bfd",
+      "entry_rule_summary": "PRIMARY H4_C1 (LOW_FRICTION_JUP_CONVERGENCE_5M): t_dec=300s, quote_status==FOUND, quote_divergence_bps <= 300, rt_01_bps >= 9000, R(t_5m) > 1.05*R0, R0 in [0.20, 100.00] SOL, trade_fee_rate == 2500, TP50_SL25_TIME30M, S = min(0.03*R0, 0.20 SOL)",
+      "n": 69,
+      "wins_count": 17,
+      "mean_net_pnl_sol": -0.008407,
+      "win_rate_pct": 24.64,
+      "max_dd_sol": 1.113911,
+      "max_dd_pct": 55.7,
+      "gross_pnl_sol": -0.418585,
+      "costs_sol": 0.161524,
+      "net_pnl_sol": -0.580109,
+      "closure_reason": "Exploratory criterion met (n = 69 >= 30 and mean_net_pnl = -0.008407 SOL < 0; early-fail DD limit 20% breached at close #49)."
+    }
+  ],
+  "loss_diagnostics_summary": {
+    "commit": "7c571a3a3c27878f2676500b8f516dc3c6084ce7",
+    "dataset": "DEV K5-K16 (479 pools exported, 395 working pools; basis = v4 n=69: 52 LOSS vs 17 PROFIT_OR_BE)",
+    "significant_predictors_count_p_lt_0_05": 0,
+    "min_p_value_welch": 0.094074,
+    "min_p_value_mann_whitney_perm": 0.168683,
+    "cohort_chi2": 10.0902,
+    "cohort_chi2_p_perm": 0.565643,
+    "conclusion": "No statistically significant simple predictor separates LOSS from PROFIT_OR_BE across available DEV K5-K16 fields; continuing threshold searches on K5-K16 risks overfitting noise."
+  },
+  "limitations": [
+    "Archive temporal resolution (~60s minute snapshots in monitor.sqlite3) cannot capture intra-minute price drops, liquidity air-pockets, MEV/sandwich attacks, or transaction revert risk.",
+    "Time availability gap in DEV K5-K16 archive: vault_rpc_received_at was not persisted historically (snapshots.taken_at is recorded after Jupiter quotes ~1-17s after rpc_vault_batch); archive_bracketed checks mitigate look-ahead bias only approximately.",
+    "Synthetic cost assumptions in exploratory runs (1.0% slippage buffer per side, 0.000505 SOL fee/tip per side = 0.001010 SOL round-trip, 0.00203928 SOL ATA rent on unexecutable exits) are modeled constants, not live executed fill logs.",
+    "Holdout split K17 (obs_id 602..636) was never used to tune or evaluate v1-v4 PnL; live forward trading tests were never executed.",
+    "Early cohorts K5-K7 (and Gate-2 failures K10, K14) suffer from incomplete CDV/unverified measurement coverage; K9 (N=25) and K15 (N=18) are underpowered (<30 pools); K15 experienced 50 WS reconnects and helius_rpc/jupiter source gaps.",
+    "Pool creator novelty (first_time_creator) is scoped strictly to prior observations inside local collector DBs, not full Solana ledger history.",
+    "Phase 2 LP-protection hypothesis remains open because on-chain LP burn/lock is rare (~2.4%, only 4/166 pools across 51.02h vs >=30 required) and laptop sleep interrupted s03/s04.",
+    "Microstructure features (slot-0 bundle composition, non-pool holder concentration evolution, sub-minute order flow, creator funding graphs) are absent from K5-K16 archive."
+  ],
+  "recommendations": [
+    {
+      "id": "REC_1",
+      "action": "CLOSE_TRADING_STRATEGY_BRANCH",
+      "detail": "Formally close the trading-strategy research branch based on K5-K16 reserve-growth/survival/Jupiter signals after zero viable forward candidates emerged across v1-v4 and loss diagnostics found zero significant predictors."
+    },
+    {
+      "id": "REC_2",
+      "action": "NO_V5_ON_CURRENT_K5_K16_FEATURES",
+      "detail": "Do not launch a v5 threshold search over R0, entry minute windows, or existing archive fields on DEV K5-K16 to prevent multiple-testing overfitting."
+    },
+    {
+      "id": "REC_3",
+      "action": "KEEP_PROJECT_STRICTLY_RISK_MONITORING",
+      "detail": "Return project scope strictly to read-only empirically observable risk measurement (rug rate p4, staged withdraw detection, LP protection telemetry) without building execution or bot components."
+    },
+    {
+      "id": "REC_4",
+      "action": "IF_FUTURE_DATA_COLLECTION_RESUMES_REQUIRE_NEW_FEATURES_AND_VPS",
+      "detail": "Any future work must start with an always-on host (no macOS sleep gaps), vault_rpc_received_at instrumentation, and newly collected microstructure telemetry (slot-0 bundles, holder concentration dynamics, wallet funding graph) under a fresh pre-registration before evaluating any risk/signal claim."
+    }
+  ]
+}
