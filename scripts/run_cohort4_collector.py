@@ -85,20 +85,27 @@ CONFIG_SHA256_ENV_VARS: dict[str, str] = {
     "labels_v2.yaml": "COHORT4_LABELS_SHA256",
 }
 
+# Amendment 26: SMOKE_TEST, не когорта, данные не входят в p4/Gate 2.
+# Runs in an isolated DB (data/tx_audit/cohort18_smoke/smoke_monitor.sqlite3);
+# obs_id_start=637 is retained strictly as the reserved real-K18 ID (not consumed in data/monitor.sqlite3).
 COHORT_18_CONFIG: dict[str, Any] = {
-    "cohort": "cohort_18",
-    "label": "K18",
-    "amendment": "Amendment 25",
+    "cohort": "cohort_18_smoke",
+    "label": "K18_SMOKE",
+    "amendment": "Amendment 26",
+    "smoke_test": True,
+    "counts_as_cohort": False,
+    "purpose": "SMOKE_TEST, не когорта, данные не входят в p4/Gate 2",
     "obs_id_start": 637,
     "obs_id_end": None,
-    "start_utc": "2026-11-29T09:00:00Z",
-    "end_utc": "2026-12-13T09:00:00Z",
+    "start_utc": "2026-12-26T20:30:00Z",
+    "end_utc": "2026-12-27T00:30:00Z",
+    "start_tolerance_minutes": 5,
     "horizon_seconds": 3600,
     "interval_seconds": 60,
     "jupiter_fields": ("quote_status", "quote_divergence_bps", "rt_01_bps"),
     "require_vault_rpc_timestamps": True,
-    "session_summary_filename": "cohort18_session_summary.json",
-    "telemetry_filename": "cohort18_telemetry.jsonl",
+    "session_summary_filename": "cohort18_smoke_session_summary.json",
+    "telemetry_filename": "cohort18_smoke_telemetry.jsonl",
 }
 
 

@@ -275,29 +275,50 @@ def test_collector_config_sha256_match_and_drift_abort(tmp_path: Path):
 
 
 def test_k18_protocol_and_collector_configuration(tmp_path: Path):
-    """Verify Cohort 18 (K18 / Amendment 25) is cleanly configured without trading logic."""
-    db_path = tmp_path / "k18_monitor.sqlite3"
+    """Verify Amendment 26 4h SMOKE_TEST window is configured as non-cohort without bypassing checks."""
+    db_path = tmp_path / "k18_smoke_monitor.sqlite3"
     collector = Cohort4Collector(
         db_path=db_path,
         rpc_url="https://mainnet.helius-rpc.com/?api-key=test",
         cohort="cohort_18",
-        drain_csv_path=tmp_path / "k18_drain.csv",
-        audit_cohort4_dir=tmp_path / "k18_audit",
+        drain_csv_path=tmp_path / "k18_smoke_drain.csv",
+        audit_cohort4_dir=tmp_path / "k18_smoke_audit",
     )
-    assert collector.cohort == "cohort_18"
+    assert collector.cohort == "cohort_18_smoke"
     assert collector.obs_id_start == 637
-    assert collector.start_utc == datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc)
-    assert collector.end_utc == datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)
-    assert (collector.end_utc - collector.start_utc).days == 14
-    assert collector.session_summary_path == ROOT_DIR / "data" / "cohort18_session_summary.json"
+    assert collector.start_utc == datetime(2026, 12, 26, 20, 30, tzinfo=timezone.utc)
+    assert collector.end_utc == datetime(2026, 12, 27, 0, 30, tzinfo=timezone.utc)
+    assert (collector.end_utc - collector.start_utc).total_seconds() == 4 * 3600
+    assert collector.session_summary_path == ROOT_DIR / "data" / "cohort18_smoke_session_summary.json"
+    assert collector.config_sha256 == EXPECTED_CONFIG_SHA256
     assert collector.scope_cfg["observation"]["horizon_seconds"] == 3600
     assert collector.scope_cfg["observation"]["interval_seconds"] == 60
     assert collector.sampling_cfg["window_seconds"] == 60
+    assert COHORT_18_CONFIG["amendment"] == "Amendment 26"
+    assert COHORT_18_CONFIG["smoke_test"] is True
+    assert COHORT_18_CONFIG["counts_as_cohort"] is False
+    assert COHORT_18_CONFIG["start_tolerance_minutes"] == 5
+    assert "SMOKE_TEST" in COHORT_18_CONFIG["purpose"]
+    assert "p4/Gate 2" in COHORT_18_CONFIG["purpose"]
     assert COHORT_18_CONFIG["jupiter_fields"] == ("quote_status", "quote_divergence_bps", "rt_01_bps")
     assert COHORT_18_CONFIG["require_vault_rpc_timestamps"] is True
 
+    # validate_execution_window must stay strictly enforced (+5m tolerance, no bypass)
+    with pytest.raises(RuntimeError):
+        collector.validate_execution_window(now="2026-12-26T20:29:59Z")
+    collector.validate_execution_window(now="2026-12-26T20:30:00Z")
+    collector.validate_execution_window(now="2026-12-26T20:35:00Z")
+    with pytest.raises(RuntimeError):
+        collector.validate_execution_window(now="2026-12-26T20:35:01Z")
+    with pytest.raises(RuntimeError):
+        collector.validate_execution_window(now="2026-12-27T00:30:00Z")
+
     proto_text = (ROOT_DIR / "docs" / "cohort4_protocol.md").read_text(encoding="utf-8")
     assert "AMENDMENT 25: COHORT 18" in proto_text
+    assert "AMENDMENT 26: COHORT 18 `SMOKE_TEST` WINDOW" in proto_text
+    assert "SMOKE_TEST, не когорта, данные не входят в p4/Gate 2" in proto_text
+    assert "2026-12-26T20:30:00Z" in proto_text
+    assert "2026-12-27T00:30:00Z" in proto_text
     assert "637..N" in proto_text
     assert "vault_rpc_received_at" in proto_text
     assert "CONFIG_DRIFT_ABORT" in proto_text
