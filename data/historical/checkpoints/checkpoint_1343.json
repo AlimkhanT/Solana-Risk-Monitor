@@ -1,0 +1,10 @@
+{
+  "done_sigs": 1343,
+  "processed_new": 1000,
+  "labeled_count": 977,
+  "skipped_non_cpmm": 343,
+  "skipped_k5_k17": 0,
+  "rpc_calls": 14504,
+  "rpc_retries": 3878,
+  "elapsed_s": 9779.51
+}

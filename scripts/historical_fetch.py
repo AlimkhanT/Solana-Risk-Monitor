@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Phase B: Read-only historical blockchain fetcher for Raydium CPMM pools via Helius RPC.
+"""Phase B (Amendment B1): Read-only historical blockchain fetcher for Raydium CPMM pools via Helius RPC.
 
 - Strictly read-only (no wallets, signing, or sendTransaction).
 - Reads HELIUS_RPC_URL from environment/.env; NEVER logs API keys or full URLs.
 - Opens data/monitor.sqlite3 strictly with ?mode=ro.
-- Subcommands:
-    --mode verify30 : Reproduce label & 4 frozen features on 30 K8-K17 pools from chain.
-    --mode backfill : Fetch pools in [2026-12-12T00:00:00Z, 2026-12-26T00:00:00Z) per prereg.
+- Amendment B1 fixes:
+    1. 1-minute grid resampling for range_10m_pct (last vault state <= t_i).
+    2. Effective reserves (subtracting accumulated protocol/fund/creator fees) for k_ratio_10m.
+    3. verify30 criterion_b_passed scoped strictly to [started_at, started_at + 3630s] (no POST_HORIZON_DRAIN).
+    4. Lower default rate-limit (--rps 4.0) and batch size (--batch-size 5) to reduce HTTP 429 retries.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import random
 import sqlite3
@@ -31,12 +32,20 @@ if str(ROOT_DIR / "src") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "src"))
 
 from risk_monitor.cli import _load_env_file
+from risk_monitor.cpmm_math import (
+    ceil_fee,
+    compute_effective_reserves,
+    floor_fee,
+    get_amm_config,
+)
 from risk_monitor.discovery import (
     RAYDIUM_CPMM_PROGRAM_ID,
     RAYDIUM_POOL_CREATION_FEE_ACCOUNT,
     WSOL_MINT,
 )
 from risk_monitor.tx_parser import (
+    EXPECTED_INITIALIZE_DISCRIMINATOR,
+    b58decode,
     extract_initial_reserves_from_tx,
     is_locker_collect_cp_fees,
     parse_drain_transaction,
@@ -70,7 +79,7 @@ def mask_url(url: str) -> str:
 class ReadOnlyRpcClient:
     """Rate-limited JSON-RPC client with retries/backoff and optional batching."""
 
-    def __init__(self, rpc_url: str, rps: float = 8.0, timeout_s: float = 30.0, max_retries: int = 6):
+    def __init__(self, rpc_url: str, rps: float = 4.0, timeout_s: float = 30.0, max_retries: int = 7):
         self._url = rpc_url
         self._masked = mask_url(rpc_url)
         self._min_interval = 1.0 / max(rps, 0.1)
@@ -102,7 +111,7 @@ class ReadOnlyRpcClient:
                     if attempt == self._max_retries:
                         raise RuntimeError(f"RPC HTTP {resp.status_code} on {method} after retries ({self._masked})")
                     self.retries_count += 1
-                    sleep_s = min(30.0, (0.5 * (2 ** attempt)) + random.uniform(0.05, 0.4))
+                    sleep_s = min(30.0, (0.7 * (2 ** attempt)) + random.uniform(0.1, 0.5))
                     time.sleep(sleep_s)
                     continue
                 resp.raise_for_status()
@@ -112,7 +121,7 @@ class ReadOnlyRpcClient:
                     code = err.get("code") if isinstance(err, dict) else None
                     if code in (-32005, -32016, 429) and attempt < self._max_retries:
                         self.retries_count += 1
-                        time.sleep(min(30.0, (0.5 * (2 ** attempt)) + random.uniform(0.05, 0.4)))
+                        time.sleep(min(30.0, (0.7 * (2 ** attempt)) + random.uniform(0.1, 0.5)))
                         continue
                     raise RuntimeError(f"RPC error {code} on {method}: {str(err)[:160]}")
                 return body.get("result")
@@ -120,7 +129,7 @@ class ReadOnlyRpcClient:
                 if attempt == self._max_retries:
                     raise RuntimeError(f"RPC transport error on {method} ({type(exc).__name__})") from None
                 self.retries_count += 1
-                time.sleep(min(30.0, (0.5 * (2 ** attempt)) + random.uniform(0.05, 0.4)))
+                time.sleep(min(30.0, (0.7 * (2 ** attempt)) + random.uniform(0.1, 0.5)))
         raise RuntimeError(f"RPC unreachable on {method}")
 
     def get_signatures_for_address(
@@ -141,7 +150,7 @@ class ReadOnlyRpcClient:
             [sig, {"encoding": "json", "maxSupportedTransactionVersion": 1, "commitment": "finalized"}],
         )
 
-    def get_transactions_batch(self, sigs: list[str], batch_size: int = 10) -> dict[str, dict[str, Any] | None]:
+    def get_transactions_batch(self, sigs: list[str], batch_size: int = 5) -> dict[str, dict[str, Any] | None]:
         out: dict[str, dict[str, Any] | None] = {}
         if not sigs:
             return out
@@ -174,7 +183,7 @@ class ReadOnlyRpcClient:
                         if attempt == self._max_retries:
                             raise RuntimeError(f"RPC batch HTTP {resp.status_code} ({self._masked})")
                         self.retries_count += 1
-                        time.sleep(min(30.0, (0.8 * (2 ** attempt)) + random.uniform(0.1, 0.5)))
+                        time.sleep(min(30.0, (1.0 * (2 ** attempt)) + random.uniform(0.15, 0.6)))
                         continue
                     resp.raise_for_status()
                     body = resp.json()
@@ -184,7 +193,6 @@ class ReadOnlyRpcClient:
                             break
                         raise RuntimeError("Unexpected non-list batch response")
                     self.batch_supported = True
-                    # Check if any items returned rate-limit errors
                     retry_sigs: list[str] = []
                     for item in body:
                         idx = item.get("id")
@@ -201,7 +209,7 @@ class ReadOnlyRpcClient:
                             out[sig] = item.get("result")
                     if retry_sigs:
                         self.retries_count += 1
-                        time.sleep(min(20.0, (0.8 * (2 ** attempt)) + random.uniform(0.1, 0.5)))
+                        time.sleep(min(20.0, (1.0 * (2 ** attempt)) + random.uniform(0.15, 0.6)))
                         for s in retry_sigs:
                             out[s] = self.get_transaction(s)
                     success = True
@@ -210,7 +218,7 @@ class ReadOnlyRpcClient:
                     if attempt == self._max_retries:
                         raise RuntimeError("RPC batch transport error") from None
                     self.retries_count += 1
-                    time.sleep(min(30.0, (0.8 * (2 ** attempt)) + random.uniform(0.1, 0.5)))
+                    time.sleep(min(30.0, (1.0 * (2 ** attempt)) + random.uniform(0.15, 0.6)))
             if not success and self.batch_supported is False:
                 for s in chunk:
                     out[s] = self.get_transaction(s)
@@ -234,19 +242,58 @@ def _combined_account_keys(tx_res: dict[str, Any]) -> list[str]:
     return keys
 
 
-def _extract_vault_balances(
+def _extract_amm_config_from_init_tx(tx_res: dict[str, Any]) -> str | None:
+    """Extract amm_config pubkey (account index 1) from Raydium CPMM Initialize instruction."""
+    keys = _combined_account_keys(tx_res)
+    meta = tx_res.get("meta") or {}
+    tx = tx_res.get("transaction") or {}
+    msg = tx.get("message") or {}
+    ixs = list(msg.get("instructions") or [])
+    for grp in meta.get("innerInstructions") or []:
+        ixs.extend(grp.get("instructions") or [])
+    for ix in ixs:
+        pidx = ix.get("programIdIndex")
+        prog_id = keys[pidx] if (pidx is not None and pidx < len(keys)) else ix.get("programId", "")
+        if prog_id != RAYDIUM_CPMM_PROGRAM_ID:
+            continue
+        data_str = ix.get("data", "")
+        if not data_str:
+            continue
+        try:
+            raw = b58decode(data_str)
+        except Exception:
+            continue
+        if len(raw) >= 24 and raw[:8].hex() == EXPECTED_INITIALIZE_DISCRIMINATOR:
+            accts = ix.get("accounts") or []
+            if len(accts) >= 2:
+                idx1 = accts[1]
+                return keys[idx1] if isinstance(idx1, int) and idx1 < len(keys) else str(idx1)
+    return None
+
+
+def _extract_vault_pre_post_balances(
     tx_res: dict[str, Any],
     wsol_vault: str,
     target_vault: str | None,
     target_mint: str,
-) -> tuple[int | None, int | None, int | None]:
+) -> tuple[int | None, int | None, int | None, int | None, int | None]:
+    """Return (wsol_pre, wsol_post, target_pre, target_post, target_decimals)."""
     meta = tx_res.get("meta") or {}
     if meta.get("err") is not None:
-        return None, None, None
+        return None, None, None, None, None
     keys = _combined_account_keys(tx_res)
-    wsol_raw: int | None = None
-    target_raw: int | None = None
-    target_dec: int | None = None
+
+    wsol_pre = wsol_post = target_pre = target_post = target_dec = None
+
+    for b in meta.get("preTokenBalances") or []:
+        idx = b.get("accountIndex")
+        acct = keys[idx] if (idx is not None and idx < len(keys)) else ""
+        ui = b.get("uiTokenAmount") or {}
+        amt_str = ui.get("amount")
+        if acct == wsol_vault and amt_str is not None:
+            wsol_pre = int(amt_str)
+        elif target_vault and acct == target_vault and amt_str is not None:
+            target_pre = int(amt_str)
 
     for b in meta.get("postTokenBalances") or []:
         idx = b.get("accountIndex")
@@ -255,14 +302,15 @@ def _extract_vault_balances(
         amt_str = ui.get("amount")
         mint = b.get("mint")
         if acct == wsol_vault and amt_str is not None:
-            wsol_raw = int(amt_str)
+            wsol_post = int(amt_str)
         elif target_vault and acct == target_vault and amt_str is not None:
-            target_raw = int(amt_str)
+            target_post = int(amt_str)
             if ui.get("decimals") is not None:
                 target_dec = int(ui["decimals"])
         elif target_dec is None and mint == target_mint and ui.get("decimals") is not None:
             target_dec = int(ui["decimals"])
-    return wsol_raw, target_raw, target_dec
+
+    return wsol_pre, wsol_post, target_pre, target_post, target_dec
 
 
 def _fetch_sigs_in_window(
@@ -272,7 +320,6 @@ def _fetch_sigs_in_window(
     t_end: int,
     max_pages: int = 12,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Return chronological (oldest-first) successful signature info dicts within [t_start, t_end]."""
     kept: list[dict[str, Any]] = []
     before: str | None = None
     truncated = False
@@ -307,6 +354,48 @@ def _fetch_sigs_in_window(
     return kept, truncated
 
 
+def _sample_last_at_or_before(events: list[dict[str, Any]], ts: float, fallback: dict[str, Any]) -> dict[str, Any]:
+    chosen = fallback
+    for ev in events:
+        if ev["bt"] <= ts:
+            chosen = ev
+        else:
+            break
+    return chosen
+
+
+def _compute_grid_features(
+    events: list[dict[str, Any]],
+    init_ev: dict[str, Any],
+    base_ts: float,
+    grid_ts: list[float],
+) -> tuple[float | None, float, int]:
+    """Compute (k_ratio_10m, range_10m_pct, alive_at_10m) on discrete 1-minute grid timestamps."""
+    base_ev = _sample_last_at_or_before(events, base_ts, init_ev)
+    base_wsol = base_ev["wsol_raw"]
+    base_k_eff = base_ev["k_eff"]
+
+    grid_evs = [_sample_last_at_or_before(events, gt, base_ev) for gt in grid_ts]
+    if not grid_evs:
+        return (1.0 if (base_k_eff and base_k_eff > 0) else None), 0.0, (1 if base_wsol > 0 else 0)
+
+    wsol_vals = [e["wsol_raw"] for e in grid_evs if e["wsol_raw"] is not None]
+    if base_wsol and base_wsol > 0 and wsol_vals:
+        min_w = min(wsol_vals)
+        max_w = max(wsol_vals)
+        range_10m_pct = (max_w - min_w) / base_wsol * 100.0
+        alive_at_10m = 1 if min_w > base_wsol * 0.10 else 0
+    else:
+        range_10m_pct = 0.0
+        alive_at_10m = 0
+
+    k_last_eff = grid_evs[-1]["k_eff"]
+    k_ratio_10m: float | None = None
+    if base_k_eff and base_k_eff > 0 and k_last_eff is not None:
+        k_ratio_10m = k_last_eff / base_k_eff
+    return k_ratio_10m, range_10m_pct, alive_at_10m
+
+
 def _reconstruct_pool_from_chain(
     rpc: ReadOnlyRpcClient,
     pool: str,
@@ -316,8 +405,13 @@ def _reconstruct_pool_from_chain(
     target_mint: str,
     init_sig: str,
     init_tx: dict[str, Any] | None = None,
+    amm_config_pubkey: str | None = None,
+    enable_creator_fee: bool = False,
     t_horizon_end: int | None = None,
-    max_txs_per_pool: int = 500,
+    max_txs_per_pool: int = 600,
+    batch_size: int = 5,
+    grid_base_ts: float | None = None,
+    grid_timestamps: list[float] | None = None,
 ) -> dict[str, Any]:
     if init_tx is None:
         init_tx = rpc.get_transaction(init_sig)
@@ -339,7 +433,11 @@ def _reconstruct_pool_from_chain(
         keys = _combined_account_keys(init_tx)
         pool_creator = keys[0] if keys else ""
 
-    wsol_0, target_0, dec_0 = _extract_vault_balances(init_tx, wsol_vault, target_vault, target_mint)
+    if not amm_config_pubkey:
+        amm_config_pubkey = _extract_amm_config_from_init_tx(init_tx)
+    amm_cfg = get_amm_config(amm_config_pubkey)
+
+    _, wsol_0, _, target_0, dec_0 = _extract_vault_pre_post_balances(init_tx, wsol_vault, target_vault, target_mint)
     if wsol_0 is None:
         wsol_0 = int(init_parsed["initial_wsol_raw"])
     if target_0 is None:
@@ -356,26 +454,37 @@ def _reconstruct_pool_from_chain(
             "pool_creator": pool_creator,
         }
 
+    init_ev = {
+        "bt": float(t0),
+        "wsol_raw": wsol_0,
+        "target_raw": target_0,
+        "eff_wsol": wsol_0,
+        "eff_target": target_0,
+        "k_raw": k_0,
+        "k_eff": k_0,
+    }
+
     end_ts = t_horizon_end if t_horizon_end is not None else (t0 + HORIZON_S)
     sigs, sigs_truncated = _fetch_sigs_in_window(rpc, wsol_vault, t0, end_ts, max_pages=10)
-    # Exclude init_sig (already parsed)
     sigs_after = [s for s in sigs if s.get("signature") != init_sig]
     txs_truncated = False
     if len(sigs_after) > max_txs_per_pool:
-        # Always include earliest txs up to 10m + tail or mark truncated honestly
         txs_truncated = True
         sigs_to_fetch = [s["signature"] for s in sigs_after[:max_txs_per_pool]]
     else:
         sigs_to_fetch = [s["signature"] for s in sigs_after]
 
-    tx_map = rpc.get_transactions_batch(sigs_to_fetch, batch_size=10)
+    tx_map = rpc.get_transactions_batch(sigs_to_fetch, batch_size=batch_size)
 
-    timeline: list[tuple[int, int | None, int | None]] = []  # (blockTime, wsol_raw, target_raw)
+    events: list[dict[str, Any]] = [init_ev]
+    non_lp_protocol_wsol = 0
+    non_lp_fund_wsol = 0
+    non_lp_creator_wsol = 0
+    non_lp_protocol_target = 0
+    non_lp_fund_target = 0
+    non_lp_creator_target = 0
+
     min_wsol_60m = wsol_0
-    min_wsol_10m = wsol_0
-    max_wsol_10m = wsol_0
-    wsol_10m_vals: list[int] = []
-    k_10m_vals: list[int] = []
     criterion_b_passed = False
     withdraw_tx_count = 0
     collect_fees_excluded = 0
@@ -391,26 +500,76 @@ def _reconstruct_pool_from_chain(
         bt = tx_res.get("blockTime")
         if bt is None or bt < t0 or bt > end_ts:
             continue
-        w_bal, t_bal, dec = _extract_vault_balances(tx_res, wsol_vault, target_vault, target_mint)
+        logs = (tx_res.get("meta") or {}).get("logMessages") or []
+        logs_joined = "\n".join(str(line) for line in logs)
+
+        if "Instruction: CollectProtocolFee" in logs_joined:
+            non_lp_protocol_wsol = 0
+            non_lp_protocol_target = 0
+        if "Instruction: CollectFundFee" in logs_joined:
+            non_lp_fund_wsol = 0
+            non_lp_fund_target = 0
+        if "Instruction: CollectCreatorFee" in logs_joined:
+            non_lp_creator_wsol = 0
+            non_lp_creator_target = 0
+
+        w_pre, w_post, t_pre, t_post, dec = _extract_vault_pre_post_balances(
+            tx_res, wsol_vault, target_vault, target_mint
+        )
         if mint_decimals is None and dec is not None:
             mint_decimals = dec
-        if w_bal is not None:
-            timeline.append((bt, w_bal, t_bal))
-            if w_bal < min_wsol_60m:
-                min_wsol_60m = w_bal
-            if first_drain_bt is None and w_bal <= wsol_0 * 0.10:
-                first_drain_bt = bt
-            if bt <= t0 + EARLY_WINDOW_S:
-                wsol_10m_vals.append(w_bal)
-                if w_bal < min_wsol_10m:
-                    min_wsol_10m = w_bal
-                if w_bal > max_wsol_10m:
-                    max_wsol_10m = w_bal
-                if t_bal is not None:
-                    k_10m_vals.append(w_bal * t_bal)
 
-        logs = (tx_res.get("meta") or {}).get("logMessages") or []
-        if any("Instruction: Withdraw" in str(line) for line in logs):
+        if w_post is not None:
+            if w_pre is not None and t_pre is not None and t_post is not None:
+                dw = w_post - w_pre
+                dt = t_post - t_pre
+                # Accumulate non-LP fees on swaps (opposite-sign vault deltas)
+                is_withdraw_log = "Instruction: Withdraw" in logs_joined
+                is_deposit_log = "Instruction: Deposit" in logs_joined
+                if not is_withdraw_log and not is_deposit_log:
+                    if dw > 0 and dt < 0:
+                        tf = ceil_fee(dw, amm_cfg.trade_fee_rate)
+                        non_lp_protocol_wsol += floor_fee(tf, amm_cfg.protocol_fee_rate)
+                        non_lp_fund_wsol += floor_fee(tf, amm_cfg.fund_fee_rate)
+                        if enable_creator_fee:
+                            non_lp_creator_wsol += ceil_fee(dw, amm_cfg.creator_fee_rate)
+                    elif dt > 0 and dw < 0:
+                        tf = ceil_fee(dt, amm_cfg.trade_fee_rate)
+                        non_lp_protocol_target += floor_fee(tf, amm_cfg.protocol_fee_rate)
+                        non_lp_fund_target += floor_fee(tf, amm_cfg.fund_fee_rate)
+                        if enable_creator_fee:
+                            non_lp_creator_target += ceil_fee(dt, amm_cfg.creator_fee_rate)
+
+            eff_wsol = compute_effective_reserves(
+                w_post, non_lp_protocol_wsol + non_lp_fund_wsol + non_lp_creator_wsol
+            )
+            eff_target = (
+                compute_effective_reserves(
+                    t_post, non_lp_protocol_target + non_lp_fund_target + non_lp_creator_target
+                )
+                if t_post is not None
+                else None
+            )
+            k_raw = (w_post * t_post) if t_post is not None else None
+            k_eff = (eff_wsol * eff_target) if eff_target is not None else None
+
+            events.append(
+                {
+                    "bt": float(bt),
+                    "wsol_raw": w_post,
+                    "target_raw": t_post,
+                    "eff_wsol": eff_wsol,
+                    "eff_target": eff_target,
+                    "k_raw": k_raw,
+                    "k_eff": k_eff,
+                }
+            )
+            if w_post < min_wsol_60m:
+                min_wsol_60m = w_post
+            if first_drain_bt is None and w_post <= wsol_0 * 0.10:
+                first_drain_bt = bt
+
+        if "Instruction: Withdraw" in logs_joined:
             if is_locker_collect_cp_fees(tx_res):
                 collect_fees_excluded += 1
             else:
@@ -421,28 +580,34 @@ def _reconstruct_pool_from_chain(
                     if first_crit_b_bt is None:
                         first_crit_b_bt = bt
 
+    # Discrete 1-minute grid per Amendment B1
+    if grid_base_ts is None:
+        base_ts = float(t0)
+    else:
+        base_ts = float(grid_base_ts)
+    if grid_timestamps is None:
+        g_ts = [base_ts + 60.0 * i for i in range(1, 11)]
+    else:
+        g_ts = [float(x) for x in grid_timestamps]
+
+    k_ratio_10m, range_10m_pct, alive_at_10m = _compute_grid_features(events, init_ev, base_ts, g_ts)
+
     drop90_positive = min_wsol_60m <= wsol_0 * 0.10
     drop90_outcome = "POSITIVE" if drop90_positive else "NEGATIVE"
-    alive_at_10m = 1 if min_wsol_10m > wsol_0 * 0.10 else 0
 
-    k_ratio_10m: float | None = None
-    if k_0 and k_0 > 0:
-        k_ratio_10m = (k_10m_vals[-1] / k_0) if k_10m_vals else 1.0
-    range_10m_pct = (max_wsol_10m - min_wsol_10m) / wsol_0 * 100.0
-
-    # Binary label matching prereg Section 2
     if drop90_positive and criterion_b_passed:
         drain_label: int | None = 1
     elif not drop90_positive:
         drain_label = 0
     else:
-        drain_label = None  # non-Criterion-B drain (staged/swap dump/other)
+        drain_label = None
 
     return {
         "status": "TRUNCATED" if (sigs_truncated or txs_truncated) else "OK",
         "pool": pool,
         "mint": target_mint,
         "pool_creator": pool_creator,
+        "amm_config": amm_config_pubkey,
         "wsol_vault": wsol_vault,
         "target_vault": target_vault,
         "init_sig": init_sig,
@@ -456,8 +621,6 @@ def _reconstruct_pool_from_chain(
         "sigs_truncated": sigs_truncated,
         "txs_truncated": txs_truncated,
         "min_wsol_60m_raw": str(min_wsol_60m),
-        "min_wsol_10m_raw": str(min_wsol_10m),
-        "max_wsol_10m_raw": str(max_wsol_10m),
         "drop90_outcome": drop90_outcome,
         "criterion_b_passed": criterion_b_passed,
         "withdraw_tx_count": withdraw_tx_count,
@@ -471,16 +634,28 @@ def _reconstruct_pool_from_chain(
     }
 
 
-def run_verify30(rpc: ReadOnlyRpcClient) -> None:
+def _median(vals: list[float]) -> float | None:
+    if not vals:
+        return None
+    s = sorted(vals)
+    n = len(s)
+    m = n // 2
+    return s[m] if n % 2 == 1 else 0.5 * (s[m - 1] + s[m])
+
+
+def run_verify30(rpc: ReadOnlyRpcClient, batch_size: int = 5) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(f"file:{MONITOR_DB}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
+    # Amendment B1 fix #3: scope criterion_b_passed strictly to within-60m horizon (+30s tolerance)
     pos_rows = conn.execute(
         """
         SELECT o.*, lr.outcome AS db_drop90,
           (SELECT signature FROM discoveries d WHERE d.id=o.discovery_id) AS init_sig,
-          (SELECT COUNT(*) FROM cohort4_drain_verifications cdv WHERE cdv.observation_id=o.id AND cdv.criterion_b_passed=1) AS db_crit_b_cnt
+          (SELECT COUNT(*) FROM cohort4_drain_verifications cdv
+           WHERE cdv.observation_id=o.id AND cdv.criterion_b_passed=1
+             AND cdv.recorded_at <= o.started_at + 3630.0) AS db_crit_b_cnt
         FROM observations o
         JOIN label_results lr ON lr.observation_id=o.id AND lr.label='POOL_RESERVE_DROP_90' AND lr.version='labels_v2'
         WHERE o.id BETWEEN 250 AND 636 AND lr.outcome='POSITIVE'
@@ -492,7 +667,9 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
         """
         SELECT o.*, lr.outcome AS db_drop90,
           (SELECT signature FROM discoveries d WHERE d.id=o.discovery_id) AS init_sig,
-          (SELECT COUNT(*) FROM cohort4_drain_verifications cdv WHERE cdv.observation_id=o.id AND cdv.criterion_b_passed=1) AS db_crit_b_cnt
+          (SELECT COUNT(*) FROM cohort4_drain_verifications cdv
+           WHERE cdv.observation_id=o.id AND cdv.criterion_b_passed=1
+             AND cdv.recorded_at <= o.started_at + 3630.0) AS db_crit_b_cnt
         FROM observations o
         JOIN label_results lr ON lr.observation_id=o.id AND lr.label='POOL_RESERVE_DROP_90' AND lr.version='labels_v2'
         WHERE o.id BETWEEN 250 AND 636 AND lr.outcome='NEGATIVE'
@@ -501,7 +678,6 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
         """
     ).fetchall()
 
-    # Load DB 10m features for alive pools
     rows = list(pos_rows) + list(neg_rows)
     db_snaps: dict[int, list[sqlite3.Row]] = {}
     ids = [int(r["id"]) for r in rows]
@@ -523,6 +699,9 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
     for idx, r in enumerate(rows, 1):
         oid = int(r["id"])
         db_started_at = float(r["started_at"])
+        snaps_10m = [s for s in db_snaps.get(oid, []) if 0.0 < float(s["taken_at"]) - db_started_at <= 600.0]
+        grid_ts = [float(s["taken_at"]) for s in snaps_10m]
+
         rec = _reconstruct_pool_from_chain(
             rpc=rpc,
             pool=r["pool"],
@@ -531,8 +710,13 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
             target_vault=r["target_vault"],
             target_mint=r["mint"],
             init_sig=r["init_sig"],
+            amm_config_pubkey=r["amm_config"],
+            enable_creator_fee=bool(r["enable_creator_fee"]),
             t_horizon_end=int(db_started_at) + HORIZON_S + 30,
             max_txs_per_pool=600,
+            batch_size=batch_size,
+            grid_base_ts=db_started_at,
+            grid_timestamps=grid_ts if grid_ts else None,
         )
         db_r0 = int(r["initial_wsol_raw"]) / 1e9 if r["initial_wsol_raw"] else None
         db_dec = int(r["mint_decimals"]) if r["mint_decimals"] is not None else None
@@ -540,7 +724,6 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
         db_crit_b = bool(int(r["db_crit_b_cnt"] or 0) > 0)
         db_drain = 1 if (db_drop90 == "POSITIVE" and db_crit_b) else (0 if db_drop90 == "NEGATIVE" else None)
 
-        snaps_10m = [s for s in db_snaps.get(oid, []) if 0.0 < float(s["taken_at"]) - db_started_at <= 600.0]
         base_wsol = int(r["baseline_raw"]) if r["baseline_raw"] else None
         base_k = int(r["baseline_k_raw"]) if r["baseline_k_raw"] else None
         res_10m = [int(s["reserve_raw"]) for s in snaps_10m if s["reserve_raw"] is not None]
@@ -559,16 +742,17 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
         rec["db_k_ratio_10m"] = db_k_ratio_10m
         rec["db_range_10m_pct"] = db_range_10m
         results.append(rec)
+        k_diff = (rec["k_ratio_10m"] - db_k_ratio_10m) if (rec.get("k_ratio_10m") is not None and db_k_ratio_10m is not None) else None
+        r_diff = (rec["range_10m_pct"] - db_range_10m) if (rec.get("range_10m_pct") is not None and db_range_10m is not None) else None
         print(
-            f"[verify30 {idx:2d}/30] obs={oid} status={rec['status']} "
-            f"txs={rec.get('sigs_in_horizon', '?')} "
-            f"drain chain={rec.get('drain_label')} db={db_drain} "
-            f"r0={rec.get('r0_sol')}({db_r0}) dec={rec.get('mint_decimals')}({db_dec})",
+            f"[verify30-B1 {idx:2d}/30] obs={oid} status={rec['status']} "
+            f"drain={rec.get('drain_label')}/{db_drain} critB={rec.get('criterion_b_passed')}/{db_crit_b} "
+            f"k_diff={round(k_diff, 5) if k_diff is not None else None} "
+            f"rng_diff={round(r_diff, 2) if r_diff is not None else None}pp",
             flush=True,
         )
 
     elapsed = time.monotonic() - t_start
-    # Compute agreement stats
     ok_rows = [x for x in results if x["status"] in ("OK", "TRUNCATED")]
     n_ok = len(ok_rows)
     drop90_agree = sum(1 for x in ok_rows if x["drop90_outcome"] == x["db_drop90"])
@@ -581,18 +765,24 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
     )
     dec_agree = sum(1 for x in ok_rows if x["mint_decimals"] == x["db_mint_decimals"])
     alive_both = [x for x in ok_rows if x["alive_at_10m"] == 1 and x["db_alive_10m"] == 1]
-    k_agree = sum(
-        1 for x in alive_both
+
+    k_diffs = [
+        x["k_ratio_10m"] - x["db_k_ratio_10m"]
+        for x in alive_both
         if x["k_ratio_10m"] is not None and x["db_k_ratio_10m"] is not None
-        and abs(x["k_ratio_10m"] - x["db_k_ratio_10m"]) <= 0.01
-    )
-    range_agree = sum(
-        1 for x in alive_both
+    ]
+    k_agree_01 = sum(1 for d in k_diffs if abs(d) <= 0.01)
+    k_agree_001 = sum(1 for d in k_diffs if abs(d) <= 0.001)
+    r_diffs = [
+        x["range_10m_pct"] - x["db_range_10m_pct"]
+        for x in alive_both
         if x["range_10m_pct"] is not None and x["db_range_10m_pct"] is not None
-        and abs(x["range_10m_pct"] - x["db_range_10m_pct"]) <= 5.0
-    )
+    ]
+    range_agree_5pp = sum(1 for d in r_diffs if abs(d) <= 5.0)
+    range_agree_1pp = sum(1 for d in r_diffs if abs(d) <= 1.0)
 
     summary = {
+        "amendment": "Amendment B1",
         "n_selected": len(rows),
         "n_reconstructed": n_ok,
         "n_truncated": sum(1 for x in results if x["status"] == "TRUNCATED"),
@@ -601,10 +791,11 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
         "rpc_calls": rpc.calls_count,
         "rpc_retries": rpc.retries_count,
         "batch_supported": rpc.batch_supported,
+        "batch_size": batch_size,
         "drop90_agree": f"{drop90_agree}/{n_ok}",
         "drop90_agree_pct": round(100.0 * drop90_agree / max(n_ok, 1), 2),
-        "criterion_b_agree": f"{critb_agree}/{n_ok}",
-        "criterion_b_agree_pct": round(100.0 * critb_agree / max(n_ok, 1), 2),
+        "criterion_b_60m_agree": f"{critb_agree}/{n_ok}",
+        "criterion_b_60m_agree_pct": round(100.0 * critb_agree / max(n_ok, 1), 2),
         "drain_label_agree": f"{label_agree}/{n_ok}",
         "drain_label_agree_pct": round(100.0 * label_agree / max(n_ok, 1), 2),
         "r0_agree_1pct": f"{r0_agree}/{n_ok}",
@@ -612,24 +803,37 @@ def run_verify30(rpc: ReadOnlyRpcClient) -> None:
         "mint_decimals_agree": f"{dec_agree}/{n_ok}",
         "mint_decimals_agree_pct": round(100.0 * dec_agree / max(n_ok, 1), 2),
         "alive_both_n": len(alive_both),
-        "k_ratio_10m_agree_1pct": f"{k_agree}/{len(alive_both)}",
-        "k_ratio_10m_agree_1pct_pct": round(100.0 * k_agree / max(len(alive_both), 1), 2),
-        "range_10m_agree_5pp": f"{range_agree}/{len(alive_both)}",
-        "range_10m_agree_5pp_pct": round(100.0 * range_agree / max(len(alive_both), 1), 2),
+        "k_ratio_10m_agree_1pct": f"{k_agree_01}/{len(alive_both)}",
+        "k_ratio_10m_agree_1pct_pct": round(100.0 * k_agree_01 / max(len(alive_both), 1), 2),
+        "k_ratio_10m_agree_01pct": f"{k_agree_001}/{len(alive_both)}",
+        "k_ratio_10m_agree_01pct_pct": round(100.0 * k_agree_001 / max(len(alive_both), 1), 2),
+        "k_ratio_10m_median_diff": round(_median(k_diffs), 6) if k_diffs else None,
+        "k_ratio_10m_mean_diff": round(sum(k_diffs) / len(k_diffs), 6) if k_diffs else None,
+        "k_ratio_10m_max_abs_diff": round(max(abs(d) for d in k_diffs), 6) if k_diffs else None,
+        "range_10m_agree_5pp": f"{range_agree_5pp}/{len(alive_both)}",
+        "range_10m_agree_5pp_pct": round(100.0 * range_agree_5pp / max(len(alive_both), 1), 2),
+        "range_10m_agree_1pp": f"{range_agree_1pp}/{len(alive_both)}",
+        "range_10m_agree_1pp_pct": round(100.0 * range_agree_1pp / max(len(alive_both), 1), 2),
+        "range_10m_median_diff_pp": round(_median(r_diffs), 4) if r_diffs else None,
     }
 
     out_path = OUT_DIR / "verify30_results.json"
     out_path.write_text(json.dumps({"summary": summary, "pools": results}, indent=2), encoding="utf-8")
-    print("\n=== VERIFY30 SUMMARY ===")
+    print("\n=== VERIFY30 (AMENDMENT B1) SUMMARY ===")
     print(json.dumps(summary, indent=2))
 
 
-def run_backfill(rpc: ReadOnlyRpcClient, max_pools: int | None = None, max_txs_per_pool: int = 500, max_seconds: int = 7200) -> None:
+def run_backfill(
+    rpc: ReadOnlyRpcClient,
+    max_pools: int | None = None,
+    max_txs_per_pool: int = 500,
+    max_seconds: int = 7200,
+    batch_size: int = 5,
+) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     ckpt_dir = OUT_DIR / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load excluded K5-K17 pool addresses via ?mode=ro
     conn = sqlite3.connect(f"file:{MONITOR_DB}?mode=ro", uri=True)
     excluded_pools = {
         r[0] for r in conn.execute("SELECT DISTINCT pool FROM observations WHERE id BETWEEN 123 AND 636").fetchall()
@@ -645,13 +849,12 @@ def run_backfill(rpc: ReadOnlyRpcClient, max_pools: int | None = None, max_txs_p
     else:
         print(f"Scanning fee account {RAYDIUM_POOL_CREATION_FEE_ACCOUNT} in [{WINDOW_START_ISO}, {WINDOW_END_ISO})...", flush=True)
         sigs, trunc = _fetch_sigs_in_window(
-            rpc, RAYDIUM_POOL_CREATION_FEE_ACCOUNT, WINDOW_START_TS, WINDOW_END_TS - 1, max_pages=60
+            rpc, RAYDIUM_POOL_CREATION_FEE_ACCOUNT, WINDOW_START_TS, WINDOW_END_TS - 1, max_pages=100
         )
         cand_sigs = [s["signature"] for s in sigs]
         cand_file.write_text(json.dumps(cand_sigs), encoding="utf-8")
         print(f"Found {len(cand_sigs)} signatures in window (truncated={trunc}) in {time.monotonic()-t_start:.1f}s", flush=True)
 
-    # Resume processed init_sigs from existing JSONL
     out_jsonl = OUT_DIR / "phaseB_pools.jsonl"
     done_sigs: set[str] = set()
     labeled_count = 0
@@ -668,16 +871,13 @@ def run_backfill(rpc: ReadOnlyRpcClient, max_pools: int | None = None, max_txs_p
                     labeled_count += 1
         print(f"Resuming: {len(done_sigs)} init_sigs already processed ({labeled_count} labeled)", flush=True)
 
-    # Scan candidate init txs in batches of 10
     processed_new = 0
     skipped_non_cpmm = 0
     skipped_k5_k17 = 0
     pending = [s for s in cand_sigs if s not in done_sigs]
-    if max_pools is not None:
-        print(f"max_pools limit active: {max_pools}", flush=True)
 
     with out_jsonl.open("a", encoding="utf-8") as out_f:
-        for i in range(0, len(pending), 10):
+        for i in range(0, len(pending), batch_size):
             elapsed = time.monotonic() - t_start
             if elapsed >= max_seconds and labeled_count < 100:
                 print(f"STOPPED_SLOW_RATE: {labeled_count} labeled pools after {elapsed:.1f}s", flush=True)
@@ -685,8 +885,8 @@ def run_backfill(rpc: ReadOnlyRpcClient, max_pools: int | None = None, max_txs_p
             if max_pools is not None and processed_new >= max_pools:
                 break
 
-            batch = pending[i : i + 10]
-            tx_map = rpc.get_transactions_batch(batch, batch_size=10)
+            batch = pending[i : i + batch_size]
+            tx_map = rpc.get_transactions_batch(batch, batch_size=batch_size)
             for sig in batch:
                 if max_pools is not None and processed_new >= max_pools:
                     break
@@ -734,6 +934,7 @@ def run_backfill(rpc: ReadOnlyRpcClient, max_pools: int | None = None, max_txs_p
                     init_sig=sig,
                     init_tx=tx,
                     max_txs_per_pool=max_txs_per_pool,
+                    batch_size=batch_size,
                 )
                 out_f.write(json.dumps(rec) + "\n")
                 out_f.flush()
@@ -782,7 +983,8 @@ def main() -> None:
     _load_env_file()
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["verify30", "backfill"], required=True)
-    parser.add_argument("--rps", type=float, default=8.0)
+    parser.add_argument("--rps", type=float, default=4.0)
+    parser.add_argument("--batch-size", type=int, default=5)
     parser.add_argument("--max-pools", type=int, default=None)
     parser.add_argument("--max-txs-per-pool", type=int, default=500)
     parser.add_argument("--max-seconds", type=int, default=7200)
@@ -796,13 +998,14 @@ def main() -> None:
     rpc = ReadOnlyRpcClient(rpc_url, rps=args.rps)
     try:
         if args.mode == "verify30":
-            run_verify30(rpc)
+            run_verify30(rpc, batch_size=args.batch_size)
         else:
             run_backfill(
                 rpc,
                 max_pools=args.max_pools,
                 max_txs_per_pool=args.max_txs_per_pool,
                 max_seconds=args.max_seconds,
+                batch_size=args.batch_size,
             )
     finally:
         rpc.close()
