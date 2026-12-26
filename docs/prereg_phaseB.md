@@ -94,3 +94,32 @@
 - В исторической реконструкции **нет** котировок Jupiter и точных меток `vault_rpc_received_at`.
 - При обнаружении нехватки архивных данных / жёстких лимитов (`< 100` пулов за `2 ч` работы) загрузка останавливается (`СТОП`) с честным отчётом.
 - Даже вердикт `CONFIRMED` описывает лишь статистическую связь на исторической выборке и **не** является торговым сигналом или рекомендацией.
+
+---
+
+## 9. Amendment B1 (2026-12-26) — Технические исправления по итогам `verify30` (`bd5790b`)
+
+> Настоящая поправка вносится **строго до повторного запуска `verify30` и до любой массовой загрузки исторической выборки**.  
+> **Неизменны**: 4 замороженных признака (`r0_sol`, `mint_decimals`, `k_ratio_10m`, `range_10m_pct`), окно дат **`[2026-12-12T00:00:00Z, 2026-12-26T00:00:00Z)`**, исключение пулов `K5–K17`, отсутствие фильтра по `R0`, метрика `AUC_sym`, bootstrap (`2000` повторов, `seed = 20261226`), пороги (`CI_low > 0.55`, `p < 0.0125`), критерии вердиктов (`CONFIRMED / NOT_CONFIRMED / INSUFFICIENT_DATA`).
+
+Фиксируются строго **4 технических исправления**:
+
+1. **1-минутная сетка для `range_10m_pct`**:
+   - Вместо по-транзакционного `min/max` (захватывающего внутриминутные MEV/бот-всплески до `1282%`) ончейн-резервы `wSOL` ресэмплируются на дискретную 1-минутную сетку $t_i = t_{\text{base}} + 60 \cdot i$ ($i = 0, 1, \dots, 10$), где берётся последнее состояние волта с `blockTime <= t_i` (в `verify30` для точной сверки с БД: $t_{\text{base}} = \text{obs.started\_at}$ и точки `taken_at` снимков БД в `(started_at, started_at+600s]`; в массовом доборе: $t_{\text{base}} = t_0$ и точки `t0 + 60s .. t0 + 600s`).
+   - `range_10m_pct = (max(wsol_grid[1..10]) - min(wsol_grid[1..10])) / wsol_grid[0] * 100`.
+2. **Формула `effective_*_raw` для `k_ratio_10m`**:
+   - Для выравнивания с `monitor.sqlite3` / `exploratory_k5_k17.py` (где `k_raw = effective_wsol_raw * effective_target_raw` за вычетом накопленных не-LP комиссий) по каждой своп-транзакции (`wsol_delta * target_delta < 0`) с использованием параметров `AmmConfig` (`trade_fee_rate`, `protocol_fee_rate`, `fund_fee_rate`, `creator_fee_rate` из `src/risk_monitor/cpmm_math.py`) накапливаются:
+     - `trade_fee = ceil_fee(amount_in, trade_fee_rate)`
+     - `protocol_fee = floor_fee(trade_fee, protocol_fee_rate)`
+     - `fund_fee = floor_fee(trade_fee, fund_fee_rate)`
+     - `creator_fee = ceil_fee(amount_in, creator_fee_rate)` (если `enable_creator_fee = True`, иначе `0`)
+     - `non_lp_fee_in = protocol_fee + fund_fee + creator_fee`
+     - `effective_wsol = max(0, wsol_raw - non_lp_wsol)`, `effective_target = max(0, target_raw - non_lp_target)`, `k_eff = effective_wsol * effective_target`.
+   - При обнаружении `CollectProtocolFee` / `CollectFundFee` / `CollectCreatorFee` соответствующий счётчик сбрасывается.
+   - `k_ratio_10m = k_eff(t_last_grid) / k_eff(t_base)` (в `verify30`: сверка с `db_k_ratio_10m` от `obs.started_at`, чтобы отделить эффект `dt_s` старта наблюдения от формулы комиссий; дополнительно отчитывается смещение `median(chain_k - db_k)` для подтверждения отсутствия систематического сдвига).
+3. **Сверка `criterion_b_passed` в `verify30` строго в пределах 60-минутного горизонта**:
+   - В эталонной выборке из `cohort4_drain_verifications` учитываются только транзакции с `recorded_at <= obs.started_at + 3600 + 30`, чтобы исключить `POST_HORIZON_DRAIN` (`10` пулов `#597..#478`, слитых спустя `60.8..427.4 мин`).
+   - В `verify30` также отчитывается согласие по `POOL_RESERVE_DROP_90`, `drain_label` и каждому из 4 признаков (`>= 95%` по всем).
+4. **Снижение `--rps` и размера батча**:
+   - Параметры по умолчанию для `scripts/historical_fetch.py`: `--rps 4.0` (вместо `8.0`) и `--batch-size 5` (вместо `10`) для минимизации ошибок `HTTP 429` и числа повторов.
+
