@@ -1,0 +1,31 @@
+{
+  "phase": "D",
+  "k": 3,
+  "bonferroni_alpha": 0.016666666666666666,
+  "ci_low_threshold": 0.55,
+  "min_minority_n": 100,
+  "bootstrap_reps": 2000,
+  "bootstrap_seed": 20261227,
+  "split_explore_sha256": "faeb6275a6290eb5c437053f44fa78e9c88435e503cfd5079d68853c5f973c96",
+  "split_holdout_sha256": "7fd189e94bebd1b99d9f386649f36a1c1ad3c2f56ec56424c17427ee1267c0f9",
+  "selected_features": [
+    {
+      "feature": "creator_prior_drain_rate",
+      "direction": "higher_in_drained",
+      "explore_auc_sym": 0.730941,
+      "explore_ci95_low": 0.657607
+    },
+    {
+      "feature": "delta_3m_pct",
+      "direction": "lower_in_drained",
+      "explore_auc_sym": 0.572374,
+      "explore_ci95_low": 0.526173
+    },
+    {
+      "feature": "k_ratio_3m",
+      "direction": "lower_in_drained",
+      "explore_auc_sym": 0.570527,
+      "explore_ci95_low": 0.524456
+    }
+  ]
+}
