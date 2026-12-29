@@ -35,3 +35,11 @@ data/raw_backup*
 data/withdraw_fetch_errors.jsonl
 *withdraw_fetch_errors.jsonl
 data_test/discovery/raw_fee_account_events.jsonl
+
+# Session logs, archives, and non-committed run artifacts
+*.log
+data/phase2_archive/
+data/phase2_alerts.jsonl
+data/tx_audit/cohort17/
+data/tx_audit/cohort18_smoke/
+data_test/discovery/session_*.jsonl
